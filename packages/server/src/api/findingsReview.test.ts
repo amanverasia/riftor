@@ -128,10 +128,12 @@ describe("Finding human review workflow", () => {
         reviewRationale: "Self approval",
       }),
     });
-    expect(forgedPostResponse.status).toBe(403);
-    expect(
-      srv.stores.listFindings(engagementId).some((item) => item.title === "Agent approval attempt"),
-    ).toBe(false);
+    expect(forgedPostResponse.status).toBe(201);
+    const submitted = ((await forgedPostResponse.json()) as { finding: Finding }).finding;
+    expect(submitted.reviewState).toBe("needs_review");
+    expect(submitted.reviewRationale).toBeUndefined();
+    expect(submitted.reviewedBy).toBeUndefined();
+    expect(submitted.reviewedAt).toBeUndefined();
 
     const patchResponse = await api(`/api/engagements/${engagementId}/findings/${finding.id}`, sessionToken, {
       method: "PATCH",
@@ -198,7 +200,8 @@ describe("Finding human review workflow", () => {
         reviewState: "approved",
       }),
     });
-    expect(forgedPostResponse.status).toBe(403);
+    expect(forgedPostResponse.status).toBe(201);
+    expect(((await forgedPostResponse.json()) as { finding: Finding }).finding.reviewState).toBe("needs_review");
   });
 
   test("defaults human-created findings to approved with server-side attribution", async () => {
@@ -270,6 +273,25 @@ describe("Finding human review workflow", () => {
     expect(fixed.reviewRationale).toBe(reviewed.reviewRationale);
     expect(fixed.reviewedBy).toBe(reviewed.reviewedBy);
     expect(fixed.reviewedAt).toBe(reviewed.reviewedAt);
+  });
+
+  test("rejects invalid human review states and protects the rationale", async () => {
+    const finding = await createFinding(operatorToken, {
+      title: "Protected rationale",
+      reviewRationale: "Reviewed by an operator",
+    });
+    const path = `/api/engagements/${engagementId}/findings/${finding.id}`;
+    const invalid = await api(path, operatorToken, {
+      method: "PATCH",
+      body: JSON.stringify({ reviewState: "unknown" }),
+    });
+    const sessionEdit = await api(path, sessionToken, {
+      method: "PATCH",
+      body: JSON.stringify({ reviewRationale: "Spoofed rationale" }),
+    });
+    expect(invalid.status).toBe(400);
+    expect(sessionEdit.status).toBe(403);
+    expect(srv.stores.listFindings(engagementId).find((item) => item.id === finding.id)).toEqual(finding);
   });
 
   test("returns 403 for viewer finding creation and review updates", async () => {

@@ -59,6 +59,11 @@ function errJson(message: string, status = 400): Response {
   return json({ error: message }, status);
 }
 
+function isFindingReviewState(value: unknown): value is FindingReviewState {
+  return value === "needs_review" || value === "approved" ||
+    value === "rejected" || value === "needs_more_evidence";
+}
+
 async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
   try {
     return (await req.json()) as T;
@@ -459,12 +464,15 @@ export function createHttpHandler(deps: RouteDeps) {
             createdBySessionId?: string;
           }>(req);
           if (!body.title) return errJson("title is required");
-          const createdBySessionId = body.createdBySessionId ?? sessionCtx?.sessionId;
+          const createdBySessionId = sessionCtx?.sessionId ?? body.createdBySessionId;
           const isAgentCreated = Boolean(sessionCtx || createdBySessionId);
-          if (isAgentCreated && body.reviewState !== undefined) {
-            return errJson("Forbidden: agents cannot make human review decisions", 403);
+          if (!isAgentCreated && body.reviewState !== undefined && !isFindingReviewState(body.reviewState)) {
+            return errJson("Invalid reviewState");
           }
-          const { reviewState, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingInput } = body;
+          const { reviewState, reviewRationale, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingInput } = body;
+          if (!isAgentCreated && reviewRationale !== undefined && typeof reviewRationale !== "string") {
+            return errJson("reviewRationale must be a string");
+          }
           const res = stores.addFinding(engId, {
             ...findingInput,
             title: body.title,
@@ -472,7 +480,7 @@ export function createHttpHandler(deps: RouteDeps) {
             reviewState: isAgentCreated ? "needs_review" : reviewState ?? "approved",
             ...(isAgentCreated
               ? {}
-              : { reviewedBy: principal!.label, reviewedAt: new Date().toISOString() }),
+              : { reviewRationale, reviewedBy: principal!.label, reviewedAt: new Date().toISOString() }),
           });
           wsHub.broadcast({ type: "finding.upserted", finding: res.finding });
           return json(res, 201);
@@ -483,23 +491,31 @@ export function createHttpHandler(deps: RouteDeps) {
           const fId = decodeURIComponent(findingIdMatch[1]!);
           if (method === "PATCH") {
             const body = await readJsonBody<Record<string, unknown>>(req);
-            if (sessionCtx && body.reviewState !== undefined) {
+            if (sessionCtx && (body.reviewState !== undefined || body.reviewRationale !== undefined)) {
               return errJson("Forbidden: session tokens cannot make human review decisions", 403);
             }
-            const { reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingPatch } = body;
-            const reviewRequested = body.reviewState !== undefined;
+            const { reviewState, reviewRationale, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingPatch } = body;
+            if (reviewState !== undefined && !isFindingReviewState(reviewState)) {
+              return errJson("Invalid reviewState");
+            }
+            if (reviewRationale !== undefined && typeof reviewRationale !== "string") {
+              return errJson("reviewRationale must be a string");
+            }
+            const reviewRequested = reviewState !== undefined || reviewRationale !== undefined;
             const finding = stores.updateFinding(fId, {
               ...findingPatch,
+              reviewState,
+              reviewRationale,
               ...(principal && reviewRequested
                 ? { reviewedBy: principal.label, reviewedAt: new Date().toISOString() }
                 : {}),
-            });
+            }, engId);
             if (!finding) return errJson("Finding not found", 404);
             wsHub.broadcast({ type: "finding.upserted", finding });
             return json({ finding });
           }
           if (method === "DELETE") {
-            const deleted = stores.deleteFinding(fId);
+            const deleted = stores.deleteFinding(fId, engId);
             if (!deleted) return errJson("Finding not found", 404);
             wsHub.broadcast({ type: "finding.deleted", engagementId: engId, findingId: fId });
             return json({ ok: true });

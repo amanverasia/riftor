@@ -608,9 +608,10 @@ export class RiftorStores {
       reviewedBy: string;
       reviewedAt: string;
     }>,
+    engagementId?: string,
   ): Finding | null {
     const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown> | null;
-    if (!row) return null;
+    if (!row || (engagementId !== undefined && row.engagement_id !== engagementId)) return null;
     const cur = this.mapFinding(row);
     this.db
       .query(
@@ -644,8 +645,10 @@ export class RiftorStores {
     return this.mapFinding(updated);
   }
 
-  deleteFinding(findingId: string): boolean {
-    const res = this.db.query("DELETE FROM findings WHERE id = ?").run(findingId);
+  deleteFinding(findingId: string, engagementId?: string): boolean {
+    const res = engagementId === undefined
+      ? this.db.query("DELETE FROM findings WHERE id = ?").run(findingId)
+      : this.db.query("DELETE FROM findings WHERE id = ? AND engagement_id = ?").run(findingId, engagementId);
     return res.changes > 0;
   }
 
