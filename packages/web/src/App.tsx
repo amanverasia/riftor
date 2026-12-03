@@ -16,6 +16,7 @@ import {
   CheckSquare,
   Crosshair,
   Edit3,
+  FlaskConical,
   Globe,
   KeyRound,
   LayoutDashboard,
@@ -31,6 +32,7 @@ import {
   Sun,
   Terminal,
   Trash2,
+  WandSparkles,
   WifiOff,
   X,
 } from "lucide-react";
@@ -44,6 +46,7 @@ import { MethodologyView } from "./components/MethodologyView.tsx";
 import { OpsConsole } from "./components/OpsConsole.tsx";
 import { ScopeAssetsView } from "./components/ScopeAssetsView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
+import { SetupWizard } from "./components/SetupWizard.tsx";
 import type { NavIntent, NavTab } from "./lib/attentionQueue.ts";
 import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
 
@@ -99,7 +102,10 @@ export function App() {
   >(undefined);
   const [machinesHighlightId, setMachinesHighlightId] = useState<string | null>(null);
 
-  // Create engagement modal
+  // Guided setup wizard + quick-create modal
+  const [showSetupWizard, setShowSetupWizard] = useState(false);
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
   const [showCreateEng, setShowCreateEng] = useState(false);
   const [newEngName, setNewEngName] = useState("");
   const [newEngTarget, setNewEngTarget] = useState("");
@@ -446,12 +452,30 @@ export function App() {
         },
       }),
     });
-    setEngagements((prev) => (prev.some((x) => x.id === res.engagement.id) ? prev : [res.engagement, ...prev]));
-    setActiveEngagementId(res.engagement.id);
+    adoptEngagement(res.engagement);
     setShowCreateEng(false);
     setNewEngName("");
     setNewEngTarget("");
     setNewEngOut("");
+  }
+
+  function adoptEngagement(eng: Engagement) {
+    setEngagements((prev) => (prev.some((x) => x.id === eng.id) ? prev : [eng, ...prev]));
+    setActiveEngagementId(eng.id);
+  }
+
+  async function loadSampleEngagement() {
+    setSampleBusy(true);
+    setSampleError(null);
+    try {
+      const res = await apiFetch<{ engagement: Engagement }>("/api/engagements/sample", { method: "POST" });
+      adoptEngagement(res.engagement);
+      setActiveTab("dashboard");
+    } catch (err) {
+      setSampleError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSampleBusy(false);
+    }
   }
 
   function openEditModal(eng: Engagement) {
@@ -646,6 +670,22 @@ export function App() {
     );
   };
 
+  const machinesView = (
+    <MachinesView
+      machines={machines}
+      isAdmin={isAdmin}
+      readOnly={isReadOnly}
+      highlightMachineId={machinesHighlightId}
+      onMachineUpdated={(m) =>
+        setMachines((prev) =>
+          prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m],
+        )
+      }
+      onMachineDeleted={(id) => setMachines((prev) => prev.filter((m) => m.id !== id))}
+    />
+  );
+  const tailscaleView = <AccessTailscaleView engagements={engagements} principal={principal} />;
+
   return (
     <div className="flex h-screen w-full flex-col overflow-hidden bg-canvas text-ink lg:flex-row">
       {/* Sidebar */}
@@ -684,7 +724,10 @@ export function App() {
               {!isReadOnly && (
                 <div className="flex items-center gap-1">
                   <button
-                    onClick={() => setShowCreateEng(true)}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setShowSetupWizard(true);
+                    }}
                     title="New Engagement"
                     className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent-surface"
                   >
@@ -904,7 +947,11 @@ export function App() {
         )}
 
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-6">
-          {!activeEngagement ? (
+          {!activeEngagement && activeTab === "machines" ? (
+            machinesView
+          ) : !activeEngagement && activeTab === "tailscale" ? (
+            tailscaleView
+          ) : !activeEngagement ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <Crosshair className="h-10 w-10 text-accent/70" />
               <h2 className="mt-3 text-base font-bold text-ink">Create Your First Engagement</h2>
@@ -913,14 +960,44 @@ export function App() {
                 <code>riftor node join</code>, and orchestrate <code>omp</code>/<code>pi</code> agents cleanly.
               </p>
               {!isReadOnly && (
-                <button
-                  type="button"
-                  onClick={() => setShowCreateEng(true)}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
-                >
-                  <Plus className="h-4 w-4" />
-                  New Engagement
-                </button>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSetupWizard(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
+                  >
+                    <WandSparkles className="h-4 w-4" />
+                    Guided setup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateEng(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-surface-hover"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Quick create
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadSampleEngagement()}
+                    disabled={sampleBusy}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
+                  >
+                    <FlaskConical className="h-4 w-4" />
+                    {sampleBusy ? "Loading sample..." : "Load sample engagement"}
+                  </button>
+                </div>
+              )}
+              {!isReadOnly && (
+                <p className="mt-2 max-w-md text-[11px] text-ink-muted">
+                  The sample uses synthetic data only, so you can explore findings review and redacted reports without
+                  touching a real target.
+                </p>
+              )}
+              {sampleError && (
+                <p role="alert" className="mt-2 max-w-md break-words text-xs text-danger">
+                  Could not load the sample engagement: {sampleError}
+                </p>
               )}
             </div>
           ) : (
@@ -1049,23 +1126,8 @@ export function App() {
                   }
                 />
               )}
-              {activeTab === "machines" && (
-                <MachinesView
-                  machines={machines}
-                  isAdmin={isAdmin}
-                  readOnly={isReadOnly}
-                  highlightMachineId={machinesHighlightId}
-                  onMachineUpdated={(m) =>
-                    setMachines((prev) =>
-                      prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m],
-                    )
-                  }
-                  onMachineDeleted={(id) => setMachines((prev) => prev.filter((m) => m.id !== id))}
-                />
-              )}
-              {activeTab === "tailscale" && (
-                <AccessTailscaleView engagements={engagements} principal={principal} />
-              )}
+              {activeTab === "machines" && machinesView}
+              {activeTab === "tailscale" && tailscaleView}
               {activeTab === "settings" && (
                 <SettingsView
                   engagement={activeEngagement}
@@ -1087,6 +1149,30 @@ export function App() {
         onClose={() => setDrawerOpen(false)}
         onResolved={(apr) => setApprovals((prev) => prev.map((a) => (a.id === apr.id ? apr : a)))}
       />
+
+      {showSetupWizard && !isReadOnly && (
+        <SetupWizard
+          machines={machines}
+          onClose={() => setShowSetupWizard(false)}
+          onQuickCreate={() => {
+            setShowSetupWizard(false);
+            setShowCreateEng(true);
+          }}
+          onOpenMachines={() => {
+            setShowSetupWizard(false);
+            handleNavigate({ tab: "machines" });
+          }}
+          onEngagementCreated={(eng) => {
+            adoptEngagement(eng);
+            setActiveTab("dashboard");
+          }}
+          onSessionCreated={(ses) => {
+            setSessions((prev) => (prev.some((x) => x.id === ses.id) ? prev : [ses, ...prev]));
+            setActiveSessionId(ses.id);
+            setActiveTab("ops");
+          }}
+        />
+      )}
 
       {/* Create Engagement Modal */}
       {showCreateEng && (
