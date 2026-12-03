@@ -134,6 +134,8 @@ export type EvidenceKind =
   | "screenshot"
   | "file";
 
+export type EvidenceSource = "caido" | "http" | "agent" | "manual";
+
 export interface Evidence {
   id: string;
   engagementId: string;
@@ -147,6 +149,10 @@ export interface Evidence {
   rawRequest?: string;
   rawResponse?: string;
   curlCommand?: string;
+  createdBySessionId?: string;
+  machineId?: string;
+  source?: EvidenceSource;
+  hashVersion?: 1 | 2;
   sha256: string;
   prevHash: string;
   createdAt: string;

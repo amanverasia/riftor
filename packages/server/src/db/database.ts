@@ -225,4 +225,17 @@ export function migrateSchema(db: Database): void {
       db.exec(migration);
     }
   }
+
+  const evidenceColumns = db.query("PRAGMA table_info(evidence)").all() as Array<{ name: string }>;
+  const evidenceMigrations = {
+    created_by_session_id: "TEXT",
+    machine_id: "TEXT",
+    source: "TEXT",
+    hash_version: "INTEGER",
+  };
+  for (const [column, type] of Object.entries(evidenceMigrations)) {
+    if (!evidenceColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE evidence ADD COLUMN ${column} ${type}`);
+    }
+  }
 }

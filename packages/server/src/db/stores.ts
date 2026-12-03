@@ -21,6 +21,7 @@ import {
   type EngagementSnapshot,
   type Evidence,
   type EvidenceKind,
+  type EvidenceSource,
   type ExplorationNode,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
@@ -82,10 +83,14 @@ export function computeEvidenceSha256(
     rawRequest?: string;
     rawResponse?: string;
     curlCommand?: string;
+    createdBySessionId?: string;
+    machineId?: string;
+    source?: EvidenceSource;
+    hashVersion?: 1 | 2;
     createdAt: string;
   },
 ): string {
-  const canonical = JSON.stringify([
+  const canonical: Array<string | number> = [
     prevHash,
     ev.id,
     ev.engagementId,
@@ -100,8 +105,11 @@ export function computeEvidenceSha256(
     ev.rawResponse ?? "",
     ev.curlCommand ?? "",
     ev.createdAt,
-  ]);
-  return createHash("sha256").update(canonical, "utf8").digest("hex");
+  ];
+  if (ev.hashVersion === 2) {
+    canonical.push(2, ev.createdBySessionId ?? "", ev.machineId ?? "", ev.source ?? "");
+  }
+  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
 }
 
 const WORKSPACE_DIRS = [
@@ -709,6 +717,9 @@ export class RiftorStores {
       rawResponse?: string;
       curlCommand?: string;
       content?: string;
+      createdBySessionId?: string;
+      machineId?: string;
+      source?: EvidenceSource;
     },
   ): Evidence {
     const last = this.db
@@ -731,14 +742,18 @@ export class RiftorStores {
       rawRequest: input.rawRequest,
       rawResponse,
       curlCommand: input.curlCommand,
+      createdBySessionId: input.createdBySessionId,
+      machineId: input.machineId,
+      source: input.source,
+      hashVersion: 2 as const,
       createdAt,
     };
     const sha256 = computeEvidenceSha256(prevHash, payload);
 
     this.db
       .query(
-        `INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, raw_request, raw_response, curl_command, sha256, prev_hash, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, raw_request, raw_response, curl_command, sha256, prev_hash, created_at, created_by_session_id, machine_id, source, hash_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -756,6 +771,10 @@ export class RiftorStores {
         sha256,
         prevHash,
         createdAt,
+        payload.createdBySessionId ?? null,
+        payload.machineId ?? null,
+        payload.source ?? null,
+        payload.hashVersion,
       );
 
     if (input.findingId) {
@@ -781,7 +800,7 @@ export class RiftorStores {
     const list = this.listEvidence(engagementId);
     let expectedPrev = "GENESIS";
     for (const ev of list) {
-      if (ev.prevHash !== expectedPrev) {
+      if (ev.prevHash !== expectedPrev || (ev.hashVersion !== undefined && ev.hashVersion !== 1 && ev.hashVersion !== 2)) {
         return { valid: false, count: list.length, brokenAtId: ev.id };
       }
       const recomputed = computeEvidenceSha256(ev.prevHash, ev);
@@ -807,6 +826,10 @@ export class RiftorStores {
       rawRequest: r.raw_request ? String(r.raw_request) : undefined,
       rawResponse: r.raw_response ? String(r.raw_response) : undefined,
       curlCommand: r.curl_command ? String(r.curl_command) : undefined,
+      createdBySessionId: r.created_by_session_id == null ? undefined : String(r.created_by_session_id),
+      machineId: r.machine_id == null ? undefined : String(r.machine_id),
+      source: r.source == null ? undefined : String(r.source) as EvidenceSource,
+      hashVersion: r.hash_version == null ? undefined : Number(r.hash_version) as 1 | 2,
       sha256: String(r.sha256),
       prevHash: String(r.prev_hash),
       createdAt: String(r.created_at),

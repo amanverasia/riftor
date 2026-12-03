@@ -8,6 +8,7 @@ import {
   type AssetKind,
   type AuthPrincipal,
   type EvidenceKind,
+  type EvidenceSource,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
   type FindingConfidence,
@@ -548,9 +549,22 @@ export function createHttpHandler(deps: RouteDeps) {
             rawResponse?: string;
             curlCommand?: string;
             content?: string;
+            createdBySessionId?: string;
+            machineId?: string;
+            source?: EvidenceSource;
           }>(req);
           if (!body.title || !body.kind) return errJson("kind and title are required");
-          const evidence = stores.addEvidence(engId, { ...body, kind: body.kind, title: body.title });
+          if (body.source !== undefined && !["caido", "http", "agent", "manual"].includes(body.source)) {
+            return errJson("Invalid evidence source");
+          }
+          const evidence = stores.addEvidence(engId, {
+            ...body,
+            kind: body.kind,
+            title: body.title,
+            createdBySessionId: sessionCtx?.sessionId ?? body.createdBySessionId,
+            machineId: sessionCtx?.machineId ?? body.machineId,
+            source: body.source ?? (sessionCtx ? "agent" : "manual"),
+          });
           wsHub.broadcast({ type: "evidence.created", evidence });
           if (body.findingId) {
             const updatedFinding = stores.listFindings(engId).find((f) => f.id === body.findingId);
@@ -953,6 +967,9 @@ export function createHttpHandler(deps: RouteDeps) {
             rawRequest: detail.rawRequest,
             rawResponse: detail.rawResponse,
             curlCommand: buildCurlFromCaido(detail),
+            source: "caido",
+            createdBySessionId: sessionCtx?.sessionId,
+            machineId: sessionCtx?.machineId,
           });
           wsHub.broadcast({ type: "evidence.created", evidence });
           return json({ evidence }, 201);
