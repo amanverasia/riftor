@@ -1,0 +1,7 @@
+# Require maintainer review for CI, security, persistence, contracts, and the zero-dependency extension
+/.github/ @amanverasia
+/AGENTS.md @amanverasia
+/packages/contracts/ @amanverasia
+/packages/extension/ @amanverasia
+/packages/server/src/db/ @amanverasia
+/packages/server/src/security/ @amanverasia
