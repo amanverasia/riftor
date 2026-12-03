@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Engagement, Evidence, Finding, FindingSeverity } from "@riftor/contracts";
 import { Download, FileCheck2, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
@@ -8,6 +8,9 @@ interface Props {
   findings: Finding[];
   evidence: Evidence[];
   chainValid: boolean;
+  readOnly?: boolean;
+  initialFindingId?: string | null;
+  initialFilter?: { reviewState?: string; severity?: string };
   onFindingUpserted: (f: Finding) => void;
   onFindingDeleted: (id: string) => void;
 }
@@ -25,6 +28,9 @@ export function FindingsView({
   findings,
   evidence,
   chainValid,
+  readOnly = false,
+  initialFindingId,
+  initialFilter,
   onFindingUpserted,
   onFindingDeleted,
 }: Props) {
@@ -36,6 +42,29 @@ export function FindingsView({
   const [description, setDescription] = useState("");
   const [impact, setImpact] = useState("");
   const [remediation, setRemediation] = useState("");
+
+  useEffect(() => {
+    if (initialFindingId) {
+      const target = findings.find((f) => f.id === initialFindingId);
+      if (target) setSelected(target);
+      return;
+    }
+    if (initialFilter?.severity) {
+      const match = findings.find(
+        (f) => f.severity === "critical" || f.severity === initialFilter.severity,
+      );
+      if (match) setSelected(match);
+    }
+  }, [initialFindingId, initialFilter, findings]);
+
+  useEffect(() => {
+    if (!showAdd) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowAdd(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAdd]);
 
   async function addFinding(e: React.FormEvent) {
     e.preventDefault();
@@ -85,7 +114,7 @@ export function FindingsView({
     : [];
 
   return (
-    <div className="mx-auto flex h-full max-w-6xl flex-col gap-3">
+    <div className="flex h-full w-full min-w-0 flex-col gap-3 overflow-hidden">
       {/* Top bar: Severity summary & Export */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -107,9 +136,15 @@ export function FindingsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {readOnly && (
+            <span className="rounded-full border border-border bg-canvas px-2.5 py-0.5 text-[11px] font-semibold text-ink-2">
+              Viewer · read-only
+            </span>
+          )}
           {(["markdown", "hackerone", "json", "sarif"] as const).map((fmt) => (
             <button
               key={fmt}
+              type="button"
               onClick={() => downloadReport(fmt)}
               className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface-hover"
             >
@@ -117,19 +152,22 @@ export function FindingsView({
               {fmt}
             </button>
           ))}
-          <button
-            onClick={() => setShowAdd(true)}
-            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-accent-fg hover:opacity-90"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Finding
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setShowAdd(true)}
+              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-accent-fg hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Finding
+            </button>
+          )}
         </div>
       </div>
 
       {/* Split view */}
-      <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-5">
-        <div className="divide-y divide-border-soft overflow-y-auto rounded-xl border border-border bg-surface shadow-xs lg:col-span-2">
+      <div className="grid min-h-0 min-w-0 flex-1 gap-3 lg:grid-cols-5">
+        <div className="min-w-0 divide-y divide-border-soft overflow-y-auto rounded-xl border border-border bg-surface shadow-xs lg:col-span-2">
           {findings.length === 0 ? (
             <div className="p-6 text-center text-xs text-ink-muted">No findings logged yet.</div>
           ) : (
@@ -158,11 +196,11 @@ export function FindingsView({
           )}
         </div>
 
-        <div className="overflow-y-auto rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-3">
+        <div className="min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-3">
           {selected ? (
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-3">
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className={`rounded border px-2 py-0.5 font-mono text-xs font-semibold uppercase ${SEV_COLOR[selected.severity]}`}>
                       {selected.severity}
@@ -173,15 +211,19 @@ export function FindingsView({
                   </div>
                   <h3 className="mt-2 text-base font-bold text-ink">{selected.title}</h3>
                   {selected.endpoint && (
-                    <div className="mt-1 font-mono text-xs text-info">{selected.endpoint}</div>
+                    <div className="mt-1 break-all font-mono text-xs text-info">{selected.endpoint}</div>
                   )}
                 </div>
-                <button
-                  onClick={() => deleteFinding(selected.id)}
-                  className="rounded-lg border border-danger/35 p-1.5 text-danger hover:bg-danger-surface"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    aria-label="Delete finding"
+                    onClick={() => deleteFinding(selected.id)}
+                    className="shrink-0 rounded-lg border border-danger/35 p-1.5 text-danger hover:bg-danger-surface"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
               </div>
 
               <div className="space-y-2 text-xs text-ink-2">
@@ -221,7 +263,7 @@ export function FindingsView({
                   Evidence Receipts ({selectedEvidence.length})
                 </h4>
                 {selectedEvidence.map((ev) => (
-                  <div key={ev.id} className="space-y-2 rounded-lg border border-border-soft bg-canvas p-3">
+                  <div key={ev.id} className="min-w-0 space-y-2 overflow-hidden rounded-lg border border-border-soft bg-canvas p-3">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-ink">{ev.title}</span>
                       <span className="font-mono text-[10px] text-accent">
@@ -229,12 +271,12 @@ export function FindingsView({
                       </span>
                     </div>
                     {ev.curlCommand && (
-                      <pre className="overflow-x-auto rounded border border-border-soft bg-code-bg p-2 font-mono text-[11px] text-info">
+                      <pre className="max-w-full overflow-x-auto break-words rounded border border-border-soft bg-code-bg p-2 font-mono text-[11px] text-info">
                         {ev.curlCommand}
                       </pre>
                     )}
                     {(ev.rawRequest || ev.rawResponse) && (
-                      <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border border-border-soft bg-code-bg p-2 font-mono text-[11px] text-ink">
+                      <pre className="max-h-48 max-w-full overflow-auto whitespace-pre-wrap break-words rounded border border-border-soft bg-code-bg p-2 font-mono text-[11px] text-ink">
                         {[ev.rawRequest, ev.rawResponse].filter(Boolean).join("\n\n---\n\n")}
                       </pre>
                     )}

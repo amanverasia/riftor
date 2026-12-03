@@ -11,7 +11,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   }
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-border bg-code-bg">
+    <div className="my-2 w-full max-w-full overflow-hidden rounded-lg border border-border bg-code-bg">
       <div className="flex items-center justify-between border-b border-border-soft bg-surface px-3 py-1 text-[10px] font-mono text-ink-muted">
         <span>{lang || "text"}</span>
         <button
@@ -23,7 +23,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-ink">
+      <pre className="max-w-full overflow-x-auto p-3 font-mono text-xs leading-relaxed text-ink">
         <code>{code}</code>
       </pre>
     </div>
@@ -32,7 +32,8 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 
 function renderInline(text: string): ReactNode[] {
   const tokens: ReactNode[] = [];
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
+  const re =
+    /(`[^`]+`|\*\*[^*]+\*\*|(?<![/\w*])\*(?!\s|\.)[^*\n]+?(?<!\s)\*(?![/\w*])|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -46,7 +47,7 @@ function renderInline(text: string): ReactNode[] {
       tokens.push(
         <code
           key={idx++}
-          className="rounded border border-border-soft bg-code-bg px-1.5 py-0.5 font-mono text-[12px] text-accent-ink"
+          className="break-words [overflow-wrap:anywhere] rounded border border-border-soft bg-code-bg px-1.5 py-0.5 font-mono text-[12px] text-accent-ink"
         >
           {raw.slice(1, -1)}
         </code>,
@@ -57,6 +58,12 @@ function renderInline(text: string): ReactNode[] {
           {raw.slice(2, -2)}
         </strong>,
       );
+    } else if (raw.startsWith("*") && raw.endsWith("*") && !raw.startsWith("**")) {
+      tokens.push(
+        <em key={idx++} className="italic">
+          {raw.slice(1, -1)}
+        </em>,
+      );
     } else if (raw.startsWith("[")) {
       const linkMatch = raw.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
       if (linkMatch) {
@@ -66,7 +73,7 @@ function renderInline(text: string): ReactNode[] {
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-info underline decoration-info/40 hover:opacity-80"
+            className="break-all text-info underline decoration-info/40 hover:opacity-80"
           >
             {linkMatch[1]}
           </a>,
@@ -121,12 +128,12 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
         i++;
       }
       out.push(
-        <div key={`${keyPrefix}-tbl-${i}`} className="my-2 overflow-x-auto rounded-lg border border-border">
-          <table className="w-full border-collapse text-left text-xs">
+        <div key={`${keyPrefix}-tbl-${i}`} className="my-2 w-full max-w-full overflow-x-auto rounded-lg border border-border">
+          <table className="w-full min-w-0 border-collapse text-left text-xs">
             <thead className="bg-sidebar text-ink-2">
               <tr>
                 {headers.map((h, hi) => (
-                  <th key={hi} className="border-b border-border px-3 py-1.5 font-semibold">
+                  <th key={hi} className="border-b border-border px-3 py-1.5 align-top font-semibold">
                     {renderInline(h)}
                   </th>
                 ))}
@@ -136,7 +143,7 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
               {rows.map((row, ri) => (
                 <tr key={ri} className="hover:bg-surface-hover/50">
                   {row.map((cell, ci) => (
-                    <td key={ci} className="px-3 py-1.5 text-ink">
+                    <td key={ci} className="break-words px-3 py-1.5 align-top text-ink">
                       {renderInline(cell)}
                     </td>
                   ))}
@@ -240,12 +247,14 @@ export function MarkdownContent({ text }: { text: string }) {
   }
 
   return (
-    <div className="space-y-1 text-sm text-ink">
+    <div className="min-w-0 max-w-full space-y-1 text-sm text-ink [overflow-wrap:anywhere]">
       {parts.map((part, idx) =>
         part.type === "code" ? (
           <CodeBlock key={idx} lang={part.lang || "text"} code={part.content} />
         ) : (
-          <div key={idx}>{renderTextBlocks(part.content, `seg-${idx}`)}</div>
+          <div key={idx} className="min-w-0 max-w-full">
+            {renderTextBlocks(part.content, `seg-${idx}`)}
+          </div>
         ),
       )}
     </div>

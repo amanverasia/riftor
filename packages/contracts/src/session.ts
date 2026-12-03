@@ -1,11 +1,33 @@
 export type ProviderKind = "omp" | "pi" | "acp";
-export type AgentRole = "operator" | "planner" | "recon" | "tester" | "analyst";
+export type AgentRole =
+  | "orchestrator"
+  | "red_teamer"
+  | "report_maker"
+  | "planner"
+  | "operator"
+  | "recon"
+  | "tester"
+  | "analyst";
+
+export const ORCHESTRATOR_ROLES: ReadonlySet<AgentRole> = new Set([
+  "orchestrator",
+  "red_teamer",
+  "report_maker",
+  "planner",
+]);
+
+export function isOrchestratorRole(role: AgentRole): boolean {
+  return ORCHESTRATOR_ROLES.has(role);
+}
+
 export type SessionStatus =
   | "starting"
   | "idle"
   | "working"
   | "blocked"
   | "stopped"
+  | "settled"
+  | "archived"
   | "error";
 
 export interface AgentSession {
@@ -21,11 +43,34 @@ export interface AgentSession {
   sessionDir?: string;
   status: SessionStatus;
   statusDetail?: string;
+  summary?: string;
+  lastActivity?: string;
+  settledAt?: string;
+  archivedAt?: string;
   parentSessionId?: string;
   intentNodeId?: string;
   costUsd: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export type OrchestrationEventKind =
+  | "delegate"
+  | "report_up"
+  | "read_output"
+  | "guide"
+  | "settled"
+  | "archived";
+
+export interface OrchestrationEvent {
+  id: string;
+  engagementId: string;
+  kind: OrchestrationEventKind;
+  fromSessionId: string;
+  toSessionId?: string;
+  label: string;
+  detail?: string;
+  createdAt: string;
 }
 
 export interface AvailableModel {

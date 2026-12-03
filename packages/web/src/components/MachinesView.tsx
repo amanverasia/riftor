@@ -20,15 +20,25 @@ import {
   Trash2,
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { formatMachineStatusLabel } from "../lib/attentionQueue.ts";
 
 interface Props {
   machines: Machine[];
   isAdmin?: boolean;
+  readOnly?: boolean;
+  highlightMachineId?: string | null;
   onMachineUpdated: (m: Machine) => void;
   onMachineDeleted: (id: string) => void;
 }
 
-export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMachineDeleted }: Props) {
+export function MachinesView({
+  machines,
+  isAdmin = true,
+  readOnly = false,
+  highlightMachineId,
+  onMachineUpdated,
+  onMachineDeleted,
+}: Props) {
   const [probingId, setProbingId] = useState<string | null>(null);
   const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
   const [peers, setPeers] = useState<TailscalePeer[]>([]);
@@ -64,6 +74,15 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
         .catch(() => {});
     }
   }, [isAdmin]);
+
+  useEffect(() => {
+    if (!showAdd) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowAdd(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showAdd]);
 
   async function copy(key: string, val: string) {
     await navigator.clipboard.writeText(val).catch(() => {});
@@ -147,16 +166,21 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
+    <div className="mx-auto w-full max-w-6xl min-w-0 space-y-5">
       {/* Primary: Node Relay Onboarding */}
-      <section className="rounded-xl border border-border bg-surface p-4 shadow-xs space-y-3">
+      <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Link2 className="h-4 w-4 text-accent" />
               <h2 className="text-sm font-bold text-ink">
                 Enroll Execution Node (<code className="font-mono">riftor node join</code>)
               </h2>
+              {readOnly && (
+                <span className="rounded-full border border-border bg-canvas px-2 py-0.5 text-[10px] font-semibold text-ink-2">
+                  Viewer · read-only
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-xs text-ink-muted">
               Preferred over SSH: runs an outbound auto-reconnecting WebSocket daemon on Kali/VPS boxes (works behind NAT/Tailscale, keeps remote agents alive if your laptop sleeps, and delivers the extension automatically).
@@ -194,7 +218,7 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
                 {copiedKey === "join-cmd" ? "Copied" : "Copy command"}
               </button>
             </div>
-            <pre className="overflow-x-auto rounded-md border border-border bg-code-bg p-2.5 font-mono text-[11px] text-ink">
+            <pre className="max-w-full overflow-x-auto rounded-md border border-border bg-code-bg p-2.5 font-mono text-[11px] text-ink">
               {createdJoin.joinCommand}
             </pre>
           </div>
@@ -230,7 +254,12 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
       {/* Fleet Inventory */}
       <div className="grid gap-4 md:grid-cols-2">
         {machines.map((m) => (
-          <div key={m.id} className="rounded-xl border border-border bg-surface p-4 shadow-xs space-y-3">
+          <div
+            key={m.id}
+            className={`min-w-0 overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-xs space-y-3 ${
+              highlightMachineId === m.id ? "ring-2 ring-accent" : ""
+            }`}
+          >
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Server className="h-5 w-5 shrink-0 text-accent" />
@@ -246,15 +275,28 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
                       </span>
                     )}
                     <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
                         m.status === "online"
                           ? "bg-accent-surface text-accent-ink"
                           : m.status === "offline"
                             ? "bg-danger-surface text-danger"
-                            : "bg-surface-hover text-ink-muted"
+                            : m.status === "degraded"
+                              ? "bg-warn-surface text-warn"
+                              : "bg-surface-hover text-ink-muted"
                       }`}
                     >
-                      {m.status}
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          m.status === "online"
+                            ? "bg-accent"
+                            : m.status === "offline"
+                              ? "bg-danger"
+                              : m.status === "degraded"
+                                ? "bg-warn"
+                                : "bg-ink-muted/60"
+                        }`}
+                      />
+                      {formatMachineStatusLabel(m.status)}
                     </span>
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[11px] text-ink-muted">
@@ -269,16 +311,21 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  onClick={() => probe(m.id)}
-                  disabled={probingId === m.id}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface-hover"
-                >
-                  <RefreshCw className={`h-3 w-3 ${probingId === m.id ? "animate-spin" : ""}`} />
-                  Probe
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => probe(m.id)}
+                    disabled={probingId === m.id}
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface-hover"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${probingId === m.id ? "animate-spin" : ""}`} />
+                    Probe
+                  </button>
+                )}
                 {isAdmin && m.kind !== "local" && (
                   <button
+                    type="button"
+                    aria-label={`Remove machine ${m.name}`}
                     onClick={() => removeMachine(m.id)}
                     className="rounded-lg border border-danger/30 p-1.5 text-danger hover:bg-danger-surface"
                   >
@@ -349,13 +396,20 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
             {peers.map((peer) => (
               <div
                 key={peer.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
+                className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className={`h-2 w-2 rounded-full ${peer.online ? "bg-accent" : "bg-ink-muted/40"}`} />
                     <span className="truncate font-semibold text-ink">{peer.hostName}</span>
                     <span className="font-mono text-[10px] text-ink-muted">{peer.os}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                        peer.online ? "bg-accent-surface text-accent-ink" : "bg-surface text-ink-muted"
+                      }`}
+                    >
+                      {peer.online ? "Online" : "Offline"}
+                    </span>
                   </div>
                   <div className="truncate font-mono text-[10px] text-ink-muted">
                     {peer.dnsName || peer.ips[0]}

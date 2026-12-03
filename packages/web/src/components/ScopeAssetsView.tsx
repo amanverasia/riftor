@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   Asset,
   AssetCoverageStatus,
@@ -14,6 +14,8 @@ interface Props {
   engagement: Engagement;
   assets: Asset[];
   exploration: ExplorationNode[];
+  readOnly?: boolean;
+  initialAssetFilter?: "all" | AssetCoverageStatus;
   onUpdated: (eng: Engagement) => void;
   onAssetUpdated: (asset: Asset) => void;
 }
@@ -22,6 +24,8 @@ export function ScopeAssetsView({
   engagement,
   assets,
   exploration,
+  readOnly = false,
+  initialAssetFilter,
   onUpdated,
   onAssetUpdated,
 }: Props) {
@@ -34,10 +38,19 @@ export function ScopeAssetsView({
   const [checkHost, setCheckHost] = useState("");
   const [checkResult, setCheckResult] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
-  const [assetFilter, setAssetFilter] = useState<"all" | AssetCoverageStatus>("all");
+  const [assetFilter, setAssetFilter] = useState<"all" | AssetCoverageStatus>(
+    initialAssetFilter ?? "all",
+  );
+
+  useEffect(() => {
+    if (initialAssetFilter) {
+      setAssetFilter(initialAssetFilter);
+    }
+  }, [initialAssetFilter]);
 
   async function saveScope(e: React.FormEvent) {
     e.preventDefault();
+    if (readOnly) return;
     const inScope = inScopeText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const outOfScope = outScopeText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const res = await apiFetch<{ engagement: Engagement }>(`/api/engagements/${engagement.id}/scope`, {
@@ -56,7 +69,7 @@ export function ScopeAssetsView({
   }
 
   async function parsePaste() {
-    if (!pasteRaw.trim()) return;
+    if (readOnly || !pasteRaw.trim()) return;
     const res = await apiFetch<{ inScope: string[]; outOfScope: string[] }>("/api/scope/parse", {
       method: "POST",
       body: JSON.stringify({ text: pasteRaw }),
@@ -78,6 +91,7 @@ export function ScopeAssetsView({
   }
 
   async function cycleAssetCoverage(asset: Asset) {
+    if (readOnly) return;
     const order: AssetCoverageStatus[] = ["untested", "in_progress", "tested", "out_of_scope"];
     const next = order[(order.indexOf(asset.coverageStatus) + 1) % order.length]!;
     const res = await apiFetch<{ asset: Asset }>(
@@ -90,16 +104,21 @@ export function ScopeAssetsView({
   const filteredAssets = assets.filter((a) => assetFilter === "all" || a.coverageStatus === assetFilter);
 
   return (
-    <div className="mx-auto grid max-w-6xl gap-4 lg:grid-cols-2">
+    <div className="mx-auto grid w-full max-w-6xl min-w-0 gap-4 lg:grid-cols-2">
       {/* Scope & Guardrails */}
       <form
         onSubmit={saveScope}
-        className="space-y-4 rounded-xl border border-border bg-surface p-4 shadow-xs"
+        className="min-w-0 space-y-4 rounded-xl border border-border bg-surface p-4 shadow-xs"
       >
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-accent" />
             <h2 className="text-sm font-bold text-ink">Scope & Policy Guardrails</h2>
+            {readOnly && (
+              <span className="rounded-full border border-border bg-canvas px-2 py-0.5 text-[10px] font-semibold text-ink-2">
+                Viewer · read-only
+              </span>
+            )}
           </div>
           {savedMsg && <span className="text-xs font-medium text-accent">{savedMsg}</span>}
         </div>
@@ -108,17 +127,19 @@ export function ScopeAssetsView({
           <label className="text-xs font-medium text-ink-2">
             Primary Target
             <input
+              disabled={readOnly}
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink disabled:opacity-75"
             />
           </label>
           <label className="text-xs font-medium text-ink-2">
             Scope Mode
             <select
+              disabled={readOnly}
               value={mode}
               onChange={(e) => setMode(e.target.value as ScopeMode)}
-              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-ink"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-ink disabled:opacity-75"
             >
               <option value="strict">strict (ask unlisted)</option>
               <option value="flexible">flexible (warn unlisted)</option>
@@ -127,9 +148,10 @@ export function ScopeAssetsView({
           <label className="text-xs font-medium text-ink-2">
             Noise Profile
             <select
+              disabled={readOnly}
               value={noise}
               onChange={(e) => setNoise(e.target.value as NoiseProfile)}
-              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-ink"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-ink disabled:opacity-75"
             >
               <option value="quiet">quiet</option>
               <option value="balanced">balanced</option>
@@ -142,50 +164,56 @@ export function ScopeAssetsView({
           <label className="text-xs font-medium text-ink-2">
             In-Scope Rules (1 per line)
             <textarea
+              disabled={readOnly}
               rows={5}
               value={inScopeText}
               onChange={(e) => setInScopeText(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-accent-ink"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-accent-ink disabled:opacity-75"
             />
           </label>
           <label className="text-xs font-medium text-ink-2">
             Out-of-Scope Exclusions
             <textarea
+              disabled={readOnly}
               rows={5}
               value={outScopeText}
               onChange={(e) => setOutScopeText(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-danger"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-danger disabled:opacity-75"
             />
           </label>
         </div>
 
-        <button
-          type="submit"
-          className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
-        >
-          Save Scope & Noise Profile
-        </button>
+        {!readOnly && (
+          <button
+            type="submit"
+            className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
+          >
+            Save Scope & Noise Profile
+          </button>
+        )}
 
         {/* Paste scope parser */}
-        <div className="space-y-2 border-t border-border-soft pt-3">
-          <span className="text-xs font-semibold text-ink-2">Quick Parse Program Policy Text</span>
-          <div className="flex gap-2">
-            <textarea
-              rows={2}
-              value={pasteRaw}
-              onChange={(e) => setPasteRaw(e.target.value)}
-              placeholder="Paste HackerOne/Bugcrowd scope table or Markdown..."
-              className="flex-1 rounded-lg border border-border bg-canvas p-2 text-xs text-ink"
-            />
-            <button
-              type="button"
-              onClick={parsePaste}
-              className="rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-hover"
-            >
-              Extract
-            </button>
+        {!readOnly && (
+          <div className="space-y-2 border-t border-border-soft pt-3">
+            <span className="text-xs font-semibold text-ink-2">Quick Parse Program Policy Text</span>
+            <div className="flex gap-2">
+              <textarea
+                rows={2}
+                value={pasteRaw}
+                onChange={(e) => setPasteRaw(e.target.value)}
+                placeholder="Paste HackerOne/Bugcrowd scope table or Markdown..."
+                className="flex-1 rounded-lg border border-border bg-canvas p-2 text-xs text-ink"
+              />
+              <button
+                type="button"
+                onClick={parsePaste}
+                className="rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-hover"
+              >
+                Extract
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Scope tester */}
         <div className="space-y-2 border-t border-border-soft pt-3">
@@ -210,7 +238,7 @@ export function ScopeAssetsView({
       </form>
 
       {/* Asset Coverage + Exploration Graph */}
-      <div className="space-y-4">
+      <div className="min-w-0 space-y-4">
         <div className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -223,6 +251,7 @@ export function ScopeAssetsView({
               {(["all", "untested", "in_progress", "tested", "out_of_scope"] as const).map((st) => (
                 <button
                   key={st}
+                  type="button"
                   onClick={() => setAssetFilter(st)}
                   className={`rounded-md px-2 py-0.5 font-medium ${
                     assetFilter === st
@@ -240,34 +269,43 @@ export function ScopeAssetsView({
             {filteredAssets.length === 0 ? (
               <p className="text-xs text-ink-muted">No assets match filter.</p>
             ) : (
-              filteredAssets.map((a) => (
-                <div
-                  key={a.id}
-                  className="flex items-center justify-between rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="rounded border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                      {a.kind}
-                    </span>
-                    <span className="truncate font-mono text-ink">{a.value}</span>
-                  </div>
-                  <button
-                    onClick={() => cycleAssetCoverage(a)}
-                    title="Click to cycle coverage status"
-                    className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                      a.coverageStatus === "tested"
-                        ? "bg-accent-surface text-accent-ink"
-                        : a.coverageStatus === "in_progress"
-                          ? "bg-warn-surface text-warn"
-                          : a.coverageStatus === "out_of_scope"
-                            ? "bg-danger-surface text-danger"
-                            : "bg-surface-hover text-ink-2"
-                    }`}
+              filteredAssets.map((a) => {
+                const badgeClass =
+                  a.coverageStatus === "tested"
+                    ? "bg-accent-surface text-accent-ink"
+                    : a.coverageStatus === "in_progress"
+                      ? "bg-warn-surface text-warn"
+                      : a.coverageStatus === "out_of_scope"
+                        ? "bg-danger-surface text-danger"
+                        : "bg-surface-hover text-ink-2";
+                return (
+                  <div
+                    key={a.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
                   >
-                    {a.coverageStatus}
-                  </button>
-                </div>
-              ))
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="rounded border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                        {a.kind}
+                      </span>
+                      <span className="truncate font-mono text-ink">{a.value}</span>
+                    </div>
+                    {readOnly ? (
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${badgeClass}`}>
+                        {a.coverageStatus}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => cycleAssetCoverage(a)}
+                        title="Click to cycle coverage status"
+                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${badgeClass}`}
+                      >
+                        {a.coverageStatus}
+                      </button>
+                    )}
+                  </div>
+                );
+              })
             )}
           </div>
         </div>

@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import type {
-  AgentRole,
-  AgentSession,
-  AvailableModel,
-  Engagement,
-  Machine,
-  ProviderKind,
-  SessionMessage,
+import {
+  isOrchestratorRole,
+  type AgentRole,
+  type AgentSession,
+  type AvailableModel,
+  type Engagement,
+  type Machine,
+  type ProviderKind,
+  type SessionMessage,
 } from "@riftor/contracts";
 import {
   AlertOctagon,
+  Archive,
   Bot,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
@@ -25,6 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { formatSessionStatusLabel } from "../lib/attentionQueue.ts";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 
 interface Props {
@@ -35,8 +39,10 @@ interface Props {
   messages: SessionMessage[];
   liveDeltas: Record<string, { text: string; thinking: string }>;
   readOnly?: boolean;
+  initialSessionFilter?: "all" | "attention" | "working";
   onSelectSession: (id: string) => void;
   onSessionCreated: (s: AgentSession) => void;
+  onSessionUpdated?: (s: AgentSession) => void;
 }
 
 const STATUS_DOT: Record<AgentSession["status"], string> = {
@@ -45,6 +51,8 @@ const STATUS_DOT: Record<AgentSession["status"], string> = {
   working: "bg-warn animate-pulse",
   blocked: "bg-warn animate-ping",
   stopped: "bg-ink-muted/40",
+  settled: "bg-accent",
+  archived: "bg-ink-muted/30",
   error: "bg-danger",
 };
 
@@ -58,8 +66,10 @@ export function OpsConsole({
   messages,
   liveDeltas,
   readOnly = false,
+  initialSessionFilter,
   onSelectSession,
   onSessionCreated,
+  onSessionUpdated,
 }: Props) {
   const [promptInput, setPromptInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -67,12 +77,17 @@ export function OpsConsole({
   const [showNewSession, setShowNewSession] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [showArchivedDrawer, setShowArchivedDrawer] = useState(false);
+  const [sessionFilter, setSessionFilter] = useState<"all" | "attention" | "working">(
+    initialSessionFilter ?? "all",
+  );
 
   const [machineModels, setMachineModels] = useState<AvailableModel[]>([]);
   const [sessionModels, setSessionModels] = useState<AvailableModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
 
   const [newRole, setNewRole] = useState<AgentRole>("operator");
+  const [newParentSessionId, setNewParentSessionId] = useState("");
   const [newProvider, setNewProvider] = useState<ProviderKind>("omp");
   const [newMachineId, setNewMachineId] = useState<string>(machines[0]?.id ?? "mch_local");
   const [newModel, setNewModel] = useState("");
@@ -93,6 +108,24 @@ export function OpsConsole({
   useEffect(() => {
     setScanTarget(engagement.scope.target);
   }, [engagement.id, engagement.scope.target]);
+
+  useEffect(() => {
+    if (initialSessionFilter) {
+      setSessionFilter(initialSessionFilter);
+    }
+  }, [initialSessionFilter]);
+
+  useEffect(() => {
+    if (!showNewSession && !showScanModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowNewSession(false);
+        setShowScanModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showNewSession, showScanModal]);
 
   useEffect(() => {
     if (machines.length > 0 && !machines.some((m) => m.id === newMachineId)) {
@@ -202,6 +235,7 @@ export function OpsConsole({
           machineId: newMachineId,
           provider: newProvider,
           role: newRole,
+          parentSessionId: newParentSessionId || undefined,
           model: newModel.trim() || undefined,
           thinkingLevel: newThinking || undefined,
           initialPrompt: newInitialPrompt.trim() || undefined,
@@ -211,6 +245,41 @@ export function OpsConsole({
       onSelectSession(res.session.id);
       setShowNewSession(false);
       setNewInitialPrompt("");
+      setNewParentSessionId("");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleSettleSession() {
+    if (!activeSession || readOnly) return;
+    setSending(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch<{ session: AgentSession }>(`/api/sessions/${activeSession.id}/settle`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      onSessionUpdated?.(res.session);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleArchiveSession() {
+    if (!activeSession || readOnly) return;
+    setSending(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch<{ session: AgentSession }>(`/api/sessions/${activeSession.id}/archive`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      onSessionUpdated?.(res.session);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -260,13 +329,117 @@ export function OpsConsole({
     }
   }
 
-  const isLive = activeSession && activeSession.status !== "stopped";
-  const canResume = activeSession && (activeSession.status === "stopped" || activeSession.status === "error");
+  const isLive =
+    activeSession &&
+    activeSession.status !== "stopped" &&
+    activeSession.status !== "settled" &&
+    activeSession.status !== "archived";
+  const canResume =
+    activeSession &&
+    (activeSession.status === "stopped" ||
+      activeSession.status === "error" ||
+      activeSession.status === "settled" ||
+      activeSession.status === "archived");
+
+  const filteredSessions = engSessions.filter((s) => {
+    if (sessionFilter === "attention") return s.status === "blocked" || s.status === "error";
+    if (sessionFilter === "working") return s.status === "working" || s.status === "starting";
+    return true;
+  });
+  const attentionCount = engSessions.filter((s) => s.status === "blocked" || s.status === "error").length;
+  const workingCount = engSessions.filter((s) => s.status === "working" || s.status === "starting").length;
+
+  const visibleById = new Map(filteredSessions.map((s) => [s.id, s]));
+  const childrenByParent = new Map<string, AgentSession[]>();
+  for (const s of filteredSessions) {
+    if (!s.parentSessionId || !visibleById.has(s.parentSessionId)) continue;
+    const arr = childrenByParent.get(s.parentSessionId) ?? [];
+    arr.push(s);
+    childrenByParent.set(s.parentSessionId, arr);
+  }
+  const activeRoots = filteredSessions.filter(
+    (s) =>
+      s.status !== "archived" &&
+      (!s.parentSessionId || !visibleById.has(s.parentSessionId)),
+  );
+  activeRoots.sort((a, b) => {
+    const aOrch = isOrchestratorRole(a.role) || (childrenByParent.get(a.id)?.length ?? 0) > 0 ? 0 : 1;
+    const bOrch = isOrchestratorRole(b.role) || (childrenByParent.get(b.id)?.length ?? 0) > 0 ? 0 : 1;
+    return aOrch - bOrch;
+  });
+  const archivedSessions = filteredSessions.filter((s) => s.status === "archived");
+  const orchestratorCandidates = engSessions.filter(
+    (s) => isOrchestratorRole(s.role) && s.status !== "archived",
+  );
+
+  const renderSessionRailNode = (s: AgentSession, depth = 0) => {
+    const m = machines.find((mc) => mc.id === s.machineId);
+    const selected = activeSession?.id === s.id;
+    const children = (childrenByParent.get(s.id) ?? []).filter((c) => c.status !== "archived");
+    return (
+      <div key={s.id}>
+        <button
+          type="button"
+          onClick={() => onSelectSession(s.id)}
+          style={depth > 0 ? { paddingLeft: `${12 + depth * 12}px` } : undefined}
+          className={`w-full px-3 py-2 text-left transition ${
+            depth > 0 ? "border-l-2 border-accent/35 bg-canvas/35" : ""
+          } ${selected ? "bg-accent-surface/65" : "hover:bg-surface-hover"}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[s.status]}`} />
+              <span className="truncate text-xs font-semibold text-ink">{s.title}</span>
+            </div>
+            <span className="shrink-0 rounded border border-border-soft bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+              {s.provider}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between text-[11px] text-ink-muted">
+            <span className="truncate">
+              {s.role} · {m?.name ?? s.machineId}
+            </span>
+            <span
+              className={`font-mono text-[10px] font-semibold ${
+                s.status === "error"
+                  ? "text-danger"
+                  : s.status === "blocked"
+                    ? "text-warn"
+                    : s.status === "settled"
+                      ? "text-accent-ink"
+                      : "text-ink-muted"
+              }`}
+            >
+              {formatSessionStatusLabel(s.status)}
+            </span>
+          </div>
+          {s.statusDetail && (
+            <div
+              className={`mt-1 truncate text-[10px] ${
+                s.status === "error"
+                  ? "text-danger"
+                  : s.status === "settled"
+                    ? "text-accent-ink"
+                    : "text-warn"
+              }`}
+            >
+              {s.statusDetail}
+            </div>
+          )}
+        </button>
+        {children.length > 0 && (
+          <div className="divide-y divide-border-soft border-t border-border-soft">
+            {children.map((child) => renderSessionRailNode(child, Math.min(depth + 1, 3)))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
-    <div className="mx-auto flex h-full max-w-6xl flex-col gap-3 lg:flex-row">
+    <div className="flex h-full w-full min-w-0 flex-col gap-3 overflow-hidden lg:flex-row">
       {/* Left rail: Agent sessions */}
-      <div className="flex w-full shrink-0 flex-col rounded-xl border border-border bg-surface shadow-xs lg:w-72">
+      <div className="flex max-h-56 min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xs lg:max-h-none lg:w-72">
         <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
           <span className="text-xs font-bold uppercase tracking-wider text-ink-muted">
             Sessions ({engSessions.length})
@@ -293,68 +466,109 @@ export function OpsConsole({
           )}
         </div>
 
+        <div className="flex flex-wrap items-center gap-1 border-b border-border-soft bg-canvas/60 px-3 py-1.5 text-[11px]">
+          {(
+            [
+              { id: "all", label: `All (${engSessions.length})` },
+              { id: "working", label: `Working (${workingCount})` },
+              { id: "attention", label: `Attention (${attentionCount})` },
+            ] as const
+          ).map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setSessionFilter(chip.id)}
+              className={`rounded-md px-2 py-0.5 font-medium transition ${
+                sessionFilter === chip.id
+                  ? "bg-accent text-accent-fg"
+                  : "border border-border-soft bg-surface text-ink-2 hover:bg-surface-hover"
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+
         <div className="flex-1 divide-y divide-border-soft overflow-y-auto">
           {engSessions.length === 0 ? (
             <div className="p-4 text-center text-xs text-ink-muted">
               No active sessions yet. Spawn an operator or launch a Scan pipeline.
             </div>
+          ) : filteredSessions.length === 0 ? (
+            <div className="space-y-2 p-4 text-center text-xs text-ink-muted">
+              <p>No sessions match the current filter.</p>
+              <button
+                type="button"
+                onClick={() => setSessionFilter("all")}
+                className="rounded-md border border-border bg-canvas px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+              >
+                Show all
+              </button>
+            </div>
           ) : (
-            engSessions.map((s) => {
-              const m = machines.find((mc) => mc.id === s.machineId);
-              const selected = activeSession?.id === s.id;
-              return (
-                <button
-                  key={s.id}
-                  onClick={() => onSelectSession(s.id)}
-                  className={`w-full px-3 py-2.5 text-left transition ${
-                    selected ? "bg-accent-surface/65" : "hover:bg-surface-hover"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[s.status]}`} />
-                      <span className="truncate text-xs font-semibold text-ink">{s.title}</span>
-                    </div>
-                    <span className="rounded border border-border-soft bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                      {s.provider}
-                    </span>
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] text-ink-muted">
-                    <span className="truncate">
-                      {s.role} · {m?.name ?? s.machineId}
-                    </span>
-                    <span className={`font-mono text-[10px] font-semibold ${s.status === "error" ? "text-danger" : "text-ink-muted"}`}>
-                      {s.status}
-                    </span>
-                  </div>
-                  {s.statusDetail && (
-                    <div className={`mt-1 truncate text-[10px] ${s.status === "error" ? "text-danger" : "text-warn"}`}>
-                      {s.statusDetail}
+            <>
+              {activeRoots.map((s) => renderSessionRailNode(s, 0))}
+              {archivedSessions.length > 0 && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowArchivedDrawer((v) => !v)}
+                    className="flex w-full items-center justify-between bg-canvas/70 px-3 py-2 text-[11px] font-semibold text-ink-muted hover:text-ink"
+                  >
+                    <span>Archived ({archivedSessions.length})</span>
+                    {showArchivedDrawer ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                  {showArchivedDrawer && (
+                    <div className="divide-y divide-border-soft opacity-75">
+                      {archivedSessions.map((s) => renderSessionRailNode(s, 0))}
                     </div>
                   )}
-                </button>
-              );
-            })
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
 
       {/* Right pane: Stream & Composer */}
-      <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-border bg-surface shadow-xs">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xs">
         {activeSession ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                 <Bot className="h-4 w-4 shrink-0 text-accent" />
                 <span className="truncate text-sm font-bold text-ink">
                   {activeSession.title}
                 </span>
-                <span className="rounded border border-border-soft bg-canvas px-2 py-0.5 font-mono text-[11px] text-ink-2">
+                <span className="shrink-0 rounded border border-border-soft bg-canvas px-2 py-0.5 font-mono text-[11px] text-ink-2">
                   {activeSession.provider} · {activeSession.role}
                 </span>
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
+                    activeSession.status === "error"
+                      ? "border-danger/30 bg-danger-surface text-danger"
+                      : activeSession.status === "blocked"
+                        ? "border-warn/30 bg-warn-surface text-warn"
+                        : activeSession.status === "working" || activeSession.status === "settled"
+                          ? "border-accent/25 bg-accent-surface text-accent-ink"
+                          : "border-border-soft bg-canvas text-ink-2"
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[activeSession.status]}`} />
+                  {formatSessionStatusLabel(activeSession.status)}
+                </span>
+                {readOnly && (
+                  <span className="shrink-0 rounded-full border border-border bg-canvas px-2 py-0.5 text-[10px] font-semibold text-ink-2">
+                    Viewer · read-only
+                  </span>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {!readOnly && isLive && sessionModels.length > 0 && (
                   <select
                     value={activeSession.model || ""}
@@ -413,7 +627,7 @@ export function OpsConsole({
                   </button>
                 )}
 
-                {!readOnly && activeSession.status !== "stopped" && (
+                {!readOnly && activeSession.status !== "stopped" && activeSession.status !== "settled" && activeSession.status !== "archived" && (
                   <button
                     onClick={() => apiFetch(`/api/sessions/${activeSession.id}/stop`, { method: "POST" })}
                     className="inline-flex items-center gap-1 rounded-lg border border-danger/35 bg-danger-surface px-2.5 py-1 text-xs font-semibold text-danger hover:opacity-85"
@@ -422,17 +636,41 @@ export function OpsConsole({
                     Stop
                   </button>
                 )}
+
+                {!readOnly && activeSession.status !== "settled" && activeSession.status !== "archived" && (
+                  <button
+                    disabled={sending}
+                    onClick={() => void handleSettleSession()}
+                    title="Mark session completed & settled"
+                    className="inline-flex items-center gap-1 rounded-lg border border-accent/35 bg-accent-surface px-2.5 py-1 text-xs font-semibold text-accent-ink hover:opacity-85 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Settle
+                  </button>
+                )}
+
+                {!readOnly && activeSession.status !== "archived" && (
+                  <button
+                    disabled={sending}
+                    onClick={() => void handleArchiveSession()}
+                    title="Archive session"
+                    className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink-muted hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                    Archive
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="flex-1 space-y-3 overflow-y-auto bg-canvas/55 p-4">
+            <div className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden bg-canvas/55 p-4">
               {messages.map((m) => {
                 if (m.kind === "tool_call" || m.kind === "tool_result") {
                   const open = Boolean(expandedTools[m.id]);
                   return (
                     <div
                       key={m.id}
-                      className={`rounded-lg border px-3 py-2 text-xs ${
+                      className={`min-w-0 max-w-full overflow-hidden rounded-lg border px-3 py-2 text-xs ${
                         m.isError
                           ? "border-danger/35 bg-danger-surface"
                           : "border-border bg-code-bg"
@@ -442,29 +680,29 @@ export function OpsConsole({
                         onClick={() =>
                           setExpandedTools((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
                         }
-                        className="flex w-full items-center justify-between text-left"
+                        className="flex w-full items-center justify-between gap-2 text-left"
                       >
-                        <div className="flex items-center gap-2 font-mono">
-                          <Terminal className="h-3.5 w-3.5 text-info" />
-                          <span className="font-semibold text-ink">{m.toolName || "tool"}</span>
-                          <span className="text-[11px] text-ink-muted">
+                        <div className="flex min-w-0 items-center gap-2 font-mono">
+                          <Terminal className="h-3.5 w-3.5 shrink-0 text-info" />
+                          <span className="truncate font-semibold text-ink">{m.toolName || "tool"}</span>
+                          <span className="shrink-0 text-[11px] text-ink-muted">
                             {m.kind === "tool_call" ? "invoked" : m.isError ? "error" : "result"}
                           </span>
                         </div>
                         {open ? (
-                          <ChevronDown className="h-3.5 w-3.5 text-ink-muted" />
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                         ) : (
-                          <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                         )}
                       </button>
                       {open && (
-                        <div className="mt-2 space-y-1.5">
+                        <div className="mt-2 min-w-0 space-y-1.5">
                           {m.toolInput && Object.keys(m.toolInput).length > 0 && (
-                            <pre className="max-h-40 overflow-auto rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-info">
+                            <pre className="max-h-40 max-w-full overflow-auto break-words rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-info">
                               {JSON.stringify(m.toolInput, null, 2)}
                             </pre>
                           )}
-                          <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-ink">
+                          <pre className="max-h-64 max-w-full overflow-auto whitespace-pre-wrap break-words rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-ink">
                             {m.content}
                           </pre>
                         </div>
@@ -478,7 +716,7 @@ export function OpsConsole({
                   return (
                     <div
                       key={m.id}
-                      className="rounded-xl border border-danger/35 bg-danger-surface px-3.5 py-2.5 text-xs text-danger"
+                      className="min-w-0 max-w-full overflow-hidden rounded-xl border border-danger/35 bg-danger-surface px-3.5 py-2.5 text-xs text-danger"
                     >
                       <div className="flex items-center gap-2 font-bold">
                         <AlertOctagon className="h-4 w-4 shrink-0" />
@@ -487,7 +725,7 @@ export function OpsConsole({
                           {new Date(m.createdAt).toLocaleTimeString()}
                         </span>
                       </div>
-                      <pre className="mt-1.5 whitespace-pre-wrap font-mono text-xs text-ink">
+                      <pre className="mt-1.5 max-w-full overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-xs text-ink">
                         {m.content}
                       </pre>
                       {isAuthErr && (
@@ -505,12 +743,12 @@ export function OpsConsole({
                 return (
                   <div
                     key={m.id}
-                    className={`rounded-xl px-3.5 py-2.5 text-sm shadow-xs ${
+                    className={`min-w-0 max-w-full overflow-hidden rounded-xl px-3.5 py-2.5 text-sm shadow-xs ${
                       isUser
-                        ? "ml-8 border border-accent/25 bg-accent-surface text-ink"
+                        ? "ml-6 border border-accent/25 bg-accent-surface text-ink"
                         : isNotice
                           ? "border border-border-soft bg-sidebar/60 font-mono text-xs text-ink-muted"
-                          : "mr-4 border border-border bg-surface text-ink"
+                          : "border border-border bg-surface text-ink"
                     }`}
                   >
                     <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
@@ -520,21 +758,21 @@ export function OpsConsole({
                     {m.role === "assistant" ? (
                       <MarkdownContent text={m.content} />
                     ) : (
-                      <div className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</div>
+                      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">{m.content}</div>
                     )}
                   </div>
                 );
               })}
 
               {activeDelta && (activeDelta.thinking || activeDelta.text) && (
-                <div className="mr-4 space-y-2 rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-sm shadow-xs">
+                <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-sm shadow-xs">
                   {activeDelta.thinking && (
-                    <div className="rounded border border-border-soft bg-code-bg p-2 font-mono text-xs text-ink-muted">
+                    <div className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded border border-border-soft bg-code-bg p-2 font-mono text-xs text-ink-muted">
                       {activeDelta.thinking}
                     </div>
                   )}
                   {activeDelta.text && (
-                    <div>
+                    <div className="min-w-0 max-w-full">
                       <MarkdownContent text={activeDelta.text} />
                       <span className="mt-1 inline-block h-3 w-1.5 animate-pulse bg-accent" />
                     </div>
@@ -545,13 +783,13 @@ export function OpsConsole({
             </div>
 
             {errorMsg && (
-              <div className="mx-4 mb-2 rounded-lg border border-danger/35 bg-danger-surface px-3 py-1.5 text-xs text-danger">
+              <div className="mx-4 mb-2 break-words rounded-lg border border-danger/35 bg-danger-surface px-3 py-1.5 text-xs text-danger">
                 {errorMsg}
               </div>
             )}
 
             <div className="border-t border-border bg-surface p-3">
-              <div className="flex gap-2">
+              <div className="flex min-w-0 gap-2">
                 <textarea
                   rows={2}
                   value={promptInput}
@@ -565,19 +803,34 @@ export function OpsConsole({
                   placeholder={
                     readOnly
                       ? "Viewer role is read-only"
-                      : activeSession.status === "stopped"
-                        ? "Session stopped — click Resume above or start a new session"
+                      : activeSession.status === "stopped" ||
+                          activeSession.status === "settled" ||
+                          activeSession.status === "archived"
+                        ? `Session ${activeSession.status} — click Resume above or start a new session`
                         : activeSession.status === "working"
                           ? "Send mid-turn steer..."
                           : "Instruct operator (Enter to send, Shift+Enter newline)..."
                   }
-                  disabled={readOnly || activeSession.status === "stopped" || sending}
-                  className="flex-1 resize-none rounded-lg border border-border bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-accent disabled:opacity-50"
+                  disabled={
+                    readOnly ||
+                    activeSession.status === "stopped" ||
+                    activeSession.status === "settled" ||
+                    activeSession.status === "archived" ||
+                    sending
+                  }
+                  className="min-w-0 flex-1 resize-none rounded-lg border border-border bg-canvas px-3 py-2 text-sm text-ink outline-none focus:border-accent disabled:opacity-50"
                 />
                 <button
-                  disabled={readOnly || activeSession.status === "stopped" || sending || !promptInput.trim()}
+                  disabled={
+                    readOnly ||
+                    activeSession.status === "stopped" ||
+                    activeSession.status === "settled" ||
+                    activeSession.status === "archived" ||
+                    sending ||
+                    !promptInput.trim()
+                  }
                   onClick={() => void handleSendPrompt(activeSession.status === "working")}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-4 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
                   {activeSession.status === "working" ? "Steer" : "Send"}
@@ -663,10 +916,13 @@ export function OpsConsole({
                   className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
                 >
                   <option value="operator">operator</option>
-                  <option value="planner">planner</option>
-                  <option value="recon">recon</option>
-                  <option value="tester">tester</option>
-                  <option value="analyst">analyst</option>
+                  <option value="orchestrator">orchestrator (campaign director)</option>
+                  <option value="red_teamer">red_teamer (orchestrator)</option>
+                  <option value="report_maker">report_maker (orchestrator)</option>
+                  <option value="planner">planner (orchestrator)</option>
+                  <option value="recon">recon (worker)</option>
+                  <option value="tester">tester (worker)</option>
+                  <option value="analyst">analyst (worker)</option>
                 </select>
               </label>
               <label className="block text-xs font-medium text-ink-2">
@@ -685,6 +941,21 @@ export function OpsConsole({
                 </select>
               </label>
             </div>
+            <label className="block text-xs font-medium text-ink-2">
+              Reports To (optional orchestrator)
+              <select
+                value={newParentSessionId}
+                onChange={(e) => setNewParentSessionId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
+              >
+                <option value="">None (top-level session)</option>
+                {orchestratorCandidates.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.title} ({o.role})
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="block text-xs font-medium text-ink-2">
               Model {loadingModels ? "(loading...)" : `(${machineModels.length} available)`}
               {machineModels.length > 0 ? (

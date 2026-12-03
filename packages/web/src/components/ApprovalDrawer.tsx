@@ -1,21 +1,56 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ApprovalRequest } from "@riftor/contracts";
-import { AlertTriangle, Check, Globe, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, Check, Clock, Globe, ShieldAlert, X } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { formatElapsed } from "../lib/attentionQueue.ts";
 
 interface Props {
   approvals: ApprovalRequest[];
   open: boolean;
+  readOnly?: boolean;
+  highlightApprovalId?: string | null;
+  activeEngagementId?: string | null;
   onClose: () => void;
   onResolved: (approval: ApprovalRequest) => void;
 }
 
-export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) {
-  const pending = approvals.filter((a) => a.status === "pending");
+export function ApprovalDrawer({
+  approvals,
+  open,
+  readOnly = false,
+  highlightApprovalId,
+  activeEngagementId,
+  onClose,
+  onResolved,
+}: Props) {
   const [inputValues, setInputValues] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
+
+  const pending = [...approvals]
+    .filter((a) => a.status === "pending")
+    .sort((a, b) => {
+      if (highlightApprovalId) {
+        if (a.id === highlightApprovalId) return -1;
+        if (b.id === highlightApprovalId) return 1;
+      }
+      if (activeEngagementId) {
+        const aInEng = a.engagementId === activeEngagementId ? 0 : 1;
+        const bInEng = b.engagementId === activeEngagementId ? 0 : 1;
+        if (aInEng !== bInEng) return aInEng - bInEng;
+      }
+      return Date.parse(a.createdAt) - Date.parse(b.createdAt);
+    });
 
   async function resolve(
     id: string,
@@ -23,6 +58,7 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
     value?: string,
     allowHostForEngagement = false,
   ) {
+    if (readOnly) return;
     setBusyId(id);
     try {
       const res = await apiFetch<{ approval: ApprovalRequest }>(`/api/approvals/${id}/resolve`, {
@@ -39,11 +75,18 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
     <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs">
       <div className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-2xl">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-warn" />
             <h2 className="text-sm font-bold text-ink">Pending Approvals ({pending.length})</h2>
+            {readOnly && (
+              <span className="rounded-full border border-border bg-canvas px-2 py-0.5 text-[10px] font-semibold text-ink-2">
+                Viewer · read-only
+              </span>
+            )}
           </div>
           <button
+            type="button"
+            aria-label="Close approvals drawer"
             onClick={onClose}
             className="rounded-md p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
           >
@@ -59,10 +102,14 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
           ) : (
             pending.map((a) => {
               const targetHost = typeof a.details?.host === "string" ? a.details.host : "";
+              const elapsed = formatElapsed(a.createdAt);
+              const isHighlighted = highlightApprovalId === a.id;
               return (
                 <div
                   key={a.id}
-                  className="rounded-xl border border-warn/30 bg-warn-surface p-4 space-y-3"
+                  className={`rounded-xl border border-warn/30 bg-warn-surface p-4 space-y-3 ${
+                    isHighlighted ? "ring-2 ring-accent" : ""
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -72,18 +119,31 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
                       </span>
                       <h3 className="mt-1.5 text-sm font-bold text-ink">{a.title}</h3>
                     </div>
-                    <span className="font-mono text-[11px] text-ink-muted">{a.sessionId}</span>
+                    <div className="shrink-0 text-right">
+                      <span className="block font-mono text-[11px] text-ink-muted">{a.sessionId}</span>
+                      {elapsed && (
+                        <span className="mt-0.5 inline-flex items-center gap-1 font-mono text-[10px] text-ink-muted">
+                          <Clock className="h-2.5 w-2.5" />
+                          {elapsed}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
-                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-surface p-2.5 font-mono text-xs text-ink">
+                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface p-2.5 font-mono text-xs text-ink">
                     {a.message}
                   </pre>
 
-                  {a.options && a.options.length > 0 ? (
+                  {readOnly ? (
+                    <div className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-ink-2">
+                      Viewer role is read-only. An operator or admin must approve or deny this gate.
+                    </div>
+                  ) : a.options && a.options.length > 0 ? (
                     <div className="flex flex-wrap gap-2">
                       {a.options.map((opt) => (
                         <button
                           key={opt}
+                          type="button"
                           disabled={busyId === a.id}
                           onClick={() => resolve(a.id, true, opt)}
                           className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover"
@@ -92,6 +152,7 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
                         </button>
                       ))}
                       <button
+                        type="button"
                         disabled={busyId === a.id}
                         onClick={() => resolve(a.id, false)}
                         className="rounded-lg border border-danger/40 bg-danger-surface px-3 py-1.5 text-xs font-semibold text-danger hover:opacity-90"
@@ -112,6 +173,7 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
                       />
                       <div className="flex gap-2">
                         <button
+                          type="button"
                           disabled={busyId === a.id}
                           onClick={() => resolve(a.id, true, inputValues[a.id] ?? "")}
                           className="flex-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
@@ -119,6 +181,7 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
                           Submit
                         </button>
                         <button
+                          type="button"
                           disabled={busyId === a.id}
                           onClick={() => resolve(a.id, false)}
                           className="rounded-lg border border-danger/40 bg-danger-surface px-3 py-1.5 text-xs font-semibold text-danger"
@@ -131,6 +194,7 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
                     <div className="space-y-2">
                       <div className="flex gap-2">
                         <button
+                          type="button"
                           disabled={busyId === a.id}
                           onClick={() => resolve(a.id, true)}
                           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
@@ -139,6 +203,7 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
                           Allow Once
                         </button>
                         <button
+                          type="button"
                           disabled={busyId === a.id}
                           onClick={() => resolve(a.id, false)}
                           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-danger/40 bg-danger-surface px-3 py-2 text-xs font-semibold text-danger hover:opacity-90 disabled:opacity-50"
@@ -149,6 +214,7 @@ export function ApprovalDrawer({ approvals, open, onClose, onResolved }: Props) 
                       </div>
                       {a.kind === "out_of_scope" && targetHost && (
                         <button
+                          type="button"
                           disabled={busyId === a.id}
                           onClick={() => resolve(a.id, true, undefined, true)}
                           className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"

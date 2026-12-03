@@ -35,6 +35,8 @@ import {
   type MethodologyItem,
   type NodeJoinTokenRecord,
   type NoiseProfile,
+  type OrchestrationEvent,
+  type OrchestrationEventKind,
   type ProviderKind,
   type Scope,
   type SessionMessage,
@@ -289,6 +291,7 @@ export class RiftorStores {
       evidence: this.listEvidence(engagementId),
       methodology: this.listMethodology(engagementId),
       notes: this.listNotes(engagementId),
+      orchestrationEvents: this.listOrchestrationEvents(engagementId),
     };
   }
 
@@ -1080,6 +1083,11 @@ export class RiftorStores {
       model: string;
       thinkingLevel: string;
       sessionDir: string;
+      summary: string | null;
+      lastActivity: string | null;
+      settledAt: string | null;
+      archivedAt: string | null;
+      parentSessionId: string | null;
       costUsd: number;
     }>,
   ): AgentSession | null {
@@ -1087,7 +1095,7 @@ export class RiftorStores {
     if (!cur) return null;
     this.db
       .query(
-        `UPDATE sessions SET status = ?, status_detail = ?, model = ?, thinking_level = ?, session_dir = ?, cost_usd = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE sessions SET status = ?, status_detail = ?, model = ?, thinking_level = ?, session_dir = ?, summary = ?, last_activity = ?, settled_at = ?, archived_at = ?, parent_session_id = ?, cost_usd = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         patch.status ?? cur.status,
@@ -1095,6 +1103,11 @@ export class RiftorStores {
         patch.model ?? cur.model ?? null,
         patch.thinkingLevel ?? cur.thinkingLevel ?? null,
         patch.sessionDir ?? cur.sessionDir ?? null,
+        patch.summary === null ? null : (patch.summary ?? cur.summary ?? null),
+        patch.lastActivity === null ? null : (patch.lastActivity ?? cur.lastActivity ?? null),
+        patch.settledAt === null ? null : (patch.settledAt ?? cur.settledAt ?? null),
+        patch.archivedAt === null ? null : (patch.archivedAt ?? cur.archivedAt ?? null),
+        patch.parentSessionId === null ? null : (patch.parentSessionId ?? cur.parentSessionId ?? null),
         patch.costUsd ?? cur.costUsd,
         nowIso(),
         id,
@@ -1194,6 +1207,67 @@ export class RiftorStores {
     };
   }
 
+  addOrchestrationEvent(input: {
+    engagementId: string;
+    kind: OrchestrationEventKind;
+    fromSessionId: string;
+    toSessionId?: string;
+    label: string;
+    detail?: string;
+  }): OrchestrationEvent {
+    const id = `oev_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+    this.db
+      .query(
+        `INSERT INTO orchestration_events (id, engagement_id, kind, from_session_id, to_session_id, label, detail, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.engagementId,
+        input.kind,
+        input.fromSessionId,
+        input.toSessionId ?? null,
+        input.label,
+        input.detail ?? null,
+        ts,
+      );
+    return {
+      id,
+      engagementId: input.engagementId,
+      kind: input.kind,
+      fromSessionId: input.fromSessionId,
+      toSessionId: input.toSessionId,
+      label: input.label,
+      detail: input.detail,
+      createdAt: ts,
+    };
+  }
+
+  listOrchestrationEvents(engagementId: string, limit = 60): OrchestrationEvent[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM (
+           SELECT id, engagement_id, kind, from_session_id, to_session_id, label, detail, created_at, rowid AS _ord
+           FROM orchestration_events
+           WHERE engagement_id = ?
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?
+         ) ORDER BY created_at ASC, _ord ASC`,
+      )
+      .all(engagementId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      kind: String(r.kind) as OrchestrationEventKind,
+      fromSessionId: String(r.from_session_id),
+      toSessionId: r.to_session_id ? String(r.to_session_id) : undefined,
+      label: String(r.label),
+      detail: r.detail ? String(r.detail) : undefined,
+      createdAt: String(r.created_at),
+    }));
+  }
+
   private mapSession(r: Record<string, unknown>): AgentSession {
     return {
       id: String(r.id),
@@ -1208,6 +1282,10 @@ export class RiftorStores {
       sessionDir: r.session_dir ? String(r.session_dir) : undefined,
       status: String(r.status) as SessionStatus,
       statusDetail: r.status_detail ? String(r.status_detail) : undefined,
+      summary: r.summary ? String(r.summary) : undefined,
+      lastActivity: r.last_activity ? String(r.last_activity) : undefined,
+      settledAt: r.settled_at ? String(r.settled_at) : undefined,
+      archivedAt: r.archived_at ? String(r.archived_at) : undefined,
       parentSessionId: r.parent_session_id ? String(r.parent_session_id) : undefined,
       intentNodeId: r.intent_node_id ? String(r.intent_node_id) : undefined,
       costUsd: Number(r.cost_usd ?? 0),

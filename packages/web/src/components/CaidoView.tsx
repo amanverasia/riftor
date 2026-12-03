@@ -74,7 +74,7 @@ export function CaidoView({ engagement, findings }: Props) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       <form
         onSubmit={saveConfig}
         className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-surface p-4"
@@ -112,7 +112,7 @@ export function CaidoView({ engagement, findings }: Props) {
       </form>
 
       <div className="grid gap-4 lg:grid-cols-5">
-        <div className="flex flex-col rounded-xl border border-border bg-surface lg:col-span-2">
+        <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface lg:col-span-2">
           <form onSubmit={searchRequests} className="flex gap-2 border-b border-border p-3">
             <input
               value={filter}
@@ -155,11 +155,11 @@ export function CaidoView({ engagement, findings }: Props) {
           </div>
         </div>
 
-        <div className="flex flex-col rounded-xl border border-border bg-surface p-4 lg:col-span-3">
+        <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface p-4 lg:col-span-3">
           {selectedReq ? (
             <div className="flex h-full flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono text-xs font-semibold text-ink">
+                <span className="min-w-0 break-all font-mono text-xs font-semibold text-ink">
                   {selectedReq.method} {selectedReq.host}
                   {selectedReq.path}
                 </span>
@@ -187,10 +187,10 @@ export function CaidoView({ engagement, findings }: Props) {
               </div>
               {notice && <div className="text-xs font-medium text-accent">{notice}</div>}
               <div className="grid min-h-0 flex-1 gap-3 md:grid-cols-2">
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-code-bg p-3 font-mono text-[11px] text-ink">
+                <pre className="max-h-64 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-code-bg p-3 font-mono text-[11px] text-ink">
                   {selectedReq.rawRequest || "(no raw request)"}
                 </pre>
-                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-code-bg p-3 font-mono text-[11px] text-ink-2">
+                <pre className="max-h-64 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-code-bg p-3 font-mono text-[11px] text-ink-2">
                   {selectedReq.rawResponse || "(no raw response)"}
                 </pre>
               </div>

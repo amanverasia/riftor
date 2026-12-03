@@ -589,6 +589,31 @@ export function createHttpHandler(deps: RouteDeps) {
           });
           return json(res, 201);
         }
+
+        if (sub === "orchestrators" && method === "POST") {
+          const body = await readJsonBody<{
+            role?: "orchestrator" | "red_teamer" | "report_maker" | "planner";
+            goal?: string;
+            title?: string;
+            parentSessionId?: string;
+            machineId?: string;
+            provider?: ProviderKind;
+            model?: string;
+          }>(req);
+          const allowed = new Set(["orchestrator", "red_teamer", "report_maker", "planner"]);
+          const role = body.role && allowed.has(body.role) ? body.role : "orchestrator";
+          const res = await orchestrator.startOrchestratorTeam({
+            engagementId: engId,
+            role,
+            goal: body.goal,
+            title: body.title,
+            parentSessionId: body.parentSessionId,
+            machineId: body.machineId,
+            provider: body.provider,
+            model: body.model,
+          });
+          return json(res, 201);
+        }
       }
 
       // ── Agent Tools: Delegate, Fleet & Sessions ──
@@ -599,7 +624,7 @@ export function createHttpHandler(deps: RouteDeps) {
         const scopedEng = sessionCtx?.engagementId ?? principal?.engagementId;
         return json({ sessions: stores.listSessions(scopedEng) });
       }
-      const agentSesMatch = path.match(/^\/api\/agent\/sessions\/([^/]+)\/(messages|prompt)$/);
+      const agentSesMatch = path.match(/^\/api\/agent\/sessions\/([^/]+)\/(messages|prompt|settle|archive)$/);
       if (agentSesMatch) {
         const sId = decodeURIComponent(agentSesMatch[1]!);
         const action = agentSesMatch[2]!;
@@ -610,6 +635,9 @@ export function createHttpHandler(deps: RouteDeps) {
           return errJson("Forbidden: session belongs to another engagement", 403);
         }
         if (action === "messages" && method === "GET") {
+          if (sessionCtx?.sessionId && sessionCtx.sessionId !== sId) {
+            sessionManager.recordOutputRead(sessionCtx.sessionId, sId);
+          }
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 40)));
           const allMsgs = stores.listSessionMessages(sId);
           return json({ messages: allMsgs.slice(-limit) });
@@ -617,8 +645,27 @@ export function createHttpHandler(deps: RouteDeps) {
         if (action === "prompt" && method === "POST") {
           const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
           if (!body.message) return errJson("message is required");
-          await sessionManager.sendPrompt(sId, body.message, Boolean(body.steer));
+          await sessionManager.guideSession(sId, body.message, {
+            steer: Boolean(body.steer),
+            fromSessionId: sessionCtx?.sessionId,
+          });
           return json({ ok: true });
+        }
+        if (action === "settle" && method === "POST") {
+          const body = await readJsonBody<{ summary?: string }>(req).catch(() => ({} as { summary?: string }));
+          const updated = sessionManager.settleSession(sId, {
+            summary: body.summary,
+            actorSessionId: sessionCtx?.sessionId,
+          });
+          return json({ session: updated });
+        }
+        if (action === "archive" && method === "POST") {
+          const body = await readJsonBody<{ reason?: string }>(req).catch(() => ({} as { reason?: string }));
+          const updated = sessionManager.archiveSession(sId, {
+            reason: body.reason,
+            actorSessionId: sessionCtx?.sessionId,
+          });
+          return json({ session: updated });
         }
       }
 
@@ -730,6 +777,7 @@ export function createHttpHandler(deps: RouteDeps) {
           model?: string;
           thinkingLevel?: string;
           workdir?: string;
+          parentSessionId?: string;
           initialPrompt?: string;
         }>(req);
         if (!body.engagementId) return errJson("engagementId is required");
@@ -745,6 +793,7 @@ export function createHttpHandler(deps: RouteDeps) {
           model: body.model,
           thinkingLevel: body.thinkingLevel,
           workdir: body.workdir,
+          parentSessionId: body.parentSessionId,
           initialPrompt: body.initialPrompt,
         });
         return json({ session }, 201);
@@ -784,10 +833,29 @@ export function createHttpHandler(deps: RouteDeps) {
           return json({ session: updated });
         }
         if (sub === "prompt" && method === "POST") {
-          const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
+          const body = await readJsonBody<{ message?: string; steer?: boolean; asGuide?: boolean }>(req);
           if (!body.message) return errJson("message is required");
-          await sessionManager.sendPrompt(sId, body.message, Boolean(body.steer));
+          if (body.asGuide) {
+            await sessionManager.guideSession(sId, body.message, { steer: Boolean(body.steer) });
+          } else {
+            await sessionManager.sendPrompt(sId, body.message, Boolean(body.steer));
+          }
           return json({ ok: true });
+        }
+        if (sub === "settle" && method === "POST") {
+          const body = await readJsonBody<{ summary?: string }>(req).catch(() => ({} as { summary?: string }));
+          const updated = sessionManager.settleSession(sId, { summary: body.summary });
+          return json({ session: updated });
+        }
+        if (sub === "archive" && method === "POST") {
+          const body = await readJsonBody<{ reason?: string }>(req).catch(() => ({} as { reason?: string }));
+          const updated = sessionManager.archiveSession(sId, { reason: body.reason });
+          return json({ session: updated });
+        }
+        if (sub === "reparent" && method === "POST") {
+          const body = await readJsonBody<{ parentSessionId?: string | null }>(req);
+          const updated = sessionManager.reparentSession(sId, body.parentSessionId ?? null);
+          return json({ session: updated });
         }
         if (sub === "abort" && method === "POST") {
           await sessionManager.abortSession(sId);

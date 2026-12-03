@@ -1,0 +1,280 @@
+import type {
+  AgentSession,
+  ApprovalRequest,
+  AssetCoverageStatus,
+  Finding,
+  Machine,
+  MachineStatus,
+  SessionStatus,
+} from "@riftor/contracts";
+
+export type NavTab =
+  | "dashboard"
+  | "ops"
+  | "scope"
+  | "findings"
+  | "methodology"
+  | "machines"
+  | "tailscale"
+  | "settings";
+
+export type NavIntent =
+  | { tab: "dashboard" }
+  | { tab: "ops"; sessionId?: string; filter?: "all" | "attention" | "working" }
+  | { tab: "scope"; assetFilter?: "all" | AssetCoverageStatus }
+  | { tab: "findings"; findingId?: string; filter?: { reviewState?: string; severity?: string } }
+  | { tab: "methodology"; onlyRemaining?: boolean }
+  | { tab: "machines"; highlightMachineId?: string }
+  | { tab: "tailscale" }
+  | { tab: "settings" };
+
+export type AttentionKind =
+  | "evidence_integrity"
+  | "pending_approval"
+  | "session_error"
+  | "session_blocked"
+  | "machine_offline"
+  | "finding_needs_review";
+
+export type AttentionSeverity = "critical" | "warning" | "info";
+
+export interface AttentionItem {
+  id: string;
+  kind: AttentionKind;
+  priority: number;
+  severity: AttentionSeverity;
+  badgeLabel: string;
+  title: string;
+  reason: string;
+  timestamp?: string;
+  actionLabel: string;
+  target:
+    | { kind: "approval"; approvalId: string }
+    | { kind: "navigate"; intent: NavIntent };
+}
+
+export interface BuildAttentionQueueInput {
+  engagementId: string;
+  approvals: ApprovalRequest[];
+  sessions: AgentSession[];
+  machines: Machine[];
+  findings: Finding[];
+  chainValid: boolean;
+  brokenAtId?: string | null;
+  readOnly?: boolean;
+}
+
+const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
+  starting: "Starting",
+  idle: "Idle",
+  working: "Working",
+  blocked: "Blocked",
+  stopped: "Stopped",
+  settled: "Settled",
+  archived: "Archived",
+  error: "Error",
+};
+
+const MACHINE_STATUS_LABELS: Record<MachineStatus, string> = {
+  online: "Online",
+  offline: "Offline",
+  degraded: "Degraded",
+  unknown: "Unknown",
+};
+
+/**
+ * Safely read optional `reviewState` without mutating `@riftor/contracts`,
+ * allowing Mission Control to surface findings awaiting review as soon as #12 lands.
+ */
+export function getFindingReviewState(finding: Finding): string | undefined {
+  const candidate = (finding as Finding & { reviewState?: unknown }).reviewState;
+  return typeof candidate === "string" ? candidate : undefined;
+}
+
+/**
+ * Format an ISO timestamp into a short relative elapsed string.
+ */
+export function formatElapsed(iso: string | undefined, nowMs = Date.now()): string | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  const diffMs = nowMs - parsed;
+  if (diffMs < 60_000) return "just now";
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}m ago`;
+  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)}h ago`;
+  return `${Math.floor(diffMs / 86_400_000)}d ago`;
+}
+
+/**
+ * Plain-language label for an agent session lifecycle status.
+ */
+export function formatSessionStatusLabel(status: SessionStatus): string {
+  return SESSION_STATUS_LABELS[status] ?? status;
+}
+
+/**
+ * Plain-language label for an execution machine status.
+ */
+export function formatMachineStatusLabel(status: MachineStatus): string {
+  return MACHINE_STATUS_LABELS[status] ?? status;
+}
+
+/**
+ * Partition an engagement's sessions assigned to a machine into live, attention, and active buckets.
+ */
+export function getMachineAffectedSessions(
+  machineId: string,
+  engagementSessions: AgentSession[],
+): {
+  live: AgentSession[];
+  attention: AgentSession[];
+  active: AgentSession[];
+} {
+  const onMachine = engagementSessions.filter((s) => s.machineId === machineId);
+  const live = onMachine.filter(
+    (s) => s.status !== "settled" && s.status !== "archived" && s.status !== "stopped",
+  );
+  const attention = live.filter((s) => s.status === "blocked" || s.status === "error");
+  const active = live.filter(
+    (s) => s.status === "starting" || s.status === "working" || s.status === "idle",
+  );
+  return { live, attention, active };
+}
+
+function parseTimestampMs(iso: string | undefined): number {
+  if (!iso) return Number.POSITIVE_INFINITY;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
+}
+
+/**
+ * Build the prioritized, engagement-scoped Mission Control attention queue.
+ */
+export function buildAttentionQueue({
+  engagementId,
+  approvals,
+  sessions,
+  machines,
+  findings,
+  chainValid,
+  brokenAtId,
+  readOnly = false,
+}: BuildAttentionQueueInput): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const engSessions = sessions.filter((s) => s.engagementId === engagementId);
+  const sessionById = new Map(engSessions.map((s) => [s.id, s]));
+  const machineById = new Map(machines.map((m) => [m.id, m]));
+
+  if (!chainValid) {
+    items.push({
+      id: `integrity:${engagementId}`,
+      kind: "evidence_integrity",
+      priority: 0,
+      severity: "critical",
+      badgeLabel: "Integrity Alert",
+      title: "Stored evidence SHA-256 chain verification failed",
+      reason: brokenAtId
+        ? `Stored record ${brokenAtId} failed hash verification in Riftor's database.`
+        : "One or more stored evidence records failed SHA-256 verification.",
+      actionLabel: "Inspect Findings",
+      target: { kind: "navigate", intent: { tab: "findings" } },
+    });
+  }
+
+  for (const approval of approvals) {
+    if (approval.engagementId !== engagementId || approval.status !== "pending") continue;
+    const sesTitle = sessionById.get(approval.sessionId)?.title ?? approval.sessionId;
+    items.push({
+      id: `approval:${approval.id}`,
+      kind: "pending_approval",
+      priority: 1,
+      severity: "warning",
+      badgeLabel: "Approval Needed",
+      title: approval.title,
+      reason: `${approval.kind.replaceAll("_", " ")} · ${sesTitle}`,
+      timestamp: approval.createdAt,
+      actionLabel: readOnly ? "Inspect Gate" : "Review Gate",
+      target: { kind: "approval", approvalId: approval.id },
+    });
+  }
+
+  for (const session of engSessions) {
+    if (session.status !== "error" && session.status !== "blocked") continue;
+    const isError = session.status === "error";
+    const machineName = machineById.get(session.machineId)?.name;
+    const detail =
+      session.statusDetail?.trim() ||
+      (isError
+        ? "Session encountered a runtime or provider error."
+        : "Session is paused awaiting input or approval.");
+    items.push({
+      id: `session:${session.id}`,
+      kind: isError ? "session_error" : "session_blocked",
+      priority: isError ? 2 : 3,
+      severity: isError ? "critical" : "warning",
+      badgeLabel: isError ? "Session Error" : "Session Blocked",
+      title: session.title,
+      reason: machineName ? `${detail} · ${machineName}` : detail,
+      timestamp: session.updatedAt,
+      actionLabel: "Open Session",
+      target: { kind: "navigate", intent: { tab: "ops", sessionId: session.id } },
+    });
+  }
+
+  for (const machine of machines) {
+    if (machine.status !== "offline" && machine.status !== "degraded") continue;
+    const affected = getMachineAffectedSessions(machine.id, engSessions);
+    if (affected.live.length === 0) continue;
+    const preview = affected.live
+      .slice(0, 2)
+      .map((s) => s.title)
+      .join(", ");
+    const overflow = affected.live.length > 2 ? ` +${affected.live.length - 2} more` : "";
+    items.push({
+      id: `machine:${machine.id}`,
+      kind: "machine_offline",
+      priority: 4,
+      severity: "warning",
+      badgeLabel: machine.status === "offline" ? "Node Offline" : "Node Degraded",
+      title: `${machine.name} is ${machine.status}`,
+      reason: `${affected.live.length} active session(s) affected: ${preview}${overflow}`,
+      timestamp: machine.updatedAt,
+      actionLabel: "Open Fleet",
+      target: {
+        kind: "navigate",
+        intent: { tab: "machines", highlightMachineId: machine.id },
+      },
+    });
+  }
+
+  for (const finding of findings) {
+    if (finding.engagementId !== engagementId) continue;
+    if (getFindingReviewState(finding) !== "needs_review") continue;
+    items.push({
+      id: `finding:${finding.id}`,
+      kind: "finding_needs_review",
+      priority: 5,
+      severity: "info",
+      badgeLabel: "Needs Review",
+      title: `#${finding.number} ${finding.title}`,
+      reason: `${finding.severity.toUpperCase()} severity · awaiting human review${
+        finding.endpoint ? ` · ${finding.endpoint}` : ""
+      }`,
+      timestamp: finding.updatedAt || finding.createdAt,
+      actionLabel: "Review Finding",
+      target: {
+        kind: "navigate",
+        intent: {
+          tab: "findings",
+          findingId: finding.id,
+          filter: { reviewState: "needs_review" },
+        },
+      },
+    });
+  }
+
+  return items.sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return parseTimestampMs(a.timestamp) - parseTimestampMs(b.timestamp);
+  });
+}

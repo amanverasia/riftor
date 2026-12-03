@@ -9,6 +9,7 @@ import type {
   AvailableModel,
   Engagement,
   Machine,
+  OrchestrationEvent,
   ProviderKind,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
@@ -130,6 +131,25 @@ export class SessionManager {
     return this.sessionTokens.get(token) ?? null;
   }
 
+  private emitOrchestrationEvent(input: Omit<OrchestrationEvent, "id" | "createdAt">): OrchestrationEvent {
+    const event = this.stores.addOrchestrationEvent(input);
+    this.wsHub.broadcast({ type: "orchestration.event", event });
+    return event;
+  }
+
+  private teardownRuntime(sessionId: string): void {
+    const rt = this.runtimes.get(sessionId);
+    if (!rt) return;
+    rt.stopped = true;
+    this.sessionTokens.delete(rt.sessionToken);
+    if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
+      this.nodeHub.stopRemoteSession(rt.machineId, sessionId);
+    }
+    rt.piClient?.stop();
+    rt.acpClient?.stop();
+    this.runtimes.delete(sessionId);
+  }
+
   private resolveMachineAndBinary(
     machineId: string | undefined,
     provider: ProviderKind,
@@ -185,6 +205,21 @@ export class SessionManager {
     });
     this.wsHub.broadcast({ type: "session.updated", session });
 
+    if (input.parentSessionId) {
+      const parentUpdated = this.stores.updateSessionState(input.parentSessionId, {
+        lastActivity: `Delegated ${role}: ${session.title}`,
+      });
+      if (parentUpdated) this.wsHub.broadcast({ type: "session.updated", session: parentUpdated });
+      this.emitOrchestrationEvent({
+        engagementId: engagement.id,
+        kind: "delegate",
+        fromSessionId: input.parentSessionId,
+        toSessionId: session.id,
+        label: `Delegated ${role}`,
+        detail: session.title,
+      });
+    }
+
     return await this.launchRuntime(session, engagement, machine, binary, {
       continueSession: false,
       initialPrompt: input.initialPrompt,
@@ -204,6 +239,9 @@ export class SessionManager {
     const updated = this.stores.updateSessionState(session.id, {
       status: "starting",
       statusDetail: "Resuming session...",
+      settledAt: null,
+      archivedAt: null,
+      lastActivity: "Resuming session...",
     })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
 
@@ -461,7 +499,11 @@ export class SessionManager {
     if (type === "agent_start") {
       const rt = this.runtimes.get(sessionId);
       if (rt) rt.lastTurnError = null;
-      const updated = this.stores.updateSessionState(sessionId, { status: "working", statusDetail: null });
+      const updated = this.stores.updateSessionState(sessionId, {
+        status: "working",
+        statusDetail: null,
+        lastActivity: "Thinking & executing…",
+      });
       if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
       return;
     }
@@ -471,9 +513,18 @@ export class SessionManager {
       const turnError = rt?.lastTurnError ?? null;
       if (rt) rt.lastTurnError = null;
 
+      const msgs = this.stores.listSessionMessages(sessionId);
+      const latestAssistant = [...msgs].reverse().find((m) => m.role === "assistant" && m.content.trim());
+      const latestText = latestAssistant?.content?.trim() ?? "";
+      const summary = latestText
+        ? latestText.replace(/\s+/g, " ").slice(0, 260)
+        : undefined;
+
       const updated = this.stores.updateSessionState(sessionId, {
         status: turnError ? "error" : "idle",
         statusDetail: turnError,
+        ...(summary ? { summary } : {}),
+        lastActivity: turnError ? "Turn failed" : "Turn completed",
       });
       if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
 
@@ -488,6 +539,15 @@ export class SessionManager {
             }
           })
           .catch(() => {});
+      }
+
+      if (
+        updated?.parentSessionId &&
+        !rt?.stopped &&
+        updated.status !== "settled" &&
+        updated.status !== "archived"
+      ) {
+        this.notifyParentOfChildCompletion(updated, latestText, turnError);
       }
 
       if (rt) {
@@ -546,16 +606,19 @@ export class SessionManager {
     }
 
     if (type === "tool_execution_start") {
+      const toolName = String(frame.toolName || "tool");
       const msg = this.stores.appendSessionMessage({
         sessionId,
         role: "tool",
         kind: "tool_call",
-        toolName: String(frame.toolName || "tool"),
+        toolName,
         toolCallId: typeof frame.toolCallId === "string" ? frame.toolCallId : undefined,
         toolInput: (frame.args as Record<string, unknown>) ?? {},
-        content: `Running ${String(frame.toolName || "tool")}`,
+        content: `Running ${toolName}`,
       });
       this.wsHub.broadcast({ type: "session.message", message: msg });
+      const actUpd = this.stores.updateSessionState(sessionId, { lastActivity: `Running ${toolName}` });
+      if (actUpd) this.wsHub.broadcast({ type: "session.updated", session: actUpd });
       return;
     }
 
@@ -932,19 +995,250 @@ export class SessionManager {
     }
   }
 
-  stopSession(sessionId: string): AgentSession | null {
-    const rt = this.runtimes.get(sessionId);
-    if (rt) {
-      rt.stopped = true;
-      this.sessionTokens.delete(rt.sessionToken);
-      if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
-        this.nodeHub.stopRemoteSession(rt.machineId, sessionId);
-      }
-      rt.piClient?.stop();
-      rt.acpClient?.stop();
-      this.runtimes.delete(sessionId);
+  private notifyParentOfChildCompletion(
+    child: AgentSession,
+    latestText: string,
+    turnError: string | null,
+  ): void {
+    if (!child.parentSessionId || child.parentSessionId === child.id) return;
+    if (!latestText.trim() && !turnError) return;
+
+    const parent = this.stores.getSession(child.parentSessionId);
+    if (!parent || parent.status === "settled" || parent.status === "archived") return;
+
+    const rawDetail = (turnError || latestText).trim();
+    this.emitOrchestrationEvent({
+      engagementId: child.engagementId,
+      kind: "report_up",
+      fromSessionId: child.id,
+      toSessionId: parent.id,
+      label: turnError ? "Reported error" : "Reported output",
+      detail: rawDetail.replace(/\s+/g, " ").slice(0, 220),
+    });
+
+    const childUpd = this.stores.updateSessionState(child.id, {
+      lastActivity: "Reported output to orchestrator",
+    });
+    if (childUpd) this.wsHub.broadcast({ type: "session.updated", session: childUpd });
+
+    const parentUpd = this.stores.updateSessionState(parent.id, {
+      lastActivity: `Received report from ${child.title}`,
+    });
+    if (parentUpd) this.wsHub.broadcast({ type: "session.updated", session: parentUpd });
+
+    const excerpt = rawDetail.slice(0, 1600);
+    const reportText = [
+      `[SUBAGENT REPORT] ${child.title} (${child.id}) [${child.role}] on ${child.machineId} -> ${child.status}`,
+      turnError ? `Error: ${turnError}` : `Output summary:\n${excerpt}`,
+      "",
+      `Next actions via riftor_sessions:`,
+      `- Inspect full log: action="read", sessionId="${child.id}"`,
+      `- Guide next step: action="send", sessionId="${child.id}", message="..."`,
+      `- Mark done cleanly: action="settle", sessionId="${child.id}", summary="..."`,
+      `- Retire/prune track: action="archive", sessionId="${child.id}", reason="..."`,
+    ].join("\n");
+
+    const parentRt = this.runtimes.get(parent.id);
+    if (parentRt && !parentRt.stopped && (parent.status === "idle" || parent.status === "working")) {
+      void this.sendPrompt(parent.id, reportText, parent.status === "working").catch(() => {});
+    } else {
+      const noticeMsg = this.stores.appendSessionMessage({
+        sessionId: parent.id,
+        role: "system",
+        kind: "notice",
+        content: reportText,
+      });
+      this.wsHub.broadcast({ type: "session.message", message: noticeMsg });
     }
-    const updated = this.stores.updateSessionState(sessionId, { status: "stopped" });
+  }
+
+  recordOutputRead(readerSessionId: string, targetSessionId: string): void {
+    if (!readerSessionId || !targetSessionId || readerSessionId === targetSessionId) return;
+    const reader = this.stores.getSession(readerSessionId);
+    const target = this.stores.getSession(targetSessionId);
+    if (!reader || !target || reader.engagementId !== target.engagementId) return;
+
+    this.emitOrchestrationEvent({
+      engagementId: target.engagementId,
+      kind: "read_output",
+      fromSessionId: reader.id,
+      toSessionId: target.id,
+      label: "Read output",
+      detail: `Inspected ${target.title}`,
+    });
+
+    const readerUpd = this.stores.updateSessionState(reader.id, {
+      lastActivity: `Reading ${target.title}`,
+    });
+    if (readerUpd) this.wsHub.broadcast({ type: "session.updated", session: readerUpd });
+  }
+
+  async guideSession(
+    targetSessionId: string,
+    message: string,
+    opts?: { steer?: boolean; fromSessionId?: string },
+  ): Promise<void> {
+    const target = this.stores.getSession(targetSessionId);
+    if (!target) throw new Error(`Session not found: ${targetSessionId}`);
+    if (target.status === "settled" || target.status === "archived") {
+      throw new Error(`Session ${targetSessionId} is ${target.status} — resume it before guiding`);
+    }
+
+    if (!this.runtimes.has(targetSessionId) && opts?.fromSessionId) {
+      await this.resumeSession(targetSessionId);
+    }
+
+    await this.sendPrompt(targetSessionId, message, Boolean(opts?.steer));
+
+    const targetUpd = this.stores.updateSessionState(targetSessionId, {
+      lastActivity: opts?.steer ? "Steered by orchestrator" : "Guided by orchestrator",
+    });
+    if (targetUpd) this.wsHub.broadcast({ type: "session.updated", session: targetUpd });
+
+    if (opts?.fromSessionId && opts.fromSessionId !== targetSessionId) {
+      const actorUpd = this.stores.updateSessionState(opts.fromSessionId, {
+        lastActivity: `Guided ${target.title}`,
+      });
+      if (actorUpd) this.wsHub.broadcast({ type: "session.updated", session: actorUpd });
+    }
+
+    this.emitOrchestrationEvent({
+      engagementId: target.engagementId,
+      kind: "guide",
+      fromSessionId: opts?.fromSessionId || target.parentSessionId || target.id,
+      toSessionId: target.id,
+      label: opts?.steer ? "Steered subagent" : "Guided subagent",
+      detail: message.trim().slice(0, 200),
+    });
+  }
+
+  settleSession(
+    sessionId: string,
+    opts?: { summary?: string; actorSessionId?: string },
+  ): AgentSession {
+    const existing = this.stores.getSession(sessionId);
+    if (!existing) throw new Error(`Session not found: ${sessionId}`);
+
+    this.teardownRuntime(sessionId);
+    const cleanSummary = opts?.summary?.trim();
+    const settledAt = new Date().toISOString();
+
+    const updated = this.stores.updateSessionState(sessionId, {
+      status: "settled",
+      settledAt,
+      archivedAt: null,
+      statusDetail: cleanSummary || "Settled",
+      ...(cleanSummary ? { summary: cleanSummary } : {}),
+      lastActivity: "Settled",
+    })!;
+    this.wsHub.broadcast({ type: "session.updated", session: updated });
+    this.recordDiagnostic(sessionId, cleanSummary ? `Settled: ${cleanSummary}` : "Session settled");
+
+    this.emitOrchestrationEvent({
+      engagementId: existing.engagementId,
+      kind: "settled",
+      fromSessionId: opts?.actorSessionId || existing.parentSessionId || sessionId,
+      toSessionId: sessionId,
+      label: "Settled",
+      detail: cleanSummary || "Completed & settled",
+    });
+
+    if (existing.parentSessionId) {
+      const parentUpd = this.stores.updateSessionState(existing.parentSessionId, {
+        lastActivity: `Settled ${existing.title}`,
+      });
+      if (parentUpd) this.wsHub.broadcast({ type: "session.updated", session: parentUpd });
+    }
+
+    return updated;
+  }
+
+  archiveSession(
+    sessionId: string,
+    opts?: { reason?: string; actorSessionId?: string },
+  ): AgentSession {
+    const existing = this.stores.getSession(sessionId);
+    if (!existing) throw new Error(`Session not found: ${sessionId}`);
+
+    this.teardownRuntime(sessionId);
+    const cleanReason = opts?.reason?.trim();
+    const archivedAt = new Date().toISOString();
+
+    const updated = this.stores.updateSessionState(sessionId, {
+      status: "archived",
+      archivedAt,
+      statusDetail: cleanReason || "Archived",
+      lastActivity: "Archived",
+    })!;
+    this.wsHub.broadcast({ type: "session.updated", session: updated });
+    this.recordDiagnostic(sessionId, cleanReason ? `Archived: ${cleanReason}` : "Session archived");
+
+    this.emitOrchestrationEvent({
+      engagementId: existing.engagementId,
+      kind: "archived",
+      fromSessionId: opts?.actorSessionId || existing.parentSessionId || sessionId,
+      toSessionId: sessionId,
+      label: "Archived",
+      detail: cleanReason || "Archived",
+    });
+
+    if (existing.parentSessionId) {
+      const parentUpd = this.stores.updateSessionState(existing.parentSessionId, {
+        lastActivity: `Archived ${existing.title}`,
+      });
+      if (parentUpd) this.wsHub.broadcast({ type: "session.updated", session: parentUpd });
+    }
+
+    return updated;
+  }
+
+  reparentSession(sessionId: string, parentSessionId: string | null): AgentSession {
+    const existing = this.stores.getSession(sessionId);
+    if (!existing) throw new Error(`Session not found: ${sessionId}`);
+
+    if (parentSessionId) {
+      if (parentSessionId === sessionId) {
+        throw new Error("A session cannot report to itself");
+      }
+      const parent = this.stores.getSession(parentSessionId);
+      if (!parent) throw new Error(`Parent session not found: ${parentSessionId}`);
+      if (parent.engagementId !== existing.engagementId) {
+        throw new Error("Parent session belongs to another engagement");
+      }
+      let cursor: AgentSession | null = parent;
+      const seen = new Set<string>([sessionId]);
+      while (cursor) {
+        if (seen.has(cursor.id)) {
+          throw new Error("Cannot create reporting cycle");
+        }
+        seen.add(cursor.id);
+        cursor = cursor.parentSessionId ? this.stores.getSession(cursor.parentSessionId) : null;
+      }
+    }
+
+    const updated = this.stores.updateSessionState(sessionId, {
+      parentSessionId: parentSessionId ?? null,
+    })!;
+    this.wsHub.broadcast({ type: "session.updated", session: updated });
+    if (parentSessionId) {
+      this.emitOrchestrationEvent({
+        engagementId: existing.engagementId,
+        kind: "delegate",
+        fromSessionId: parentSessionId,
+        toSessionId: sessionId,
+        label: "Assigned to orchestrator",
+        detail: existing.title,
+      });
+    }
+    return updated;
+  }
+
+  stopSession(sessionId: string): AgentSession | null {
+    this.teardownRuntime(sessionId);
+    const updated = this.stores.updateSessionState(sessionId, {
+      status: "stopped",
+      lastActivity: "Stopped",
+    });
     if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
     return updated;
   }
