@@ -83,9 +83,11 @@ export interface ReadinessIssue {
 }
 
 /**
- * `ok` — at least one model is usable; `missing` — the provider started but
- * reported no authenticated models (never signed in, or credentials expired);
- * `unknown` — the check itself failed; `not_checked` — skipped (offline or opted out).
+ * `ok` — the provider lists at least one model with stored credentials (this cannot
+ * detect a stored credential that has since expired); `missing` — it started but
+ * listed no models with credentials; `unknown` — the check itself failed (some
+ * runtimes exit instead of listing nothing when unconfigured); `not_checked` —
+ * skipped (offline or opted out).
  */
 export type ProviderAuthState = "ok" | "missing" | "unknown" | "not_checked";
 

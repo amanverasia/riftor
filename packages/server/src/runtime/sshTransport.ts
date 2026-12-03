@@ -308,7 +308,11 @@ BROKEN=""
 for t in ${tools.join(" ")}; do
   p=$(command -v "$t" 2>/dev/null) || continue
   case "$p" in /*) ;; *) TOOLS="$TOOLS $t"; continue ;; esac
-  first=$(head -n 1 "$p" 2>/dev/null | cut -c1-200 | tr -d '\\r')
+  if [ "$(head -c 2 "$p" 2>/dev/null)" = '#!' ]; then
+    first=$(head -n 1 "$p" 2>/dev/null | tr -d '\\r')
+  else
+    first=""
+  fi
   case "$first" in
     '#!'*)
       interp=$(printf '%s' "\${first#??}" | awk '{print $1}')

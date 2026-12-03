@@ -144,18 +144,18 @@ export function assessMachineReadiness(input: ReadinessInput): MachineReadiness 
       ],
     });
   } else {
-    const anyAuthOk = installed.some((p) => p.auth === "ok");
+    // Block only when every installed runtime definitively has no credentials; an
+    // unverified (`unknown`) or unchecked runtime might still launch fine.
+    const allAuthMissing = installed.every((p) => p.auth === "missing");
     for (const p of installed) {
       if (p.auth === "missing") {
         issues.push({
           code: "provider_auth_missing",
-          // Only blocks a launch when no other installed runtime is signed in.
-          severity: anyAuthOk ? "warning" : "blocker",
+          severity: allAuthMissing ? "blocker" : "warning",
           title: `${p.provider} has no working model credentials`,
-          detail: `\`${p.provider}\` started but reported 0 usable models — it was never signed in, or its credentials expired.`,
+          detail: `\`${p.provider}\` started but reported 0 usable models, so it has no stored credentials or API key.`,
           remediation: [
             `Run \`${p.provider}\` interactively ${onMachine(machine)} and sign in with \`/login\`, or export a provider API key in the environment the agent runs under.`,
-            "If it worked before, the stored credential has likely expired — sign in again.",
             `Re-run the check: \`riftor machines probe ${machine.id}\``,
           ],
           provider: p.provider,

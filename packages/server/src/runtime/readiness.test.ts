@@ -104,6 +104,29 @@ describe("assessMachineReadiness", () => {
     expect(r.issues[0]).toMatchObject({ code: "provider_auth_missing", severity: "warning", provider: "pi" });
   });
 
+  test("missing auth only warns when the other runtime is unverified", () => {
+    const r = assessMachineReadiness({
+      machine: makeMachine({}, { providers: { omp: "/bin/omp", pi: "/bin/pi" } }),
+      online: true,
+      authChecks: { omp: { modelCount: 0, error: "RPC process exited (1)" }, pi: { modelCount: 0 } },
+    });
+    expect(r.status).toBe("degraded");
+    expect(r.issues.map((i) => [i.code, i.severity])).toEqual([
+      ["provider_auth_unknown", "warning"],
+      ["provider_auth_missing", "warning"],
+    ]);
+  });
+
+  test("blocks when every installed runtime is definitively missing auth", () => {
+    const r = assessMachineReadiness({
+      machine: makeMachine({}, { providers: { omp: "/bin/omp", pi: "/bin/pi" } }),
+      online: true,
+      authChecks: { omp: { modelCount: 0 }, pi: { modelCount: 0 } },
+    });
+    expect(r.status).toBe("blocked");
+    expect(r.issues.every((i) => i.code === "provider_auth_missing" && i.severity === "blocker")).toBe(true);
+  });
+
   test("a failed auth check is provider_auth_unknown, not missing", () => {
     const r = assessMachineReadiness({
       machine: makeMachine(),
