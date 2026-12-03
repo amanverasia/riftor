@@ -43,6 +43,7 @@ import {
   type TranscriptFilter,
 } from "../lib/transcriptGrouping.ts";
 import { MarkdownContent } from "./MarkdownContent.tsx";
+import { useModalFocus } from "../lib/useModalFocus.ts";
 
 interface Props {
   engagement: Engagement;
@@ -91,6 +92,10 @@ export function OpsConsole({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showNewSession, setShowNewSession] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
+  const newSessionRef = useRef<HTMLFormElement>(null);
+  const scanModalRef = useRef<HTMLFormElement>(null);
+  useModalFocus(showNewSession, newSessionRef);
+  useModalFocus(showScanModal, scanModalRef);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [transcriptQuery, setTranscriptQuery] = useState("");
@@ -1204,6 +1209,11 @@ export function OpsConsole({
               </div>
             )}
 
+            {readOnly ? (
+              <div className="border-t border-border bg-surface px-4 py-3 text-xs text-ink-muted">
+                Viewer · read-only. Operators and admins can instruct or steer this session.
+              </div>
+            ) : (
             <div className="border-t border-border bg-surface p-3">
               <div className="flex min-w-0 gap-2">
                 <textarea
@@ -1253,6 +1263,7 @@ export function OpsConsole({
                 </button>
               </div>
             </div>
+            )}
           </>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
@@ -1288,10 +1299,14 @@ export function OpsConsole({
       {showNewSession && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
+            ref={newSessionRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-session-title"
             onSubmit={handleCreateSession}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
-            <h3 className="text-sm font-bold text-ink">Spawn Agent Session</h3>
+            <h3 id="new-session-title" className="text-sm font-bold text-ink">Spawn Agent Session</h3>
             <div className="grid grid-cols-2 gap-3">
               <label className="block text-xs font-medium text-ink-2">
                 Execution Node
@@ -1433,12 +1448,16 @@ export function OpsConsole({
       {showScanModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
+            ref={scanModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="scan-modal-title"
             onSubmit={handleLaunchScan}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-accent" />
-              <h3 className="text-sm font-bold text-ink">Launch Orchestrated Run</h3>
+              <h3 id="scan-modal-title" className="text-sm font-bold text-ink">Launch Orchestrated Run</h3>
             </div>
             <div className="flex gap-2 rounded-lg border border-border bg-canvas p-1 text-xs">
               <button
