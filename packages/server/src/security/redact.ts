@@ -96,23 +96,29 @@ function* discover(text: string): Iterable<Match> {
   }
 
   for (const match of text.matchAll(
-    /\b(api[_-]?key|(?:access[_-]?|auth[_-]?|refresh[_-]?)?token|password|passwd|client[_-]?secret|session[_-]?id)["']?\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^&;\s,)"'`{}\[\]<>]+))/gi,
+    /\b(?:[a-z0-9]+[_-])*(api[_-]?key|token|password|passwd|secret(?:[_-]?access)?(?:[_-]?key)?|session[_-]?id)["']?\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^&;\s,)"'`{}\[\]<>]+))/gi,
   )) {
     const [, name, doubleQuoted, singleQuoted, bare] = match;
     const field = name!.toLowerCase();
     const value = doubleQuoted ?? singleQuoted ?? bare?.replace(/[.,]+$/, "");
     if (!value) continue;
     const category = field.startsWith("session") ? "COOKIE"
-      : field.startsWith("api") ? "API_KEY"
-      : field.endsWith("token") ? "AUTH_TOKEN"
+      : field.startsWith("api") || field.startsWith("secret") ? "API_KEY"
+      : field === "token" ? "AUTH_TOKEN"
       : "PASSWORD";
     yield { category, value, index: match.index + match[0].lastIndexOf(value) };
+  }
+
+  // Credentials embedded in URLs and connection strings: scheme://user:password@host
+  for (const match of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s\/:@"'<>]+:([^\s\/@"'<>]+)@/gi)) {
+    const value = match[1]!;
+    yield { category: "PASSWORD", value, index: match.index + match[0].length - 1 - value.length };
   }
 
   const patterns: Array<[Category, RegExp]> = [
     ["PRIVATE_KEY", /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g],
     ["JWT", /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.(?:[A-Za-z0-9_-]+\b|(?=$|[\s"']))/g],
-    ["API_KEY", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,})\b/g],
+    ["API_KEY", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,})\b|\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g],
     ["LOCAL_PATH", /(?<=["'])(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\)[^"'\r\n]+(?=["'])/gi],
     ["LOCAL_PATH", /(?<![\w/])(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\)[^\s"'<>()[\]{}`]+/gi],
   ];

@@ -526,10 +526,12 @@ export function createHttpHandler(deps: RouteDeps) {
             if (!current) return errJson("Finding not found", 404);
             const reopenReview = Boolean(sessionCtx) && current.reviewState === "approved" &&
               changesReviewedContent(current, findingPatch);
+            // A new decision without a rationale must not inherit the previous decision's rationale.
+            const stateChanged = reviewState !== undefined && reviewState !== current.reviewState;
             let finding = stores.updateFinding(fId, {
               ...findingPatch,
               reviewState,
-              reviewRationale,
+              reviewRationale: reviewRationale ?? (stateChanged ? "" : undefined),
               ...(principal && reviewRequested
                 ? { reviewedBy: principal.label, reviewedAt: new Date().toISOString() }
                 : {}),
@@ -581,7 +583,8 @@ export function createHttpHandler(deps: RouteDeps) {
             title: body.title,
             createdBySessionId: sessionCtx?.sessionId ?? body.createdBySessionId,
             machineId: sessionCtx?.machineId ?? body.machineId,
-            source: body.source ?? (sessionCtx ? "agent" : "manual"),
+            // Agents cannot label their own receipts as human or proxy captures.
+            source: sessionCtx ? "agent" : body.source ?? "manual",
           });
           wsHub.broadcast({ type: "evidence.created", evidence });
           if (body.findingId) {

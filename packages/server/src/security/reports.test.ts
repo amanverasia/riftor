@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { openDatabase } from "../db/database.ts";
 import { seedSampleEngagement } from "../db/sampleEngagement.ts";
 import { RiftorStores } from "../db/stores.ts";
-import { generateReport, type ReportContext, type ReportFormat } from "./reports.ts";
+import { generateReport, MARKDOWN_EXCERPT_LIMIT, type ReportContext, type ReportFormat } from "./reports.ts";
 
 let stores: RiftorStores;
 let context: ReportContext;
@@ -81,4 +81,39 @@ test("produces SARIF 2.1.0 runs with unique rules, locations, and result metadat
     expect(result.locations[0].logicalLocations[0].name).toBeTruthy();
     expect(result.properties.reviewState).toBeTruthy();
   }
+});
+
+test("leaves out unlinked receipts that only excluded findings cite", () => {
+  const rejected = context.findings.find((finding) => finding.reviewState === "rejected")!;
+  const receipt = context.evidence[0]!;
+  const orphan = { ...receipt, id: "rejected-only-orphan-receipt", findingId: undefined };
+  const unlinked = { ...receipt, id: "unlinked-receipt", findingId: undefined };
+  const reportContext = {
+    ...context,
+    findings: context.findings.map((finding) => finding.id === rejected.id
+      ? { ...finding, evidenceIds: [...finding.evidenceIds, orphan.id] }
+      : finding),
+    evidence: [...context.evidence, orphan, unlinked],
+  };
+  for (const format of formats) {
+    expect(generateReport(format, reportContext)).not.toContain(orphan.id);
+  }
+  expect(generateReport("json", reportContext)).toContain(unlinked.id);
+  expect(generateReport("json", { ...reportContext, reviewFilter: "all" })).toContain(orphan.id);
+});
+
+test("fences, caps and bullets target-controlled Markdown content", () => {
+  const approved = context.findings.find((finding) => finding.reviewState === "approved")!;
+  const receipt = context.evidence.find((evidence) => evidence.findingId === approved.id)!;
+  const hostile = "<img src=x onerror=alert(1)>\n```\n# Injected heading\n" + "A".repeat(MARKDOWN_EXCERPT_LIMIT);
+  const markdown = generateReport("markdown", {
+    ...context,
+    evidence: context.evidence.map((evidence) => evidence.id === receipt.id
+      ? { ...evidence, curlCommand: hostile }
+      : evidence),
+  });
+  expect(markdown).toContain("  ````\n  <img src=x onerror=alert(1)>\n  ```\n  # Injected heading");
+  expect(markdown).toMatch(/\[truncated [0-9]+ characters\]\n  ````/);
+  expect(markdown).not.toContain("A".repeat(MARKDOWN_EXCERPT_LIMIT));
+  expect(markdown).toContain("- **Review state:** approved");
 });

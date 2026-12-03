@@ -320,6 +320,34 @@ describe("Finding human review workflow", () => {
     expect(afterEvidence.evidenceIds.length).toBe(1);
   });
 
+  test("records session evidence as agent evidence and drops stale rationales", async () => {
+    const evidence = await api(`/api/engagements/${engagementId}/evidence`, sessionToken, {
+      method: "POST",
+      body: JSON.stringify({ kind: "command_output", title: "Agent receipt claiming manual", source: "manual", content: "fixture" }),
+    });
+    expect(evidence.status).toBe(201);
+    expect(((await evidence.json()) as { evidence: { source: string } }).evidence.source).toBe("agent");
+    const manual = await api(`/api/engagements/${engagementId}/evidence`, operatorToken, {
+      method: "POST",
+      body: JSON.stringify({ kind: "command_output", title: "Operator Caido export", source: "caido", content: "fixture" }),
+    });
+    expect(((await manual.json()) as { evidence: { source: string } }).evidence.source).toBe("caido");
+
+    const finding = await createFinding(operatorToken, { title: "Rationale target", reviewRationale: "Looks valid" });
+    const path = `/api/engagements/${engagementId}/findings/${finding.id}`;
+    const rejected = await api(path, operatorToken, { method: "PATCH", body: JSON.stringify({ reviewState: "rejected" }) });
+    const rejectedFinding = ((await rejected.json()) as { finding: Finding }).finding;
+    expect(rejectedFinding.reviewState).toBe("rejected");
+    expect(rejectedFinding.reviewRationale).toBeUndefined();
+    const same = await api(path, operatorToken, {
+      method: "PATCH",
+      body: JSON.stringify({ reviewState: "rejected", reviewRationale: "Out of scope host" }),
+    });
+    expect(((await same.json()) as { finding: Finding }).finding.reviewRationale).toBe("Out of scope host");
+    const unchanged = await api(path, operatorToken, { method: "PATCH", body: JSON.stringify({ reviewState: "rejected" }) });
+    expect(((await unchanged.json()) as { finding: Finding }).finding.reviewRationale).toBe("Out of scope host");
+  });
+
   test("rejects invalid human review states and protects the rationale", async () => {
     const finding = await createFinding(operatorToken, {
       title: "Protected rationale",

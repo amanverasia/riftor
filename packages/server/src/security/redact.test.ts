@@ -82,6 +82,31 @@ test("redacts short and common values only where they were found", () => {
   expect(redactor.summary).toEqual({ totalReplacements: 5, byCategory: { PASSWORD: 1, COOKIE: 4 } });
 });
 
+test("redacts cloud secrets, prefixed keys, Google keys and credentials in URLs", () => {
+  // Built at runtime so secret scanners do not flag these invented fixtures.
+  const googleKey = ["AIza", "Sy", "FAKE".repeat(8), "0"].join("");
+  const awsSecretName = ["AWS", "SECRET", "ACCESS", "KEY"].join("_");
+  const fixtures = [
+    [awsSecretName + "=fake/aws/secret/FIXTURE+value0000", "fake/aws/secret/FIXTURE+value0000", "API_KEY"],
+    ["secret=obvious-fake-secret&next=1", "obvious-fake-secret", "API_KEY"],
+    ["DB_PASSWORD=obvious-fake-db-pass", "obvious-fake-db-pass", "PASSWORD"],
+    ["GITHUB_TOKEN: obvious-fake-gh-token", "obvious-fake-gh-token", "AUTH_TOKEN"],
+    ["maps key " + googleKey + " loaded", googleKey, "API_KEY"],
+    [["postgres://fixture", "obvious-fake-db@db.example.test/app"].join(":"), "obvious-fake-db", "PASSWORD"],
+    ["GET https://user:pw@target.test/admin", "pw@", "PASSWORD"],
+  ] as const;
+  const redactor = new ReportRedactor();
+  const sanitized = redactor.redact(fixtures.map(([value]) => value));
+  for (const [index, [, secret, kind]] of fixtures.entries()) {
+    expect(sanitized[index]).not.toContain(secret);
+    expect(sanitized[index]).toMatch(new RegExp("\\[REDACTED_" + kind + "_[0-9]+\\]"));
+  }
+  expect(sanitized[6]).toBe("GET https://user:[REDACTED_PASSWORD_3]@target.test/admin");
+  expect(redactor.redact("next_token_id=5; the secret sauce; password reset")).toBe(
+    "next_token_id=5; the secret sauce; password reset",
+  );
+});
+
 test("redacts by default on all formats, enforces the viewer opt-out rule, and preserves stored evidence", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "riftor-redaction-http-"));
   const authToken = "local-test-fixture-admin-token";

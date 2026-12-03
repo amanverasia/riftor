@@ -52,9 +52,16 @@ export function generateReport(format: ReportFormat, context: ReportContext): st
   });
   const includedIds = new Set(findings.map((finding) => finding.id));
   const includedReceipts = new Set(findings.flatMap((finding) => finding.evidenceIds));
-  const evidence = context.evidence.filter((receipt) => receipt.findingId
-    ? includedIds.has(receipt.findingId)
-    : context.reviewFilter !== "approved" || includedReceipts.has(receipt.id));
+  const excludedReceipts = new Set(context.findings
+    .filter((finding) => !includedIds.has(finding.id))
+    .flatMap((finding) => finding.evidenceIds));
+  // A receipt ships when an included finding cites it, or when it is unlinked and not
+  // only cited by findings this report leaves out.
+  const evidence = context.evidence.filter((receipt) => {
+    if (includedReceipts.has(receipt.id)) return true;
+    if (receipt.findingId) return includedIds.has(receipt.findingId);
+    return context.reviewFilter !== "approved" && !excludedReceipts.has(receipt.id);
+  });
   const { redactor, ...snapshot } = context;
   const report = { ...snapshot, findings, evidence };
   const sanitized = redactor?.redact(report) ?? report;
@@ -80,14 +87,14 @@ function reviewDetails(finding: Finding) {
   };
 }
 
-function reviewMarkdown(finding: Finding): string {
+function reviewMarkdown(finding: Finding, prefix = ""): string {
   const review = reviewDetails(finding);
   return [
     '**Review state:** ' + review.reviewState,
     review.reviewedBy && '**Reviewer:** ' + review.reviewedBy,
     review.reviewedAt && '**Reviewed at:** ' + review.reviewedAt,
     review.reviewRationale && '**Rationale:** ' + review.reviewRationale,
-  ].filter(Boolean).join("\n");
+  ].filter(Boolean).map((line) => prefix + line).join("\n");
 }
 
 function cite(receipt: Evidence) {
@@ -113,7 +120,23 @@ function citeMarkdown(receipt: Evidence): string {
   ].filter(Boolean);
   const metadata = [details.id, details.kind, details.createdAt, ...provenance, "SHA-256 " + details.sha256Prefix];
   return "- " + details.title + " (" + metadata.join(", ") + ")" +
-    (details.excerpt ? "\n\n" + details.excerpt.replace(/^/gm, "    ") + "\n" : "");
+    (details.excerpt ? "\n\n" + fencedExcerpt(details.excerpt) + "\n" : "");
+}
+
+export const MARKDOWN_EXCERPT_LIMIT = 4000;
+
+/**
+ * Target-controlled text goes in a fenced block, indented to stay inside the list item,
+ * with a fence longer than any backtick run in it so it cannot close the block early.
+ */
+function fencedExcerpt(excerpt: string): string {
+  const omitted = excerpt.length - MARKDOWN_EXCERPT_LIMIT;
+  const body = omitted > 0
+    ? excerpt.slice(0, MARKDOWN_EXCERPT_LIMIT) + "\n[truncated " + omitted + " characters]"
+    : excerpt;
+  const longestRun = Math.max(0, ...[...body.matchAll(/`+/g)].map((run) => run[0].length));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  return [fence, ...body.split(/\r?\n/), fence].map((line) => "  " + line).join("\n");
 }
 
 function renderMarkdown({ engagement, findings, evidence, assets, methodology, chainValid, redacted }: ReportContext): string {
@@ -171,7 +194,7 @@ function renderMarkdown({ engagement, findings, evidence, assets, methodology, c
   for (const f of sorted) {
     md += `### #${f.number} [${f.severity.toUpperCase()}] ${f.title}\n\n`;
     md += `- **Status:** ${f.status} | **Confidence:** ${f.confidence}\n`;
-    md += reviewMarkdown(f) + "\n";
+    md += reviewMarkdown(f, "- ") + "\n";
     if (f.cvss) md += `- **CVSS:** ${f.cvss}\n`;
     if (f.cwe) md += `- **CWE:** ${f.cwe}\n`;
     if (f.endpoint) md += `- **Endpoint:** \`${f.endpoint}\`\n`;
