@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  isMeaninglessAssistantFiller,
   isOrchestratorRole,
   type AgentRole,
   type AgentSession,
@@ -127,6 +128,8 @@ export function OpsConsole({
   const engSessions = sessions.filter((s) => s.engagementId === engagement.id);
   const activeSession = engSessions.find((s) => s.id === activeSessionId) ?? engSessions[0] ?? null;
   const activeDelta = activeSession ? liveDeltas[activeSession.id] : undefined;
+  const visibleDeltaText =
+    activeDelta?.text && !isMeaninglessAssistantFiller(activeDelta.text) ? activeDelta.text : "";
 
   const groupedEntries = useMemo(() => groupTranscriptMessages(messages), [messages]);
   const filteredEntries = useMemo(
@@ -140,7 +143,7 @@ export function OpsConsole({
   const totalTranscriptItems = useMemo(() => countTranscriptItems(groupedEntries), [groupedEntries]);
   const matchedTranscriptItems = useMemo(() => countTranscriptItems(filteredEntries), [filteredEntries]);
   const hasActiveTranscriptFilter = Boolean(transcriptQuery.trim()) || transcriptFilter !== "all";
-  const outputSignature = `${messages.length}:${messages[messages.length - 1]?.id ?? ""}:${activeDelta?.text.length ?? 0}:${activeDelta?.thinking.length ?? 0}`;
+  const outputSignature = `${messages.length}:${messages[messages.length - 1]?.id ?? ""}:${visibleDeltaText.length}:${activeDelta?.thinking.length ?? 0}`;
 
   useEffect(() => {
     setScanTarget(engagement.scope.target);
@@ -1160,10 +1163,10 @@ export function OpsConsole({
                 )}
 
                 {activeDelta &&
-                  (activeDelta.thinking || activeDelta.text) &&
+                  (activeDelta.thinking || visibleDeltaText) &&
                   (transcriptFilter === "all" || transcriptFilter === "assistant") &&
                   (!transcriptQuery.trim() ||
-                    `${activeDelta.thinking}\n${activeDelta.text}`
+                    `${activeDelta.thinking}\n${visibleDeltaText}`
                       .toLowerCase()
                       .includes(transcriptQuery.trim().toLowerCase())) && (
                     <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-sm shadow-xs">
@@ -1172,9 +1175,9 @@ export function OpsConsole({
                           {activeDelta.thinking}
                         </div>
                       )}
-                      {activeDelta.text && (
+                      {visibleDeltaText && (
                         <div className="min-w-0 max-w-full">
-                          <MarkdownContent text={activeDelta.text} />
+                          <MarkdownContent text={visibleDeltaText} />
                           <span className="mt-1 inline-block h-3 w-1.5 animate-pulse bg-accent" />
                         </div>
                       )}
