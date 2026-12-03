@@ -1,6 +1,24 @@
 import { useEffect, useState } from "react";
-import type { Machine, TailscalePeer, TailscaleStatus } from "@riftor/contracts";
-import { Cpu, Globe, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
+import type {
+  Machine,
+  NodeJoinTokenRecord,
+  TailscalePeer,
+  TailscaleStatus,
+} from "@riftor/contracts";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Cpu,
+  Globe,
+  Link2,
+  Plus,
+  RefreshCw,
+  Server,
+  Trash2,
+} from "lucide-react";
 import { apiFetch } from "../api.ts";
 
 interface Props {
@@ -14,6 +32,19 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
   const [probingId, setProbingId] = useState<string | null>(null);
   const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
   const [peers, setPeers] = useState<TailscalePeer[]>([]);
+
+  // Node relay token onboarding
+  const [nodeTokens, setNodeTokens] = useState<NodeJoinTokenRecord[]>([]);
+  const [nodeLabel, setNodeLabel] = useState("kali-node");
+  const [createdJoin, setCreatedJoin] = useState<{
+    record: NodeJoinTokenRecord;
+    rawToken: string;
+    joinCommand: string;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Agentless SSH Fallback modal + collapse
+  const [showSshFallback, setShowSshFallback] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState("");
   const [sshTarget, setSshTarget] = useState("");
@@ -23,9 +54,43 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
 
   useEffect(() => {
     void apiFetch<TailscaleStatus>("/api/tailscale/status")
-      .then((s) => setPeers(s.peers.filter((p) => p.os.toLowerCase() !== "ios" && p.os.toLowerCase() !== "android")))
+      .then((s) =>
+        setPeers(s.peers.filter((p) => p.os.toLowerCase() !== "ios" && p.os.toLowerCase() !== "android")),
+      )
       .catch(() => {});
-  }, []);
+    if (isAdmin) {
+      void apiFetch<{ tokens: NodeJoinTokenRecord[] }>("/api/nodes/tokens")
+        .then((r) => setNodeTokens(r.tokens))
+        .catch(() => {});
+    }
+  }, [isAdmin]);
+
+  async function copy(key: string, val: string) {
+    await navigator.clipboard.writeText(val).catch(() => {});
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 1600);
+  }
+
+  async function createNodeToken(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await apiFetch<{
+      record: NodeJoinTokenRecord;
+      rawToken: string;
+      joinCommand: string;
+    }>("/api/nodes/tokens", {
+      method: "POST",
+      body: JSON.stringify({ label: nodeLabel.trim() || "kali-node", expiresInHours: 168 }),
+    });
+    setCreatedJoin(res);
+    setNodeTokens((prev) => [res.record, ...prev]);
+  }
+
+  async function revokeNodeToken(id: string) {
+    await apiFetch(`/api/nodes/tokens/${id}`, { method: "DELETE" });
+    setNodeTokens((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, revokedAt: new Date().toISOString() } : t)),
+    );
+  }
 
   async function probe(id: string) {
     setProbingId(id);
@@ -77,66 +142,137 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
     setName(peer.hostName);
     const defaultUser = peer.hostName.toLowerCase().includes("kali") ? "kali" : "root";
     setSshTarget(`${defaultUser}@${peer.dnsName || peer.ips[0] || peer.hostName}`);
+    setShowSshFallback(true);
     setShowAdd(true);
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#0d121b] px-4 py-3">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-100">Execution Machines (Local & SSH / Tailscale)</h2>
-          <p className="text-xs text-slate-400">
-            Riftor stages its zero-dependency extension automatically over SSH and spawns remote{" "}
-            <code className="text-rose-300">omp</code>/<code className="text-rose-300">pi</code> sessions through an encrypted reverse tunnel.
-          </p>
+    <div className="mx-auto max-w-6xl space-y-5">
+      {/* Primary: Node Relay Onboarding */}
+      <section className="rounded-xl border border-border bg-surface p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Link2 className="h-4 w-4 text-accent" />
+              <h2 className="text-sm font-bold text-ink">
+                Enroll Execution Node (<code className="font-mono">riftor node join</code>)
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Preferred over SSH: runs an outbound auto-reconnecting WebSocket daemon on Kali/VPS boxes (works behind NAT/Tailscale, keeps remote agents alive if your laptop sleeps, and delivers the extension automatically).
+            </p>
+          </div>
+          {isAdmin && (
+            <form onSubmit={createNodeToken} className="flex items-center gap-2">
+              <input
+                value={nodeLabel}
+                onChange={(e) => setNodeLabel(e.target.value)}
+                placeholder="office-kali"
+                className="w-36 rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-ink"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Generate Join Token
+              </button>
+            </form>
+          )}
         </div>
-        {isAdmin && (
-          <button
-            onClick={() => setShowAdd(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-500"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add SSH Machine
-          </button>
-        )}
-      </div>
 
+        {createdJoin && (
+          <div className="rounded-lg border border-accent/30 bg-accent-surface p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-accent-ink">
+              <span>Run on {createdJoin.record.label} (shown once)</span>
+              <button
+                type="button"
+                onClick={() => copy("join-cmd", createdJoin.joinCommand)}
+                className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+              >
+                {copiedKey === "join-cmd" ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === "join-cmd" ? "Copied" : "Copy command"}
+              </button>
+            </div>
+            <pre className="overflow-x-auto rounded-md border border-border bg-code-bg p-2.5 font-mono text-[11px] text-ink">
+              {createdJoin.joinCommand}
+            </pre>
+          </div>
+        )}
+
+        {isAdmin && nodeTokens.length > 0 && (
+          <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3 pt-1">
+            {nodeTokens.slice(0, 6).map((t) => (
+              <div
+                key={t.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-2.5 py-1.5 text-[11px]"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-ink">{t.label}</div>
+                  <div className="font-mono text-[10px] text-ink-muted">
+                    {t.tokenPrefix}… · {t.machineId || "pending"} {t.revokedAt ? "· REVOKED" : ""}
+                  </div>
+                </div>
+                {!t.revokedAt && (
+                  <button
+                    onClick={() => revokeNodeToken(t.id)}
+                    className="rounded border border-danger/30 px-2 py-0.5 text-[10px] font-medium text-danger hover:bg-danger-surface"
+                  >
+                    Revoke
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Fleet Inventory */}
       <div className="grid gap-4 md:grid-cols-2">
         {machines.map((m) => (
-          <div key={m.id} className="rounded-xl border border-slate-800 bg-[#0d121b] p-4 space-y-3">
+          <div key={m.id} className="rounded-xl border border-border bg-surface p-4 shadow-xs space-y-3">
             <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <Server className="h-5 w-5 text-sky-400" />
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-semibold text-slate-100">{m.name}</h3>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Server className="h-5 w-5 shrink-0 text-accent" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h3 className="truncate text-sm font-bold text-ink">{m.name}</h3>
+                    <span className="rounded border border-border-soft bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-2">
+                      {m.kind === "remote_daemon" ? "Node Relay" : m.kind === "ssh" ? "SSH" : "Local"}
+                    </span>
                     {m.capabilities.isKali && (
-                      <span className="rounded bg-indigo-950 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-300">
+                      <span className="rounded bg-info-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-info">
                         KALI
                       </span>
                     )}
                     <span
-                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
                         m.status === "online"
-                          ? "bg-emerald-950/70 text-emerald-300"
+                          ? "bg-accent-surface text-accent-ink"
                           : m.status === "offline"
-                            ? "bg-rose-950/70 text-rose-300"
-                            : "bg-slate-800 text-slate-400"
+                            ? "bg-danger-surface text-danger"
+                            : "bg-surface-hover text-ink-muted"
                       }`}
                     >
                       {m.status}
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] text-slate-400">
-                    {m.kind === "local" ? "localhost" : m.sshTarget} · {m.capabilities.os}
+                  <div className="mt-0.5 truncate font-mono text-[11px] text-ink-muted">
+                    {m.kind === "local"
+                      ? "localhost (control plane)"
+                      : m.kind === "remote_daemon"
+                        ? `${m.capabilities.hostname} · outbound WS relay`
+                        : m.sshTarget}{" "}
+                    · {m.capabilities.os}
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
+
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   onClick={() => probe(m.id)}
                   disabled={probingId === m.id}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface-hover"
                 >
                   <RefreshCw className={`h-3 w-3 ${probingId === m.id ? "animate-spin" : ""}`} />
                   Probe
@@ -144,7 +280,7 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
                 {isAdmin && m.kind !== "local" && (
                   <button
                     onClick={() => removeMachine(m.id)}
-                    className="rounded-lg border border-rose-800/60 p-1.5 text-rose-400 hover:bg-rose-950/40"
+                    className="rounded-lg border border-danger/30 p-1.5 text-danger hover:bg-danger-surface"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -153,33 +289,49 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
             </div>
 
             {probeErrors[m.id] && (
-              <div className="rounded border border-rose-800/60 bg-rose-950/30 p-2 font-mono text-[11px] text-rose-300">
+              <div className="rounded-lg border border-danger/30 bg-danger-surface p-2 font-mono text-[11px] text-danger">
                 {probeErrors[m.id]}
               </div>
             )}
 
-            <div className="space-y-1.5 text-xs">
-              <div className="flex items-center gap-1.5 text-slate-400">
-                <Cpu className="h-3.5 w-3.5" />
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-ink-2">
+                <Cpu className="h-3.5 w-3.5 text-ink-muted" />
                 <span>Providers:</span>
                 {Object.entries(m.capabilities.providers)
                   .filter(([, path]) => Boolean(path))
                   .map(([k]) => (
-                    <span key={k} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                    <span
+                      key={k}
+                      className="rounded border border-accent/20 bg-accent-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-ink"
+                    >
                       {k}
                     </span>
                   ))}
               </div>
-              <div className="flex flex-wrap gap-1 pt-1">
+              <div className="flex flex-wrap gap-1">
                 {m.capabilities.tools.length === 0 ? (
-                  <span className="text-[11px] text-slate-500">No pentest binaries detected yet.</span>
+                  <span className="text-[11px] text-ink-muted">No verified pentest binaries detected yet.</span>
                 ) : (
                   m.capabilities.tools.map((t) => (
-                    <span key={t} className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                      {t}
+                    <span
+                      key={t}
+                      className="rounded border border-border-soft bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-ink-2"
+                    >
+                      {t} ✓
                     </span>
                   ))
                 )}
+                {(m.capabilities.brokenTools ?? []).map((b) => (
+                  <span
+                    key={b.name}
+                    title={b.reason}
+                    className="inline-flex items-center gap-1 rounded border border-danger/30 bg-danger-surface px-1.5 py-0.5 font-mono text-[10px] text-danger"
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                    {b.name} ✗ ({b.reason})
+                  </span>
+                ))}
               </div>
             </div>
           </div>
@@ -188,31 +340,31 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
 
       {/* Tailscale Peer Discovery */}
       {peers.length > 0 && (
-        <div className="rounded-xl border border-slate-800 bg-[#0d121b] p-4 space-y-3">
+        <div className="rounded-xl border border-border bg-surface p-4 shadow-xs space-y-3">
           <div className="flex items-center gap-2">
-            <Globe className="h-4 w-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">Tailscale Tailnet Peers ({peers.length})</h3>
+            <Globe className="h-4 w-4 text-info" />
+            <h3 className="text-sm font-bold text-ink">Tailscale Tailnet Peers ({peers.length})</h3>
           </div>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {peers.map((peer) => (
               <div
                 key={peer.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/40 px-3 py-2 text-xs"
+                className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className={`h-2 w-2 rounded-full ${peer.online ? "bg-emerald-400" : "bg-slate-600"}`} />
-                    <span className="truncate font-semibold text-slate-200">{peer.hostName}</span>
-                    <span className="font-mono text-[10px] text-slate-500">{peer.os}</span>
+                    <span className={`h-2 w-2 rounded-full ${peer.online ? "bg-accent" : "bg-ink-muted/40"}`} />
+                    <span className="truncate font-semibold text-ink">{peer.hostName}</span>
+                    <span className="font-mono text-[10px] text-ink-muted">{peer.os}</span>
                   </div>
-                  <div className="truncate font-mono text-[10px] text-slate-400">
+                  <div className="truncate font-mono text-[10px] text-ink-muted">
                     {peer.dnsName || peer.ips[0]}
                   </div>
                 </div>
                 {isAdmin && (
                   <button
                     onClick={() => prefillFromPeer(peer)}
-                    className="shrink-0 rounded bg-slate-800 px-2 py-1 text-[11px] text-sky-300 hover:bg-slate-700"
+                    className="shrink-0 rounded border border-border bg-surface px-2 py-1 text-[11px] font-medium text-info hover:bg-surface-hover"
                   >
                     + Add SSH
                   </button>
@@ -223,71 +375,108 @@ export function MachinesView({ machines, isAdmin = true, onMachineUpdated, onMac
         </div>
       )}
 
+      {/* Collapsible Agentless SSH Fallback */}
+      {isAdmin && (
+        <div className="rounded-xl border border-border bg-surface shadow-xs overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowSshFallback((v) => !v)}
+            className="flex w-full items-center justify-between px-4 py-3 text-left hover:bg-surface-hover"
+          >
+            <div>
+              <div className="text-xs font-bold text-ink">Agentless SSH Fallback (Optional)</div>
+              <div className="text-[11px] text-ink-muted">
+                Use only when you cannot install a Node Relay daemon on a throwaway SSH box.
+              </div>
+            </div>
+            {showSshFallback ? (
+              <ChevronDown className="h-4 w-4 text-ink-muted" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-ink-muted" />
+            )}
+          </button>
+          {showSshFallback && (
+            <div className="flex items-center justify-between border-t border-border bg-canvas px-4 py-3">
+              <span className="text-xs text-ink-2">
+                Requires passwordless <code>BatchMode=yes</code> SSH access and reverse port forwarding.
+              </span>
+              <button
+                onClick={() => setShowAdd(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add SSH Host
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {showAdd && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
             onSubmit={addMachine}
-            className="w-full max-w-md space-y-3 rounded-xl border border-slate-800 bg-[#0f1520] p-5"
+            className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
-            <h3 className="text-sm font-semibold text-slate-100">Add Remote SSH Machine</h3>
-            <label className="block text-xs text-slate-400">
+            <h3 className="text-sm font-bold text-ink">Add Remote SSH Machine</h3>
+            <label className="block text-xs font-medium text-ink-2">
               Label
               <input
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="kali-vps"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
               />
             </label>
             <div className="grid grid-cols-3 gap-3">
-              <label className="col-span-2 text-xs text-slate-400">
+              <label className="col-span-2 text-xs font-medium text-ink-2">
                 SSH Target (Tailscale DNS/IP or host)
                 <input
                   required
                   value={sshTarget}
                   onChange={(e) => setSshTarget(e.target.value)}
                   placeholder="kali@office-kali.ts.net"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
                 />
               </label>
-              <label className="text-xs text-slate-400">
+              <label className="text-xs font-medium text-ink-2">
                 Port
                 <input
                   value={sshPort}
                   onChange={(e) => setSshPort(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
                 />
               </label>
             </div>
-            <label className="block text-xs text-slate-400">
+            <label className="block text-xs font-medium text-ink-2">
               Identity Key Path (optional)
               <input
                 value={sshIdentityFile}
                 onChange={(e) => setSshIdentityFile(e.target.value)}
                 placeholder="~/.ssh/id_ed25519"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
               />
             </label>
-            <label className="block text-xs text-slate-400">
+            <label className="block text-xs font-medium text-ink-2">
               Remote Workdir
               <input
                 value={remoteWorkdir}
                 onChange={(e) => setRemoteWorkdir(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
               />
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setShowAdd(false)}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
+                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white"
+                className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
               >
                 Add & Probe
               </button>

@@ -21,7 +21,6 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
   const [serveBusy, setServeBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Create token form
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<AccessRole>("operator");
   const [engagementId, setEngagementId] = useState("");
@@ -108,33 +107,33 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
   const buildPairingUrl = (base: string, tok: string) => `${base}/#token=${tok}`;
 
   return (
-    <div className="space-y-4">
+    <div className="mx-auto max-w-6xl space-y-4">
       {/* Tailscale Node Status */}
-      <div className="rounded-xl border border-slate-800 bg-[#0d121b] p-4 space-y-4">
+      <div className="space-y-4 rounded-xl border border-border bg-surface p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <Globe className={`h-5 w-5 ${ts?.running ? "text-emerald-400" : "text-slate-500"}`} />
+            <Globe className={`h-5 w-5 ${ts?.running ? "text-accent" : "text-ink-muted"}`} />
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-slate-100">Tailscale Remote Access</h2>
+                <h2 className="text-sm font-bold text-ink">Tailscale Remote Access</h2>
                 {ts && (
-                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                  <span className="rounded border border-border-soft bg-canvas px-2 py-0.5 font-mono text-[10px] text-info">
                     bind={ts.bindMode}
                   </span>
                 )}
                 {ts && (
                   <span
-                    className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
                       ts.running
-                        ? "bg-emerald-950/70 text-emerald-300"
-                        : "bg-rose-950/70 text-rose-300"
+                        ? "bg-accent-surface text-accent-ink"
+                        : "bg-danger-surface text-danger"
                     }`}
                   >
                     {ts.backendState}
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-ink-muted">
                 {ts?.self
                   ? `${ts.self.hostName} · ${ts.self.dnsName} (${ts.self.ips[0] ?? ""})`
                   : ts?.error || "Inspecting tailnet node..."}
@@ -147,10 +146,10 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
               <button
                 disabled={serveBusy}
                 onClick={() => toggleServe(!ts.serveUrl)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
                   ts.serveUrl
-                    ? "border-emerald-600/50 bg-emerald-950/40 text-emerald-300"
-                    : "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                    ? "border-accent/40 bg-accent-surface text-accent-ink"
+                    : "border-border bg-canvas text-ink hover:bg-surface-hover"
                 }`}
               >
                 <Lock className="h-3.5 w-3.5" />
@@ -160,7 +159,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
             <button
               onClick={refresh}
               disabled={loading}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200"
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-hover"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               Refresh
@@ -169,17 +168,17 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
         </div>
 
         {ts?.bindMode === "loopback" && (
-          <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 text-xs text-amber-200">
+          <div className="rounded-lg border border-warn/30 bg-warn-surface p-3 text-xs text-warn">
             Control Plane is currently bound to <code>127.0.0.1</code> only. To let your other
             machines or teammates connect over Tailscale, start Riftor with:
-            <pre className="mt-1.5 rounded bg-black/50 p-2 font-mono text-[11px] text-amber-100">
+            <pre className="mt-1.5 rounded border border-border bg-code-bg p-2 font-mono text-[11px] text-ink">
               bun run riftor start --tailscale
             </pre>
           </div>
         )}
 
         {errorMsg && (
-          <div className="rounded-lg border border-rose-800/60 bg-rose-950/40 p-2.5 text-xs text-rose-200">
+          <div className="rounded-lg border border-danger/35 bg-danger-surface p-2.5 text-xs text-danger">
             {errorMsg}
           </div>
         )}
@@ -192,17 +191,17 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
               return (
                 <div
                   key={k}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/50 px-3 py-2 text-xs"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
                 >
                   <div className="min-w-0">
-                    <div className="text-[10px] font-semibold uppercase text-slate-400">{k}</div>
-                    <div className="truncate font-mono text-slate-200">{url}</div>
+                    <div className="text-[10px] font-bold uppercase text-ink-muted">{k}</div>
+                    <div className="truncate font-mono text-ink">{url}</div>
                   </div>
                   <button
                     onClick={() => copy(k, full)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-[11px] font-medium text-ink hover:bg-surface-hover"
                   >
-                    {copiedKey === k ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === k ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
                     Copy link
                   </button>
                 </div>
@@ -217,53 +216,53 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
         <div className="grid gap-4 lg:grid-cols-5">
           <form
             onSubmit={createToken}
-            className="space-y-3 rounded-xl border border-slate-800 bg-[#0d121b] p-4 lg:col-span-2"
+            className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-2"
           >
             <div className="flex items-center gap-2">
-              <UserPlus className="h-4 w-4 text-rose-400" />
-              <h3 className="text-sm font-semibold text-slate-100">Issue Scoped Tailscale Token</h3>
+              <UserPlus className="h-4 w-4 text-accent" />
+              <h3 className="text-sm font-bold text-ink">Issue Scoped Tailscale Token</h3>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-ink-muted">
               Share access to another machine or teammate without giving away your master token.
             </p>
-            <label className="block text-xs text-slate-400">
+            <label className="block text-xs font-medium text-ink-2">
               Label / User
               <input
                 required
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
                 placeholder="aman-ipad / teammate-bob"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
               />
             </label>
             <div className="grid grid-cols-2 gap-3">
-              <label className="block text-xs text-slate-400">
+              <label className="block text-xs font-medium text-ink-2">
                 Role
                 <select
                   value={role}
                   onChange={(e) => setRole(e.target.value as AccessRole)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
                 >
                   <option value="operator">operator (run & approve)</option>
                   <option value="viewer">viewer (read-only)</option>
                   <option value="admin">admin (full access)</option>
                 </select>
               </label>
-              <label className="block text-xs text-slate-400">
+              <label className="block text-xs font-medium text-ink-2">
                 Expiry (hours, 0 = never)
                 <input
                   value={expiresHours}
                   onChange={(e) => setExpiresHours(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
                 />
               </label>
             </div>
-            <label className="block text-xs text-slate-400">
+            <label className="block text-xs font-medium text-ink-2">
               Engagement Scope
               <select
                 value={engagementId}
                 onChange={(e) => setEngagementId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
               >
                 <option value="">All engagements</option>
                 {engagements.map((e) => (
@@ -275,24 +274,24 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
             </label>
             <button
               type="submit"
-              className="w-full rounded-lg bg-rose-600 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+              className="w-full rounded-lg bg-accent py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
             >
               Generate Scoped Token
             </button>
 
             {justCreated && (
-              <div className="space-y-2 rounded-lg border border-emerald-600/40 bg-emerald-950/20 p-3 text-xs">
-                <div className="font-semibold text-emerald-300">
+              <div className="space-y-2 rounded-lg border border-accent/35 bg-accent-surface p-3 text-xs">
+                <div className="font-semibold text-accent-ink">
                   Created for {justCreated.record.label} (shown once)
                 </div>
-                <div className="break-all rounded bg-black/50 p-2 font-mono text-[11px] text-slate-200">
+                <div className="break-all rounded border border-border bg-code-bg p-2 font-mono text-[11px] text-ink">
                   {justCreated.rawToken}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     onClick={() => copy("new-raw", justCreated.rawToken)}
-                    className="rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200"
+                    className="rounded border border-border bg-surface px-2 py-1 text-[11px] font-medium text-ink"
                   >
                     {copiedKey === "new-raw" ? "Copied token!" : "Copy token"}
                   </button>
@@ -312,7 +311,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                           ),
                         )
                       }
-                      className="rounded bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white"
+                      className="rounded bg-accent px-2 py-1 text-[11px] font-semibold text-accent-fg"
                     >
                       {copiedKey === "new-url" ? "Copied link!" : "Copy Tailscale Pair Link"}
                     </button>
@@ -322,33 +321,33 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
             )}
           </form>
 
-          <div className="rounded-xl border border-slate-800 bg-[#0d121b] p-4 space-y-3 lg:col-span-3">
+          <div className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-3">
             <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-sky-400" />
-              <h3 className="text-sm font-semibold text-slate-100">Issued Access Tokens ({tokens.length})</h3>
+              <KeyRound className="h-4 w-4 text-info" />
+              <h3 className="text-sm font-bold text-ink">Issued Access Tokens ({tokens.length})</h3>
             </div>
             <div className="space-y-2">
               {tokens.length === 0 ? (
-                <p className="text-xs text-slate-500">No scoped tokens issued yet.</p>
+                <p className="text-xs text-ink-muted">No scoped tokens issued yet.</p>
               ) : (
                 tokens.map((t) => (
                   <div
                     key={t.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-slate-800/80 bg-slate-900/40 px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold text-slate-100">{t.label}</span>
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                        <span className="font-semibold text-ink">{t.label}</span>
+                        <span className="rounded border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[10px] text-info">
                           {t.role}
                         </span>
                         {t.revokedAt && (
-                          <span className="rounded bg-rose-950 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                          <span className="rounded bg-danger-surface px-1.5 py-0.5 font-mono text-[10px] text-danger">
                             revoked
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                      <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
                         {t.tokenPrefix}… · eng={t.engagementId || "*"} ·{" "}
                         {t.expiresAt ? `expires ${new Date(t.expiresAt).toLocaleString()}` : "no expiry"}
                         {t.lastUsedAt ? ` · last used ${new Date(t.lastUsedAt).toLocaleTimeString()}` : ""}
@@ -357,7 +356,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                     {!t.revokedAt && (
                       <button
                         onClick={() => revokeToken(t.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-800/60 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-950/40"
+                        className="inline-flex items-center gap-1 rounded-lg border border-danger/35 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger-surface"
                       >
                         <Trash2 className="h-3 w-3" />
                         Revoke
@@ -370,9 +369,9 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
           </div>
         </div>
       ) : (
-        <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-[#0d121b] p-4 text-xs text-slate-400">
-          <Shield className="h-4 w-4 text-slate-500" />
-          Signed in as <strong className="text-slate-200">{principal?.label}</strong> ({principal?.role}). Admin role is required to issue or revoke access tokens.
+        <div className="flex items-center gap-2 rounded-xl border border-border bg-surface p-4 text-xs text-ink-muted">
+          <Shield className="h-4 w-4 text-ink-muted" />
+          Signed in as <strong className="text-ink">{principal?.label}</strong> ({principal?.role}). Admin role is required to issue or revoke access tokens.
         </div>
       )}
     </div>

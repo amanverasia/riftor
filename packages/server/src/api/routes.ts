@@ -23,6 +23,7 @@ import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
 import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscale.ts";
+import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
@@ -39,6 +40,7 @@ export interface RouteDeps {
   config: RiftorConfig;
   stores: RiftorStores;
   wsHub: WsHub;
+  nodeHub?: NodeHub;
   sessionManager: SessionManager;
   orchestrator: EngagementOrchestrator;
   mcpServer: RiftorMcpServer;
@@ -93,7 +95,7 @@ function serveStaticFile(webDistPath: string, pathname: string): Response {
 }
 
 export function createHttpHandler(deps: RouteDeps) {
-  const { config, stores, wsHub, sessionManager, orchestrator, mcpServer, caido } = deps;
+  const { config, stores, wsHub, nodeHub, sessionManager, orchestrator, mcpServer, caido } = deps;
 
   return async function handleRequest(req: Request, _clientIp = ""): Promise<Response> {
     const url = new URL(req.url);
@@ -164,6 +166,7 @@ export function createHttpHandler(deps: RouteDeps) {
 
       const isAdminOnlyPath =
         path.startsWith("/api/access/") ||
+        path.startsWith("/api/nodes/") ||
         path === "/api/tailscale/serve" ||
         path === "/api/secrets" ||
         path === "/api/caido/config" ||
@@ -320,6 +323,18 @@ export function createHttpHandler(deps: RouteDeps) {
           const updated = stores.updateEngagement(engId, body)!;
           wsHub.broadcast({ type: "engagement.updated", engagement: updated });
           return json({ engagement: updated });
+        }
+
+        if (sub === "" && method === "DELETE") {
+          if (principal?.engagementId) {
+            return errJson("Forbidden: unscoped operator or admin required to delete engagement", 403);
+          }
+          for (const s of stores.listSessions(engId)) {
+            sessionManager.stopSession(s.id);
+          }
+          stores.deleteEngagement(engId);
+          wsHub.broadcast({ type: "engagement.deleted", engagementId: engId });
+          return json({ ok: true });
         }
 
         if (sub === "snapshot" && method === "GET") {
@@ -576,7 +591,37 @@ export function createHttpHandler(deps: RouteDeps) {
         }
       }
 
-      // ── Agent Delegate Callback ──
+      // ── Agent Tools: Delegate, Fleet & Sessions ──
+      if (path === "/api/agent/machines" && method === "GET") {
+        return json({ machines: stores.listMachines() });
+      }
+      if (path === "/api/agent/sessions" && method === "GET") {
+        const scopedEng = sessionCtx?.engagementId ?? principal?.engagementId;
+        return json({ sessions: stores.listSessions(scopedEng) });
+      }
+      const agentSesMatch = path.match(/^\/api\/agent\/sessions\/([^/]+)\/(messages|prompt)$/);
+      if (agentSesMatch) {
+        const sId = decodeURIComponent(agentSesMatch[1]!);
+        const action = agentSesMatch[2]!;
+        const ses = stores.getSession(sId);
+        if (!ses) return errJson("Session not found", 404);
+        const scopedEng = sessionCtx?.engagementId ?? principal?.engagementId;
+        if (scopedEng && ses.engagementId !== scopedEng) {
+          return errJson("Forbidden: session belongs to another engagement", 403);
+        }
+        if (action === "messages" && method === "GET") {
+          const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 40)));
+          const allMsgs = stores.listSessionMessages(sId);
+          return json({ messages: allMsgs.slice(-limit) });
+        }
+        if (action === "prompt" && method === "POST") {
+          const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
+          if (!body.message) return errJson("message is required");
+          await sessionManager.sendPrompt(sId, body.message, Boolean(body.steer));
+          return json({ ok: true });
+        }
+      }
+
       if (path === "/api/agent/delegate" && method === "POST") {
         const body = await readJsonBody<{
           engagementId?: string;
@@ -645,6 +690,11 @@ export function createHttpHandler(deps: RouteDeps) {
             const updated = stores.updateMachineProbe(mId, "online", caps)!;
             wsHub.broadcast({ type: "machine.updated", machine: updated });
             return json({ machine: updated });
+          }
+          if (machine.kind === "remote_daemon") {
+            if (!nodeHub) return errJson("NodeHub not available", 500);
+            const res = await nodeHub.probeRemoteNode(mId);
+            return json({ machine: res.machine ?? machine, error: res.error });
           }
           const probeRes = await probeSshMachine(machine);
           const updated = stores.updateMachineProbe(
@@ -754,6 +804,39 @@ export function createHttpHandler(deps: RouteDeps) {
         }
       }
 
+      // ── Node Join Tokens ──
+      if (path === "/api/nodes/tokens" && method === "GET") {
+        return json({ tokens: stores.listNodeTokens() });
+      }
+      if (path === "/api/nodes/tokens" && method === "POST") {
+        const body = await readJsonBody<{ label?: string; expiresInHours?: number }>(req);
+        const created = stores.createNodeToken({
+          label: body.label || "remote-node",
+          expiresInHours: body.expiresInHours,
+        });
+        let joinUrl = `http://127.0.0.1:${config.port}`;
+        if (config.bindMode !== "loopback") {
+          const ts = await getTailscaleStatus(config.port, config.bindMode).catch(() => null);
+          joinUrl =
+            ts?.reachableUrls.serve ||
+            ts?.reachableUrls.tailscaleDns ||
+            ts?.reachableUrls.tailscaleIp ||
+            joinUrl;
+        }
+        const safeName = created.record.label.replace(/[^a-zA-Z0-9._-]/g, "-") || "remote-node";
+        const joinCommand = `bun run riftor node join ${joinUrl} --token ${created.rawToken} --name ${safeName}`;
+        return json({ ...created, joinUrl, joinCommand }, 201);
+      }
+      const nodeTokDel = path.match(/^\/api\/nodes\/tokens\/([^/]+)$/);
+      if (nodeTokDel && method === "DELETE") {
+        const tokenId = decodeURIComponent(nodeTokDel[1]!);
+        if (!stores.revokeNodeToken(tokenId)) {
+          return errJson("Node token not found or already revoked", 404);
+        }
+        nodeHub?.disconnectByTokenId(tokenId);
+        return json({ ok: true });
+      }
+
       // ── Approvals ──
       if (path === "/api/approvals" && method === "GET") {
         const status = url.searchParams.get("status") as "pending" | "approved" | "denied" | undefined;
@@ -769,11 +852,17 @@ export function createHttpHandler(deps: RouteDeps) {
         if (principal?.engagementId && existing.engagementId !== principal.engagementId) {
           return errJson("Forbidden: approval belongs to another engagement", 403);
         }
-        const body = await readJsonBody<{ approved?: boolean; value?: string; note?: string }>(req);
+        const body = await readJsonBody<{
+          approved?: boolean;
+          value?: string;
+          note?: string;
+          allowHostForEngagement?: boolean;
+        }>(req);
         const approval = sessionManager.resolveApproval(aprId, {
           approved: Boolean(body.approved),
           value: body.value,
           note: body.note,
+          allowHostForEngagement: Boolean(body.allowHostForEngagement),
         });
         return json({ approval });
       }

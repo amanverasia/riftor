@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
+import { startRiftorNodeDaemon, startRiftorServer, type RiftorServerHandle } from "../index.ts";
 import { parseTailscaleStatusOutput } from "../network/tailscale.ts";
 
 const MOCK_SESSION_AGENT = `
@@ -562,5 +562,179 @@ describe("Riftor P0 Fixes & Tailscale Multi-User Access", () => {
       tailscaleDns: "http://macbook-old.goblin-ruffe.ts.net:4777",
       serve: "https://macbook-old.goblin-ruffe.ts.net",
     });
+  });
+
+  test("deletes engagements, supports allowHostForEngagement approvals, and serves /api/agent/* endpoints", async () => {
+    const engRes = await apiWithToken("/api/engagements", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Temp Delete Eng",
+        scope: { target: "del.test", inScope: ["del.test"], outOfScope: [], mode: "strict" },
+      }),
+    });
+    const { engagement } = (await engRes.json()) as { engagement: { id: string } };
+
+    const sesRes = await apiWithToken("/api/sessions", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ engagementId: engagement.id, machineId: "mch_local", provider: "omp", role: "operator" }),
+    });
+    const { session } = (await sesRes.json()) as { session: { id: string } };
+
+    // Manually record a session-scoped approval with an unlisted host and resolve with allowHostForEngagement
+    const apr = srv.stores.createApproval({
+      engagementId: engagement.id,
+      sessionId: session.id,
+      machineId: "mch_local",
+      kind: "out_of_scope",
+      title: "Unlisted Bash Target",
+      message: "Unlisted host: helper.partner.org — verify authorization",
+      details: { host: "helper.partner.org" },
+    });
+    const allowRes = await apiWithToken(`/api/approvals/${apr.id}/resolve`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ approved: true, allowHostForEngagement: true }),
+    });
+    expect(allowRes.status).toBe(200);
+    expect(srv.stores.getEngagement(engagement.id)?.scope.inScope).toContain("helper.partner.org");
+
+    // Verify /api/agent/machines and /api/agent/sessions work and respect engagement scoping
+    const machRes = await apiWithToken("/api/agent/machines", srv.config.authToken);
+    expect(machRes.status).toBe(200);
+    const machJson = (await machRes.json()) as { machines: Array<{ id: string }> };
+    expect(machJson.machines.some((m) => m.id === "mch_local")).toBe(true);
+
+    const agentSesRes = await apiWithToken(
+      `/api/agent/sessions/${session.id}/messages?limit=10`,
+      srv.config.authToken,
+    );
+    expect(agentSesRes.status).toBe(200);
+
+    // Engagement-scoped token cannot delete an engagement
+    const scopedTokRes = await apiWithToken("/api/access/tokens", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ label: "scoped-op", role: "operator", engagementId: engagement.id }),
+    });
+    const { rawToken: scopedTok } = (await scopedTokRes.json()) as { rawToken: string };
+    expect(
+      (await apiWithToken(`/api/engagements/${engagement.id}`, scopedTok, { method: "DELETE" })).status,
+    ).toBe(403);
+
+    // Master/admin deletes engagement cleanly
+    const delRes = await apiWithToken(`/api/engagements/${engagement.id}`, srv.config.authToken, {
+      method: "DELETE",
+    });
+    expect(delRes.status).toBe(200);
+    expect(srv.stores.getEngagement(engagement.id)).toBeNull();
+    expect(
+      (await apiWithToken(`/api/engagements/${engagement.id}/snapshot`, srv.config.authToken)).status,
+    ).toBe(404);
+  });
+
+  test("connects remote RiftorNodeDaemon over /ws/node, streams remote sessions, and revokes cleanly", async () => {
+    const nodeWorkdir = join(tmpDir, "node-daemon-home");
+    const tokRes = await apiWithToken("/api/nodes/tokens", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ label: "test-kali-node", expiresInHours: 12 }),
+    });
+    expect(tokRes.status).toBe(201);
+    const { record, rawToken } = (await tokRes.json()) as {
+      record: { id: string };
+      rawToken: string;
+    };
+    expect(rawToken.startsWith("rfn_")).toBe(true);
+
+    const daemon = await startRiftorNodeDaemon({
+      controlPlaneUrl: srv.url,
+      token: rawToken,
+      name: "test-kali-node",
+      workdir: nodeWorkdir,
+      heartbeatMs: 5_000,
+    });
+
+    try {
+      const nodeMachineId = await daemon.waitConnected(10_000);
+      expect(nodeMachineId.startsWith("mch_")).toBe(true);
+      expect(existsSync(join(nodeWorkdir, "riftor-extension.mjs"))).toBe(true);
+
+      const remoteMachine = srv.stores.getMachine(nodeMachineId)!;
+      expect(remoteMachine.kind).toBe("remote_daemon");
+      expect(remoteMachine.status).toBe("online");
+
+      // Override remote machine omp binary path to our mock shim for deterministic RPC
+      srv.stores.updateMachineProbe(nodeMachineId, "online", {
+        ...remoteMachine.capabilities,
+        providers: { ...remoteMachine.capabilities.providers, omp: mockOmpPath },
+      });
+
+      const engRes = await apiWithToken("/api/engagements", srv.config.authToken, {
+        method: "POST",
+        body: JSON.stringify({
+          name: "Node Relay Eng",
+          scope: { target: "node.test", inScope: ["node.test"], outOfScope: [], mode: "strict" },
+        }),
+      });
+      const { engagement } = (await engRes.json()) as { engagement: { id: string } };
+
+      const modelsRes = await apiWithToken(
+        `/api/machines/${nodeMachineId}/models?provider=omp&refresh=1`,
+        srv.config.authToken,
+      );
+      expect(modelsRes.status).toBe(200);
+      const modelsJson = (await modelsRes.json()) as { models: Array<{ id: string }> };
+      expect(modelsJson.models.some((m) => m.id === "gpt-5.4")).toBe(true);
+
+      const sesRes = await apiWithToken("/api/sessions", srv.config.authToken, {
+        method: "POST",
+        body: JSON.stringify({
+          engagementId: engagement.id,
+          machineId: nodeMachineId,
+          provider: "omp",
+          role: "recon",
+          title: "Remote Node Session",
+        }),
+      });
+      expect(sesRes.status).toBe(201);
+      const { session } = (await sesRes.json()) as { session: { id: string } };
+
+      const modSwitch = await apiWithToken(`/api/sessions/${session.id}/model`, srv.config.authToken, {
+        method: "POST",
+        body: JSON.stringify({ provider: "deepseek", modelId: "deepseek-chat" }),
+      });
+      expect(modSwitch.status).toBe(200);
+
+      const promptRes = await apiWithToken(`/api/sessions/${session.id}/prompt`, srv.config.authToken, {
+        method: "POST",
+        body: JSON.stringify({ message: "hello via relay" }),
+      });
+      expect(promptRes.status).toBe(200);
+
+      let gotReply = false;
+      for (let i = 0; i < 40; i++) {
+        if (srv.stores.listSessionMessages(session.id).some((m) => m.content.includes("OK continued="))) {
+          gotReply = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(gotReply).toBe(true);
+
+      // Revoking join token disconnects remote node and sets status offline
+      const revRes = await apiWithToken(`/api/nodes/tokens/${record.id}`, srv.config.authToken, {
+        method: "DELETE",
+      });
+      expect(revRes.status).toBe(200);
+
+      let wentOffline = false;
+      for (let i = 0; i < 40; i++) {
+        if (srv.stores.getMachine(nodeMachineId)?.status === "offline") {
+          wentOffline = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(wentOffline).toBe(true);
+    } finally {
+      daemon.stop();
+    }
   });
 });

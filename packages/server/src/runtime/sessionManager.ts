@@ -16,6 +16,7 @@ import type { RiftorConfig } from "../config.ts";
 import { loadSecrets } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { AcpClient } from "./acpClient.ts";
+import type { NodeHub } from "./nodeHub.ts";
 import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
 import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
 
@@ -46,7 +47,8 @@ export interface SessionTurnResult {
 }
 
 interface LiveRuntime {
-  kind: "pi_rpc" | "acp";
+  kind: "pi_rpc" | "acp" | "remote_node";
+  machineId?: string;
   piClient?: PiRpcClient;
   acpClient?: AcpClient;
   sessionToken: string;
@@ -104,8 +106,20 @@ export class SessionManager {
     private readonly stores: RiftorStores,
     private readonly wsHub: WsHub,
     private readonly config: RiftorConfig,
+    private readonly nodeHub?: NodeHub,
   ) {
     this.actualServerPort = config.port;
+    this.nodeHub?.setSessionEventHandlers({
+      onFrame: (sessionId, frame) => this.handlePiFrame(sessionId, frame),
+      onUiRequest: (sessionId, req) => this.handleUiRequest(sessionId, req),
+      onStderr: (sessionId, chunk) => this.recordDiagnostic(sessionId, chunk),
+      onExit: (sessionId, code) => {
+        const activeRt = this.runtimes.get(sessionId);
+        if (activeRt && activeRt.kind === "remote_node") {
+          this.handleProcessExit(sessionId, activeRt, code);
+        }
+      },
+    });
   }
 
   setServerPort(port: number): void {
@@ -145,15 +159,15 @@ export class SessionManager {
     const provider: ProviderKind = input.provider ?? "omp";
     const role: AgentRole = input.role ?? "operator";
     const { machine, binary } = this.resolveMachineAndBinary(input.machineId, provider);
+    const isRemote = machine.kind === "ssh" || machine.kind === "remote_daemon";
     const workdir =
       input.workdir ||
-      (machine.kind === "ssh" ? machine.remoteWorkdir || `/tmp/riftor/${engagement.slug}` : engagement.workdir);
+      (isRemote ? machine.remoteWorkdir || `/tmp/riftor/${engagement.slug}` : engagement.workdir);
 
     const sessionId = `ses_${randomUUID().slice(0, 8)}`;
-    const sessionDir =
-      machine.kind === "ssh"
-        ? `~/.riftor/sessions/${sessionId}`
-        : join(this.config.dataDir, "sessions", sessionId);
+    const sessionDir = isRemote
+      ? `~/.riftor/sessions/${sessionId}`
+      : join(this.config.dataDir, "sessions", sessionId);
 
     const session = this.stores.createSessionRecord({
       id: sessionId,
@@ -235,6 +249,57 @@ export class SessionManager {
       ...(secrets.shodanApiKey ? { SHODAN_API_KEY: secrets.shodanApiKey } : {}),
       ...(secrets.githubToken ? { GITHUB_TOKEN: secrets.githubToken } : {}),
     };
+
+    if (machine.kind === "remote_daemon" && !opts.customCommand) {
+      if (!this.nodeHub) throw new Error("NodeHub is not configured");
+      const nodeRt: LiveRuntime = {
+        kind: "remote_node",
+        machineId: machine.id,
+        sessionToken,
+        lastTurnError: null,
+        completedTurns: 0,
+        lastCompletedResult: null,
+        idleListeners: [],
+      };
+      this.runtimes.set(session.id, nodeRt);
+      try {
+        const started = await this.nodeHub.startRemoteSession(machine.id, {
+          sessionId: session.id,
+          engagementId: engagement.id,
+          machineId: machine.id,
+          provider: session.provider,
+          binary,
+          role: session.role,
+          workdir: session.workdir,
+          model: session.model,
+          thinkingLevel: session.thinkingLevel,
+          continueSession: opts.continueSession,
+          env: injectedEnv,
+        });
+        const ready = this.stores.updateSessionState(session.id, {
+          status: "idle",
+          statusDetail: null,
+          ...(started.model ? { model: started.model } : {}),
+          ...(started.thinkingLevel ? { thinkingLevel: started.thinkingLevel } : {}),
+        })!;
+        this.wsHub.broadcast({ type: "session.updated", session: ready });
+        if (opts.initialPrompt) {
+          await this.sendPrompt(session.id, opts.initialPrompt);
+        }
+        return this.stores.getSession(session.id)!;
+      } catch (err) {
+        this.runtimes.delete(session.id);
+        this.sessionTokens.delete(sessionToken);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const errored = this.stores.updateSessionState(session.id, {
+          status: "error",
+          statusDetail: errMsg,
+        })!;
+        this.wsHub.broadcast({ type: "session.updated", session: errored });
+        this.recordDiagnostic(session.id, errMsg, true);
+        throw err;
+      }
+    }
 
     let spawnCommand = binary;
     let spawnArgs: string[] = [];
@@ -539,6 +604,13 @@ export class SessionManager {
         kind = "dangerous_command";
       }
 
+      let extractedHost: string | undefined;
+      if (typeof req.message === "string") {
+        const m1 = req.message.match(/(?:Unlisted host|OUT OF SCOPE):\s*([^\s—\n]+)/i);
+        const m2 = req.message.match(/targets\s+"([^"]+)"/i);
+        extractedHost = (m1?.[1] || m2?.[1])?.trim() || undefined;
+      }
+
       const approval = this.stores.createApproval({
         engagementId: session.engagementId,
         sessionId,
@@ -546,7 +618,12 @@ export class SessionManager {
         kind,
         title: req.title || "Agent Approval Required",
         message: req.message || req.placeholder || req.title || "",
-        details: { method: req.method, placeholder: req.placeholder, prefill: req.prefill },
+        details: {
+          method: req.method,
+          placeholder: req.placeholder,
+          prefill: req.prefill,
+          ...(extractedHost ? { host: extractedHost } : {}),
+        },
         options: req.options,
         rpcRequestId: req.id,
       });
@@ -562,11 +639,27 @@ export class SessionManager {
 
   resolveApproval(
     approvalId: string,
-    decision: { approved: boolean; value?: string; note?: string },
+    decision: { approved: boolean; value?: string; note?: string; allowHostForEngagement?: boolean },
   ): ApprovalRequest {
     const existing = this.stores.getApproval(approvalId);
     if (!existing) throw new Error(`Approval not found: ${approvalId}`);
     if (existing.status !== "pending") return existing;
+
+    if (decision.approved && decision.allowHostForEngagement) {
+      const host = typeof existing.details?.host === "string" ? existing.details.host.trim() : "";
+      if (host) {
+        const eng = this.stores.getEngagement(existing.engagementId);
+        if (eng) {
+          const nextScope = {
+            ...eng.scope,
+            inScope: [...new Set([...eng.scope.inScope, host])],
+            outOfScope: eng.scope.outOfScope.filter((r) => r.toLowerCase() !== host.toLowerCase()),
+          };
+          const updEng = this.stores.updateEngagement(eng.id, { scope: nextScope });
+          if (updEng) this.wsHub.broadcast({ type: "engagement.updated", engagement: updEng });
+        }
+      }
+    }
 
     const resolved = this.stores.resolveApproval(
       approvalId,
@@ -578,21 +671,38 @@ export class SessionManager {
 
     const rt = this.runtimes.get(existing.sessionId);
     const rpcReqId = existing.rpcRequestId || this.pendingUiToApproval.get(approvalId);
-    if (rt?.piClient && rpcReqId) {
-      if (existing.kind === "agent_select" || existing.kind === "agent_input") {
-        if (decision.approved && decision.value !== undefined) {
-          rt.piClient.respondUiValue(rpcReqId, decision.value);
+    if (rpcReqId && rt) {
+      let dispatched = false;
+      if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
+        if (existing.kind === "agent_select" || existing.kind === "agent_input") {
+          if (decision.approved && decision.value !== undefined) {
+            this.nodeHub.sendRemoteUiResponse(rt.machineId, existing.sessionId, rpcReqId, { value: decision.value });
+          } else {
+            this.nodeHub.sendRemoteUiResponse(rt.machineId, existing.sessionId, rpcReqId, { cancelled: true });
+          }
         } else {
-          rt.piClient.respondUiCancel(rpcReqId);
+          this.nodeHub.sendRemoteUiResponse(rt.machineId, existing.sessionId, rpcReqId, { confirmed: decision.approved });
         }
-      } else {
-        rt.piClient.respondUiConfirm(rpcReqId, decision.approved);
+        dispatched = true;
+      } else if (rt.piClient) {
+        if (existing.kind === "agent_select" || existing.kind === "agent_input") {
+          if (decision.approved && decision.value !== undefined) {
+            rt.piClient.respondUiValue(rpcReqId, decision.value);
+          } else {
+            rt.piClient.respondUiCancel(rpcReqId);
+          }
+        } else {
+          rt.piClient.respondUiConfirm(rpcReqId, decision.approved);
+        }
+        dispatched = true;
       }
-      const resumed = this.stores.updateSessionState(existing.sessionId, {
-        status: "working",
-        statusDetail: null,
-      });
-      if (resumed) this.wsHub.broadcast({ type: "session.updated", session: resumed });
+      if (dispatched) {
+        const resumed = this.stores.updateSessionState(existing.sessionId, {
+          status: "working",
+          statusDetail: null,
+        });
+        if (resumed) this.wsHub.broadcast({ type: "session.updated", session: resumed });
+      }
     }
     this.pendingUiToApproval.delete(approvalId);
     return resolved;
@@ -673,6 +783,20 @@ export class SessionManager {
       return;
     }
 
+    if (rt.kind === "remote_node") {
+      if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
+      try {
+        await this.nodeHub.promptRemoteSession(rt.machineId, sessionId, message, steer);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.recordDiagnostic(sessionId, errMsg, true);
+        const errored = this.stores.updateSessionState(sessionId, { status: "error", statusDetail: errMsg });
+        if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
+        throw err;
+      }
+      return;
+    }
+
     if (!rt.piClient) throw new Error("Missing RPC client");
     try {
       if (steer) {
@@ -693,9 +817,16 @@ export class SessionManager {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
-    if (!rt?.piClient) throw new Error(`Session ${sessionId} is not live — Resume first or select when creating`);
+    if (!rt) throw new Error(`Session ${sessionId} is not live — Resume first or select when creating`);
 
-    await rt.piClient.setModel(provider, modelId);
+    if (rt.kind === "remote_node") {
+      if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
+      await this.nodeHub.setRemoteModel(rt.machineId, sessionId, provider, modelId);
+    } else if (rt.piClient) {
+      await rt.piClient.setModel(provider, modelId);
+    } else {
+      throw new Error(`Session ${sessionId} does not support live model switching`);
+    }
     const fullModel = `${provider}/${modelId}`;
     const updated = this.stores.updateSessionState(sessionId, { model: fullModel, statusDetail: null })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
@@ -707,9 +838,16 @@ export class SessionManager {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
-    if (!rt?.piClient) throw new Error(`Session ${sessionId} is not live`);
+    if (!rt) throw new Error(`Session ${sessionId} is not live`);
 
-    await rt.piClient.setThinkingLevel(level);
+    if (rt.kind === "remote_node") {
+      if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
+      await this.nodeHub.setRemoteThinking(rt.machineId, sessionId, level);
+    } else if (rt.piClient) {
+      await rt.piClient.setThinkingLevel(level);
+    } else {
+      throw new Error(`Session ${sessionId} is not live`);
+    }
     const updated = this.stores.updateSessionState(sessionId, { thinkingLevel: level })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
     this.recordDiagnostic(sessionId, `Switched thinking level to ${level}`);
@@ -718,13 +856,24 @@ export class SessionManager {
 
   async abortSession(sessionId: string): Promise<void> {
     const rt = this.runtimes.get(sessionId);
-    if (!rt?.piClient) return;
+    if (!rt) return;
+    if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
+      await this.nodeHub.abortRemoteSession(rt.machineId, sessionId);
+      return;
+    }
+    if (!rt.piClient) return;
     await rt.piClient.abort();
   }
 
   async listModels(sessionId: string): Promise<AvailableModel[]> {
     const rt = this.runtimes.get(sessionId);
-    if (!rt?.piClient) return [];
+    if (!rt) return [];
+    if (rt.kind === "remote_node") {
+      const ses = this.stores.getSession(sessionId);
+      if (!ses) return [];
+      return await this.listModelsForMachine(ses.machineId, ses.provider);
+    }
+    if (!rt.piClient) return [];
     const raw = await rt.piClient.getAvailableModels(8_000);
     return normalizeAvailableModels(raw);
   }
@@ -747,6 +896,19 @@ export class SessionManager {
       provider === "pi"
         ? machine.capabilities.providers.pi || "pi"
         : machine.capabilities.providers.omp || "omp";
+
+    if (machine.kind === "remote_daemon") {
+      if (!this.nodeHub || !this.nodeHub.isConnected(machine.id)) {
+        return cached?.models ?? [];
+      }
+      try {
+        const models = await this.nodeHub.listRemoteModels(machine.id, provider, binary);
+        this.modelCache.set(cacheKey, { fetchedAt: Date.now(), models });
+        return models;
+      } catch {
+        return cached?.models ?? [];
+      }
+    }
 
     let command = binary;
     let args = ["--mode", "rpc", "--no-session", "--no-extensions"];
@@ -775,6 +937,9 @@ export class SessionManager {
     if (rt) {
       rt.stopped = true;
       this.sessionTokens.delete(rt.sessionToken);
+      if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
+        this.nodeHub.stopRemoteSession(rt.machineId, sessionId);
+      }
       rt.piClient?.stop();
       rt.acpClient?.stop();
       this.runtimes.delete(sessionId);

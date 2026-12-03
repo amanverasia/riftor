@@ -6,34 +6,52 @@ import type {
   Engagement,
   EngagementSnapshot,
   Machine,
+  NoiseProfile,
+  ScopeMode,
   ServerWsEvent,
   SessionMessage,
 } from "@riftor/contracts";
 import {
-  Activity,
   CheckSquare,
   Crosshair,
+  Edit3,
   Globe,
   KeyRound,
+  LayoutDashboard,
   Menu,
+  Moon,
+  MoreHorizontal,
   Plus,
   Server,
+  Settings,
   Share2,
   ShieldAlert,
+  Sun,
   Terminal,
+  Trash2,
   X,
 } from "lucide-react";
 import { apiFetch, bootstrapTokenFromUrl, buildWsUrl, clearAuthToken, saveAuthToken } from "./api.ts";
 import { AccessTailscaleView } from "./components/AccessTailscaleView.tsx";
 import { ApprovalDrawer } from "./components/ApprovalDrawer.tsx";
-import { CaidoView } from "./components/CaidoView.tsx";
+import { DashboardView } from "./components/DashboardView.tsx";
 import { FindingsView } from "./components/FindingsView.tsx";
 import { MachinesView } from "./components/MachinesView.tsx";
 import { MethodologyView } from "./components/MethodologyView.tsx";
 import { OpsConsole } from "./components/OpsConsole.tsx";
 import { ScopeAssetsView } from "./components/ScopeAssetsView.tsx";
+import { SettingsView } from "./components/SettingsView.tsx";
+import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
 
-type NavTab = "ops" | "scope" | "findings" | "methodology" | "machines" | "tailscale" | "caido";
+type NavTab =
+  | "dashboard"
+  | "ops"
+  | "scope"
+  | "findings"
+  | "methodology"
+  | "machines"
+  | "tailscale"
+  | "settings";
 
 export function App() {
   const [tokenReady, setTokenReady] = useState<boolean>(() => Boolean(bootstrapTokenFromUrl()));
@@ -41,12 +59,17 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
 
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedTheme());
+  const effectiveTheme = resolveEffectiveAppearance(themeMode);
+
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [machines, setMachines] = useState<Machine[]>([]);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
 
   const [activeEngagementId, setActiveEngagementId] = useState<string | null>(null);
+  const activeEngagementIdRef = useRef<string | null>(null);
+  activeEngagementIdRef.current = activeEngagementId;
   const [snapshot, setSnapshot] = useState<EngagementSnapshot | null>(null);
   const [chainValid, setChainValid] = useState(true);
 
@@ -56,13 +79,36 @@ export function App() {
   const [sessionMessages, setSessionMessages] = useState<SessionMessage[]>([]);
   const [liveDeltas, setLiveDeltas] = useState<Record<string, { text: string; thinking: string }>>({});
 
-  const [activeTab, setActiveTab] = useState<NavTab>("ops");
+  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [engMenuOpen, setEngMenuOpen] = useState(false);
+
+  // Create engagement modal
   const [showCreateEng, setShowCreateEng] = useState(false);
   const [newEngName, setNewEngName] = useState("");
   const [newEngTarget, setNewEngTarget] = useState("");
   const [newEngOut, setNewEngOut] = useState("");
+
+  // Edit engagement modal
+  const [showEditEng, setShowEditEng] = useState(false);
+  const [editEngName, setEditEngName] = useState("");
+  const [editEngTarget, setEditEngTarget] = useState("");
+  const [editEngMode, setEditEngMode] = useState<ScopeMode>("strict");
+  const [editEngNoise, setEditEngNoise] = useState<NoiseProfile>("balanced");
+  const [editEngStatus, setEditEngStatus] = useState<Engagement["status"]>("active");
+  const [editEngInScope, setEditEngInScope] = useState("");
+  const [editEngOutScope, setEditEngOutScope] = useState("");
+
+  // Delete confirmation modal
+  const [showDeleteEng, setShowDeleteEng] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  function toggleQuickTheme() {
+    const next: ThemeMode = effectiveTheme === "dark" ? "light" : "dark";
+    setThemeMode(next);
+    applyTheme(next);
+  }
 
   async function loadInitialState() {
     try {
@@ -80,7 +126,7 @@ export function App() {
       setMachines(state.machines);
       setSessions(state.sessions);
       setApprovals(state.approvals);
-      if (state.engagements[0] && !activeEngagementId) {
+      if (state.engagements[0] && !activeEngagementIdRef.current) {
         setActiveEngagementId(state.engagements[0].id);
       }
       setAuthError(null);
@@ -126,6 +172,17 @@ export function App() {
               ? { ...prev, engagement: event.engagement }
               : prev,
           );
+        } else if (event.type === "engagement.deleted") {
+          setEngagements((prev) => {
+            const remaining = prev.filter((e) => e.id !== event.engagementId);
+            if (activeEngagementIdRef.current === event.engagementId) {
+              setSnapshot(null);
+              setActiveEngagementId(remaining[0]?.id ?? null);
+            }
+            return remaining;
+          });
+          setSessions((prev) => prev.filter((s) => s.engagementId !== event.engagementId));
+          setApprovals((prev) => prev.filter((a) => a.engagementId !== event.engagementId));
         } else if (event.type === "machine.updated") {
           setMachines((prev) => {
             const exists = prev.some((m) => m.id === event.machine.id);
@@ -240,7 +297,10 @@ export function App() {
   }, [tokenReady]);
 
   useEffect(() => {
-    if (!tokenReady || !activeEngagementId) return;
+    if (!tokenReady || !activeEngagementId) {
+      setSnapshot(null);
+      return;
+    }
     void apiFetch<EngagementSnapshot>(`/api/engagements/${activeEngagementId}/snapshot`).then(setSnapshot);
     void apiFetch<{ chainValid: boolean }>(`/api/engagements/${activeEngagementId}/evidence`).then((r) =>
       setChainValid(r.chainValid),
@@ -275,7 +335,7 @@ export function App() {
         },
       }),
     });
-    setEngagements((prev) => [res.engagement, ...prev]);
+    setEngagements((prev) => (prev.some((x) => x.id === res.engagement.id) ? prev : [res.engagement, ...prev]));
     setActiveEngagementId(res.engagement.id);
     setShowCreateEng(false);
     setNewEngName("");
@@ -283,9 +343,61 @@ export function App() {
     setNewEngOut("");
   }
 
+  function openEditModal(eng: Engagement) {
+    setEditEngName(eng.name);
+    setEditEngTarget(eng.scope.target);
+    setEditEngMode(eng.scope.mode);
+    setEditEngNoise(eng.noiseProfile);
+    setEditEngStatus(eng.status);
+    setEditEngInScope(eng.scope.inScope.join("\n"));
+    setEditEngOutScope(eng.scope.outOfScope.join("\n"));
+    setEngMenuOpen(false);
+    setShowEditEng(true);
+  }
+
+  async function saveEngagementEdits(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeEngagement) return;
+    const nextScope = {
+      ...activeEngagement.scope,
+      target: editEngTarget.trim() || activeEngagement.scope.target,
+      mode: editEngMode,
+      inScope: editEngInScope.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+      outOfScope: editEngOutScope.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+    };
+    const res = await apiFetch<{ engagement: Engagement }>(`/api/engagements/${activeEngagement.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: editEngName.trim() || activeEngagement.name,
+        noiseProfile: editEngNoise,
+        status: editEngStatus,
+        scope: nextScope,
+      }),
+    });
+    setEngagements((prev) => prev.map((x) => (x.id === res.engagement.id ? res.engagement : x)));
+    setSnapshot((prev) => (prev && prev.engagement.id === res.engagement.id ? { ...prev, engagement: res.engagement } : prev));
+    setShowEditEng(false);
+  }
+
+  async function confirmDeleteEngagement() {
+    if (!activeEngagement) return;
+    setDeleteBusy(true);
+    try {
+      const deletedId = activeEngagement.id;
+      await apiFetch(`/api/engagements/${deletedId}`, { method: "DELETE" });
+      const remaining = engagements.filter((e) => e.id !== deletedId);
+      setEngagements(remaining);
+      setSnapshot(null);
+      setActiveEngagementId(remaining[0]?.id ?? null);
+      setShowDeleteEng(false);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
   if (!tokenReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#090c12] p-4">
+      <div className="flex min-h-screen items-center justify-center bg-canvas p-4">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -293,38 +405,38 @@ export function App() {
             saveAuthToken(tokenInput);
             setTokenReady(true);
           }}
-          className="w-full max-w-sm space-y-4 rounded-2xl border border-slate-800 bg-[#0d121b] p-6 shadow-2xl"
+          className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-surface p-6 shadow-xl"
         >
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-600/20 text-rose-400">
-              <Crosshair className="h-5 w-5" />
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-accent-fg font-mono text-sm font-bold">
+              R/
             </div>
             <div>
-              <h1 className="text-base font-bold text-slate-100">RIFTOR</h1>
-              <p className="text-xs text-slate-400">Red-Team Mission Control</p>
+              <h1 className="text-base font-bold text-ink">Riftor</h1>
+              <p className="text-xs text-ink-muted">Red-Team Mission Control</p>
             </div>
           </div>
           {authError && (
-            <div className="rounded-lg border border-rose-800/60 bg-rose-950/40 p-2.5 text-xs text-rose-200">
+            <div className="rounded-lg border border-danger/30 bg-danger-surface p-2.5 text-xs text-danger">
               {authError}
             </div>
           )}
-          <label className="block text-xs text-slate-400">
-            Operator Token
-            <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2">
-              <KeyRound className="h-4 w-4 text-slate-500" />
+          <label className="block text-xs font-medium text-ink-2">
+            Operator or Pairing Token
+            <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-border bg-canvas px-3 py-2">
+              <KeyRound className="h-4 w-4 text-ink-muted" />
               <input
                 type="password"
                 value={tokenInput}
                 onChange={(e) => setTokenInput(e.target.value)}
                 placeholder="Paste token from riftor start"
-                className="w-full bg-transparent font-mono text-xs text-slate-100 outline-none"
+                className="w-full bg-transparent font-mono text-xs text-ink outline-none"
               />
             </div>
           </label>
           <button
             type="submit"
-            className="w-full rounded-lg bg-rose-600 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+            className="w-full rounded-lg bg-accent py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
           >
             Connect to Control Plane
           </button>
@@ -337,133 +449,229 @@ export function App() {
   const activeEngagement =
     snapshot?.engagement ?? engagements.find((e) => e.id === activeEngagementId) ?? null;
 
-  const navItems: Array<{ id: NavTab; label: string; icon: typeof Terminal; badge?: number }> = [
-    { id: "ops", label: "Ops Console", icon: Terminal, badge: sessions.filter((s) => s.status === "working").length || undefined },
-    { id: "scope", label: "Scope & Assets", icon: Globe, badge: snapshot?.assets.length || undefined },
-    { id: "findings", label: "Findings", icon: ShieldAlert, badge: snapshot?.findings.length || undefined },
-    { id: "methodology", label: "Methodology", icon: CheckSquare },
-    { id: "machines", label: "Machines", icon: Server, badge: machines.filter((m) => m.status === "online").length || undefined },
-    { id: "tailscale", label: "Tailscale & Access", icon: Share2 },
-    { id: "caido", label: "Caido Proxy", icon: Activity },
-  ];
   const isReadOnly = principal?.role === "viewer";
   const isAdmin = principal?.role === "admin";
+  const canDeleteEngagement = !principal?.engagementId && !isReadOnly;
+
+  const workspaceNav: Array<{ id: NavTab; label: string; icon: typeof Terminal; badge?: number }> = [
+    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { id: "ops", label: "Ops Console", icon: Terminal, badge: sessions.filter((s) => s.status === "working").length || undefined },
+    { id: "scope", label: "Attack Surface", icon: Globe, badge: snapshot?.assets.length || undefined },
+    { id: "findings", label: "Findings", icon: ShieldAlert, badge: snapshot?.findings.length || undefined },
+    { id: "methodology", label: "Methodology", icon: CheckSquare },
+  ];
+
+  const infraNav: Array<{ id: NavTab; label: string; icon: typeof Server; badge?: number }> = [
+    { id: "machines", label: "Node Fleet", icon: Server, badge: machines.filter((m) => m.status === "online").length || undefined },
+    { id: "tailscale", label: "Tailscale & Access", icon: Share2 },
+    { id: "settings", label: "Settings", icon: Settings },
+  ];
+
+  const renderNavBtn = (item: { id: NavTab; label: string; icon: typeof Terminal; badge?: number }) => {
+    const Icon = item.icon;
+    const active = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        onClick={() => {
+          setActiveTab(item.id);
+          setMobileMenuOpen(false);
+        }}
+        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+          active
+            ? "bg-accent-surface text-accent-ink font-semibold"
+            : "text-ink-2 hover:bg-surface-hover hover:text-ink"
+        }`}
+      >
+        <span className="flex items-center gap-2.5">
+          <Icon className="h-4 w-4 shrink-0" />
+          {item.label}
+        </span>
+        {item.badge !== undefined && (
+          <span className="rounded-full border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+            {item.badge}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   return (
-    <div className="flex h-screen flex-col bg-[#090c12] text-slate-100 lg:flex-row">
-      {/* Sidebar (desktop) + Drawer (mobile) */}
+    <div className="flex h-screen flex-col bg-canvas text-ink lg:flex-row">
+      {/* Sidebar */}
       <aside
         className={`${
           mobileMenuOpen ? "fixed inset-0 z-40 flex" : "hidden"
-        } w-64 shrink-0 flex-col border-r border-slate-800/80 bg-[#0b0f17] lg:static lg:flex`}
+        } w-64 shrink-0 flex-col border-r border-border bg-sidebar lg:static lg:flex`}
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5">
+        <div className="flex items-center justify-between border-b border-border px-4 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-600/20 text-rose-400">
-              <Crosshair className="h-4 w-4" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-accent text-accent-fg font-mono text-xs font-bold">
+              R/
             </div>
             <div>
-              <div className="text-sm font-bold tracking-wide text-slate-100">RIFTOR</div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-500">Mission Control</div>
+              <div className="text-sm font-bold tracking-tight text-ink">Riftor</div>
+              <div className="text-[10px] font-medium text-ink-muted">Control Plane</div>
             </div>
           </div>
-          <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-slate-400">
+          <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-ink-muted hover:text-ink">
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="border-b border-slate-800 p-3 space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-            <span>Engagement</span>
-            <button
-              onClick={() => setShowCreateEng(true)}
-              className="inline-flex items-center gap-0.5 text-rose-400 hover:text-rose-300"
-            >
-              <Plus className="h-3 w-3" /> New
-            </button>
-          </div>
-          <select
-            value={activeEngagementId ?? ""}
-            onChange={(e) => setActiveEngagementId(e.target.value)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-medium text-slate-100"
-          >
-            {engagements.length === 0 && <option value="">No engagements</option>}
-            {engagements.map((eng) => (
-              <option key={eng.id} value={eng.id}>
-                {eng.name} ({eng.scope.target})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <nav className="flex-1 space-y-1 p-2.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  setActiveTab(item.id);
-                  setMobileMenuOpen(false);
-                }}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
-                  active
-                    ? "bg-rose-600/15 text-rose-300 border border-rose-500/30"
-                    : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4" />
-                  {item.label}
-                </span>
-                {item.badge !== undefined && (
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="border-t border-slate-800 p-3 space-y-2">
-          {principal && (
-            <div className="flex items-center justify-between rounded-lg bg-slate-900/70 px-2.5 py-1.5 text-[11px] text-slate-300">
-              <span className="truncate">{principal.label}</span>
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-sky-300">
-                {principal.role}
+        {/* Engagement Card */}
+        <div className="relative border-b border-border p-3">
+          <div className="rounded-xl border border-border bg-surface p-2.5 shadow-xs space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+                Engagement
               </span>
+              {!isReadOnly && (
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => setShowCreateEng(true)}
+                    title="New Engagement"
+                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-semibold text-accent hover:bg-accent-surface"
+                  >
+                    <Plus className="h-3 w-3" /> New
+                  </button>
+                  {activeEngagement && (
+                    <button
+                      onClick={() => setEngMenuOpen((v) => !v)}
+                      title="Edit or delete engagement"
+                      className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <select
+              value={activeEngagementId ?? ""}
+              onChange={(e) => {
+                setActiveEngagementId(e.target.value);
+                setEngMenuOpen(false);
+              }}
+              className="w-full rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs font-semibold text-ink outline-none"
+            >
+              {engagements.length === 0 && <option value="">No engagements</option>}
+              {engagements.map((eng) => (
+                <option key={eng.id} value={eng.id}>
+                  {eng.name} ({eng.scope.target})
+                </option>
+              ))}
+            </select>
+
+            {activeEngagement && (
+              <div className="flex items-center justify-between pt-0.5 text-[10px] text-ink-muted">
+                <span className="rounded-full bg-accent-surface px-2 py-0.5 font-semibold capitalize text-accent-ink">
+                  {activeEngagement.scope.mode}
+                </span>
+                <span className="font-mono">
+                  {sessions.filter((s) => s.engagementId === activeEngagement.id && s.status === "working").length} active
+                </span>
+              </div>
+            )}
+          </div>
+
+          {engMenuOpen && activeEngagement && (
+            <div className="absolute right-3 top-12 z-30 w-44 rounded-xl border border-border bg-surface-raised p-1 shadow-lg">
+              <button
+                onClick={() => openEditModal(activeEngagement)}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-surface-hover"
+              >
+                <Edit3 className="h-3.5 w-3.5 text-ink-muted" />
+                Edit Engagement
+              </button>
+              {canDeleteEngagement && (
+                <>
+                  <div className="my-1 border-t border-border-soft" />
+                  <button
+                    onClick={() => {
+                      setEngMenuOpen(false);
+                      setShowDeleteEng(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-danger hover:bg-danger-surface"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Engagement
+                  </button>
+                </>
+              )}
             </div>
           )}
+        </div>
+
+        {/* Navigation Groups */}
+        <nav className="flex-1 space-y-4 overflow-y-auto p-2.5">
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+              Workspace
+            </div>
+            {workspaceNav.map(renderNavBtn)}
+          </div>
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+              Infrastructure
+            </div>
+            {infraNav.map(renderNavBtn)}
+          </div>
+        </nav>
+
+        {/* Footer: Approvals, User & Theme toggle */}
+        <div className="border-t border-border p-3 space-y-2">
           <button
             onClick={() => setDrawerOpen(true)}
-            className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-semibold ${
+            className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold transition ${
               pendingApprovals.length > 0
-                ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse"
-                : "bg-slate-900 text-slate-400 border border-slate-800"
+                ? "border-warn/40 bg-warn-surface text-warn"
+                : "border-border bg-surface text-ink-2 hover:bg-surface-hover"
             }`}
           >
             <span>Approval Queue</span>
             <span className="font-mono">{pendingApprovals.length}</span>
           </button>
+
+          <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
+            {principal ? (
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-2">
+                <span className="truncate font-medium">{principal.label}</span>
+                <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-ink-muted border border-border-soft">
+                  {principal.role}
+                </span>
+              </div>
+            ) : (
+              <span className="text-[11px] text-ink-muted">Connected</span>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleQuickTheme}
+              title={effectiveTheme === "dark" ? "Switch to Paper Light" : "Switch to Warm Ink Dark"}
+              className="rounded-md border border-border bg-surface p-1.5 text-ink-2 hover:bg-surface-hover hover:text-ink"
+            >
+              {effectiveTheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Content */}
       <div className="flex min-h-0 flex-1 flex-col">
-        {/* Top Mobile Bar + Pending Approval Strip */}
-        <header className="flex items-center justify-between border-b border-slate-800 bg-[#0b0f17] px-4 py-2.5 lg:hidden">
-          <button onClick={() => setMobileMenuOpen(true)} className="text-slate-300">
+        {/* Mobile Top Bar */}
+        <header className="flex items-center justify-between border-b border-border bg-sidebar px-4 py-2.5 lg:hidden">
+          <button onClick={() => setMobileMenuOpen(true)} className="text-ink-2">
             <Menu className="h-5 w-5" />
           </button>
-          <span className="text-xs font-bold tracking-wider">
-            {activeEngagement ? activeEngagement.name : "RIFTOR"}
+          <span className="text-xs font-bold tracking-wide text-ink">
+            {activeEngagement ? activeEngagement.name : "Riftor"}
           </span>
           <button
             onClick={() => setDrawerOpen(true)}
-            className={`rounded px-2 py-1 text-xs font-semibold ${
-              pendingApprovals.length > 0 ? "bg-amber-500/20 text-amber-300" : "bg-slate-800 text-slate-400"
+            className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+              pendingApprovals.length > 0 ? "bg-warn-surface text-warn" : "bg-surface text-ink-2 border border-border"
             }`}
           >
             Approvals ({pendingApprovals.length})
@@ -471,39 +679,58 @@ export function App() {
         </header>
 
         {pendingApprovals.length > 0 && (
-          <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-950/30 px-4 py-2 text-xs text-amber-200">
+          <div className="flex items-center justify-between border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn">
             <span>
-              <strong>{pendingApprovals.length} agent approval gate(s)</strong> waiting:{" "}
-              {pendingApprovals[0]?.title}
+              <strong>{pendingApprovals.length} approval gate(s)</strong> waiting: {pendingApprovals[0]?.title}
             </span>
             <button
               onClick={() => setDrawerOpen(true)}
-              className="rounded-md bg-amber-500 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+              className="rounded-md bg-warn px-3 py-1 text-xs font-semibold text-white hover:opacity-90"
             >
               Review Now
             </button>
           </div>
         )}
 
-        <main className="min-h-0 flex-1 overflow-y-auto p-4">
+        <main className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-6">
           {!activeEngagement ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
-              <Crosshair className="h-10 w-10 text-rose-500/60" />
-              <h2 className="mt-3 text-base font-semibold text-slate-100">Create Your First Engagement</h2>
-              <p className="mt-1 max-w-md text-xs text-slate-400">
-                Define your authorized target scope, connect local or SSH Kali boxes, and orchestrate{" "}
-                <code>omp</code>/<code>pi</code> red-team agents from one control plane.
+              <Crosshair className="h-10 w-10 text-accent/70" />
+              <h2 className="mt-3 text-base font-bold text-ink">Create Your First Engagement</h2>
+              <p className="mt-1 max-w-md text-xs text-ink-muted">
+                Define your authorized scope, enroll local or remote Tailscale/Kali nodes with{" "}
+                <code>riftor node join</code>, and orchestrate <code>omp</code>/<code>pi</code> agents cleanly.
               </p>
-              <button
-                onClick={() => setShowCreateEng(true)}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
-              >
-                <Plus className="h-4 w-4" />
-                New Engagement
-              </button>
+              {!isReadOnly && (
+                <button
+                  onClick={() => setShowCreateEng(true)}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
+                >
+                  <Plus className="h-4 w-4" />
+                  New Engagement
+                </button>
+              )}
             </div>
           ) : (
             <>
+              {activeTab === "dashboard" && (
+                <DashboardView
+                  engagement={activeEngagement}
+                  snapshot={snapshot}
+                  machines={machines}
+                  sessions={sessions}
+                  approvals={approvals}
+                  chainValid={chainValid}
+                  readOnly={isReadOnly}
+                  onNavigateTab={setActiveTab}
+                  onOpenSession={(sid) => {
+                    setActiveSessionId(sid);
+                    setActiveTab("ops");
+                  }}
+                  onManageEngagement={() => openEditModal(activeEngagement)}
+                  onOpenApprovals={() => setDrawerOpen(true)}
+                />
+              )}
               {activeTab === "ops" && (
                 <OpsConsole
                   engagement={activeEngagement}
@@ -526,6 +753,7 @@ export function App() {
                   assets={snapshot.assets}
                   exploration={snapshot.exploration}
                   onUpdated={(eng) => {
+                    setEngagements((prev) => prev.map((x) => (x.id === eng.id ? eng : x)));
                     setSnapshot((prev) => (prev ? { ...prev, engagement: eng } : prev));
                   }}
                   onAssetUpdated={(asset) => {
@@ -594,8 +822,12 @@ export function App() {
               {activeTab === "tailscale" && (
                 <AccessTailscaleView engagements={engagements} principal={principal} />
               )}
-              {activeTab === "caido" && snapshot && (
-                <CaidoView key={activeEngagement.id} engagement={activeEngagement} findings={snapshot.findings} />
+              {activeTab === "settings" && (
+                <SettingsView
+                  engagement={activeEngagement}
+                  findings={snapshot?.findings ?? []}
+                  isAdmin={isAdmin}
+                />
               )}
             </>
           )}
@@ -606,63 +838,214 @@ export function App() {
         approvals={approvals}
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        onResolved={(apr) =>
-          setApprovals((prev) => prev.map((a) => (a.id === apr.id ? apr : a)))
-        }
+        onResolved={(apr) => setApprovals((prev) => prev.map((a) => (a.id === apr.id ? apr : a)))}
       />
 
+      {/* Create Engagement Modal */}
       {showCreateEng && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
             onSubmit={createEngagement}
-            className="w-full max-w-md space-y-3 rounded-xl border border-slate-800 bg-[#0f1520] p-5"
+            className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
-            <h3 className="text-sm font-semibold text-slate-100">Create Engagement</h3>
-            <label className="block text-xs text-slate-400">
+            <h3 className="text-sm font-bold text-ink">Create Engagement</h3>
+            <label className="block text-xs font-medium text-ink-2">
               Engagement Name
               <input
                 required
                 value={newEngName}
                 onChange={(e) => setNewEngName(e.target.value)}
                 placeholder="Acme Bug Bounty"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
               />
             </label>
-            <label className="block text-xs text-slate-400">
+            <label className="block text-xs font-medium text-ink-2">
               Primary In-Scope Target (domain / wildcard / CIDR)
               <input
                 required
                 value={newEngTarget}
                 onChange={(e) => setNewEngTarget(e.target.value)}
                 placeholder="*.example.com"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
               />
             </label>
-            <label className="block text-xs text-slate-400">
+            <label className="block text-xs font-medium text-ink-2">
               Out-of-Scope Exclusions (comma-separated, optional)
               <input
                 value={newEngOut}
                 onChange={(e) => setNewEngOut(e.target.value)}
                 placeholder="billing.example.com, 10.0.99.0/24"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
               />
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setShowCreateEng(false)}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
+                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white"
+                className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
               >
                 Create
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Edit Engagement Modal */}
+      {showEditEng && activeEngagement && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={saveEngagementEdits}
+            className="w-full max-w-lg space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
+          >
+            <h3 className="text-sm font-bold text-ink">Edit Engagement</h3>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-ink-2">
+                Name
+                <input
+                  required
+                  value={editEngName}
+                  onChange={(e) => setEditEngName(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
+                />
+              </label>
+              <label className="block text-xs font-medium text-ink-2">
+                Primary Target
+                <input
+                  required
+                  value={editEngTarget}
+                  onChange={(e) => setEditEngTarget(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
+                />
+              </label>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <label className="block text-xs font-medium text-ink-2">
+                Scope Mode
+                <select
+                  value={editEngMode}
+                  onChange={(e) => setEditEngMode(e.target.value as ScopeMode)}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
+                >
+                  <option value="strict">strict</option>
+                  <option value="flexible">flexible</option>
+                </select>
+              </label>
+              <label className="block text-xs font-medium text-ink-2">
+                Noise Profile
+                <select
+                  value={editEngNoise}
+                  onChange={(e) => setEditEngNoise(e.target.value as NoiseProfile)}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
+                >
+                  <option value="quiet">quiet</option>
+                  <option value="balanced">balanced</option>
+                  <option value="aggressive">aggressive</option>
+                </select>
+              </label>
+              <label className="block text-xs font-medium text-ink-2">
+                Status
+                <select
+                  value={editEngStatus}
+                  onChange={(e) => setEditEngStatus(e.target.value as Engagement["status"])}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
+                >
+                  <option value="active">active</option>
+                  <option value="paused">paused</option>
+                  <option value="archived">archived</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs font-medium text-ink-2">
+                In-Scope Rules
+                <textarea
+                  rows={4}
+                  value={editEngInScope}
+                  onChange={(e) => setEditEngInScope(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-ink"
+                />
+              </label>
+              <label className="block text-xs font-medium text-ink-2">
+                Out-of-Scope Exclusions
+                <textarea
+                  rows={4}
+                  value={editEngOutScope}
+                  onChange={(e) => setEditEngOutScope(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-ink"
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-between pt-2">
+              {canDeleteEngagement ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEditEng(false);
+                    setShowDeleteEng(true);
+                  }}
+                  className="rounded-lg border border-danger/40 bg-danger-surface px-3 py-1.5 text-xs font-semibold text-danger hover:opacity-90"
+                >
+                  Delete Engagement
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEditEng(false)}
+                  className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Engagement Confirmation Modal */}
+      {showDeleteEng && activeEngagement && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl">
+            <div>
+              <h3 className="text-sm font-bold text-ink">Delete "{activeEngagement.name}"?</h3>
+              <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+                This will stop running sessions in this engagement and remove all associated assets,
+                exploration nodes, findings, evidence records, and approval history from SQLite.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowDeleteEng(false)}
+                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => void confirmDeleteEngagement()}
+                className="rounded-lg bg-danger px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+              >
+                {deleteBusy ? "Deleting..." : "Delete Permanently"}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

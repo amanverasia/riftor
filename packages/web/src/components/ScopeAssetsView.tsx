@@ -90,46 +90,46 @@ export function ScopeAssetsView({
   const filteredAssets = assets.filter((a) => assetFilter === "all" || a.coverageStatus === assetFilter);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="mx-auto grid max-w-6xl gap-4 lg:grid-cols-2">
       {/* Scope & Guardrails */}
       <form
         onSubmit={saveScope}
-        className="space-y-4 rounded-xl border border-slate-800 bg-[#0d121b] p-4"
+        className="space-y-4 rounded-xl border border-border bg-surface p-4 shadow-xs"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-rose-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Scope & Policy Guardrails</h2>
+            <ShieldCheck className="h-4 w-4 text-accent" />
+            <h2 className="text-sm font-bold text-ink">Scope & Policy Guardrails</h2>
           </div>
-          {savedMsg && <span className="text-xs text-emerald-400">{savedMsg}</span>}
+          {savedMsg && <span className="text-xs font-medium text-accent">{savedMsg}</span>}
         </div>
 
         <div className="grid gap-3 sm:grid-cols-3">
-          <label className="text-xs text-slate-400">
+          <label className="text-xs font-medium text-ink-2">
             Primary Target
             <input
               value={target}
               onChange={(e) => setTarget(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink"
             />
           </label>
-          <label className="text-xs text-slate-400">
+          <label className="text-xs font-medium text-ink-2">
             Scope Mode
             <select
               value={mode}
               onChange={(e) => setMode(e.target.value as ScopeMode)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-ink"
             >
               <option value="strict">strict (ask unlisted)</option>
               <option value="flexible">flexible (warn unlisted)</option>
             </select>
           </label>
-          <label className="text-xs text-slate-400">
+          <label className="text-xs font-medium text-ink-2">
             Noise Profile
             <select
               value={noise}
               onChange={(e) => setNoise(e.target.value as NoiseProfile)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs text-ink"
             >
               <option value="quiet">quiet</option>
               <option value="balanced">balanced</option>
@@ -139,48 +139,48 @@ export function ScopeAssetsView({
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="text-xs text-slate-400">
+          <label className="text-xs font-medium text-ink-2">
             In-Scope Rules (1 per line)
             <textarea
               rows={5}
               value={inScopeText}
               onChange={(e) => setInScopeText(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-emerald-200"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-accent-ink"
             />
           </label>
-          <label className="text-xs text-slate-400">
+          <label className="text-xs font-medium text-ink-2">
             Out-of-Scope Exclusions
             <textarea
               rows={5}
               value={outScopeText}
               onChange={(e) => setOutScopeText(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 p-2 font-mono text-xs text-rose-200"
+              className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-danger"
             />
           </label>
         </div>
 
         <button
           type="submit"
-          className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+          className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
         >
           Save Scope & Noise Profile
         </button>
 
         {/* Paste scope parser */}
-        <div className="border-t border-slate-800 pt-3 space-y-2">
-          <span className="text-xs font-medium text-slate-300">Quick Parse Program Policy Text</span>
+        <div className="space-y-2 border-t border-border-soft pt-3">
+          <span className="text-xs font-semibold text-ink-2">Quick Parse Program Policy Text</span>
           <div className="flex gap-2">
             <textarea
               rows={2}
               value={pasteRaw}
               onChange={(e) => setPasteRaw(e.target.value)}
               placeholder="Paste HackerOne/Bugcrowd scope table or Markdown..."
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-900 p-2 text-xs text-slate-200"
+              className="flex-1 rounded-lg border border-border bg-canvas p-2 text-xs text-ink"
             />
             <button
               type="button"
               onClick={parsePaste}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              className="rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-hover"
             >
               Extract
             </button>
@@ -188,44 +188,46 @@ export function ScopeAssetsView({
         </div>
 
         {/* Scope tester */}
-        <div className="border-t border-slate-800 pt-3 space-y-2">
-          <span className="text-xs font-medium text-slate-300">Test Host Against Scope</span>
+        <div className="space-y-2 border-t border-border-soft pt-3">
+          <span className="text-xs font-semibold text-ink-2">Test Host Against Scope</span>
           <div className="flex gap-2">
             <input
               value={checkHost}
               onChange={(e) => setCheckHost(e.target.value)}
               placeholder="https://admin.example.com"
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+              className="flex-1 rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink"
             />
             <button
               type="button"
               onClick={runScopeCheck}
-              className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              className="rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover"
             >
               Check
             </button>
           </div>
-          {checkResult && <div className="font-mono text-xs text-amber-300">{checkResult}</div>}
+          {checkResult && <div className="font-mono text-xs text-warn">{checkResult}</div>}
         </div>
       </form>
 
       {/* Asset Coverage + Exploration Graph */}
       <div className="space-y-4">
-        <div className="rounded-xl border border-slate-800 bg-[#0d121b] p-4 space-y-3">
+        <div className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-semibold text-slate-100">
+              <Globe className="h-4 w-4 text-info" />
+              <h2 className="text-sm font-bold text-ink">
                 Asset Coverage Graph ({assets.length})
               </h2>
             </div>
-            <div className="flex gap-1 text-[11px]">
+            <div className="flex flex-wrap gap-1 text-[11px]">
               {(["all", "untested", "in_progress", "tested", "out_of_scope"] as const).map((st) => (
                 <button
                   key={st}
                   onClick={() => setAssetFilter(st)}
-                  className={`rounded px-2 py-0.5 ${
-                    assetFilter === st ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-400"
+                  className={`rounded-md px-2 py-0.5 font-medium ${
+                    assetFilter === st
+                      ? "bg-accent text-accent-fg"
+                      : "border border-border-soft bg-canvas text-ink-2 hover:bg-surface-hover"
                   }`}
                 >
                   {st}
@@ -236,30 +238,30 @@ export function ScopeAssetsView({
 
           <div className="max-h-72 space-y-1.5 overflow-y-auto">
             {filteredAssets.length === 0 ? (
-              <p className="text-xs text-slate-500">No assets match filter.</p>
+              <p className="text-xs text-ink-muted">No assets match filter.</p>
             ) : (
               filteredAssets.map((a) => (
                 <div
                   key={a.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-800/80 bg-slate-900/40 px-3 py-2 text-xs"
+                  className="flex items-center justify-between rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="rounded border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                       {a.kind}
                     </span>
-                    <span className="truncate font-mono text-slate-200">{a.value}</span>
+                    <span className="truncate font-mono text-ink">{a.value}</span>
                   </div>
                   <button
                     onClick={() => cycleAssetCoverage(a)}
                     title="Click to cycle coverage status"
-                    className={`rounded px-2 py-0.5 font-mono text-[10px] ${
+                    className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
                       a.coverageStatus === "tested"
-                        ? "bg-emerald-950/70 text-emerald-300"
+                        ? "bg-accent-surface text-accent-ink"
                         : a.coverageStatus === "in_progress"
-                          ? "bg-amber-950/70 text-amber-300"
+                          ? "bg-warn-surface text-warn"
                           : a.coverageStatus === "out_of_scope"
-                            ? "bg-rose-950/70 text-rose-300"
-                            : "bg-slate-800 text-slate-300"
+                            ? "bg-danger-surface text-danger"
+                            : "bg-surface-hover text-ink-2"
                     }`}
                   >
                     {a.coverageStatus}
@@ -270,32 +272,32 @@ export function ScopeAssetsView({
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-[#0d121b] p-4 space-y-3">
+        <div className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs">
           <div className="flex items-center gap-2">
-            <Network className="h-4 w-4 text-emerald-400" />
-            <h2 className="text-sm font-semibold text-slate-100">
+            <Network className="h-4 w-4 text-accent" />
+            <h2 className="text-sm font-bold text-ink">
               Exploration Lineage ({exploration.length})
             </h2>
           </div>
           <div className="max-h-64 space-y-2 overflow-y-auto">
             {exploration.length === 0 ? (
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-ink-muted">
                 No goals or intents yet. Launch a Scan or Autonomous Goal from Ops Console.
               </p>
             ) : (
               exploration.map((node) => (
                 <div
                   key={node.id}
-                  className="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2.5 text-xs"
+                  className="rounded-lg border border-border-soft bg-canvas p-2.5 text-xs"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent" />
                       [{node.kind.toUpperCase()}] {node.title}
                     </span>
-                    <span className="font-mono text-[10px] text-slate-400">{node.status}</span>
+                    <span className="shrink-0 font-mono text-[10px] text-ink-muted">{node.status}</span>
                   </div>
-                  {node.detail && <p className="mt-1 text-[11px] text-slate-400">{node.detail}</p>}
+                  {node.detail && <p className="mt-1 text-[11px] text-ink-2">{node.detail}</p>}
                 </div>
               ))
             )}

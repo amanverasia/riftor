@@ -13,6 +13,12 @@ export class EngagementOrchestrator {
   private pickWorkerMachine(preferredMachineId?: string): string {
     if (preferredMachineId) return preferredMachineId;
     const machines = this.stores.listMachines();
+    const onlineDaemonKali = machines.find(
+      (m) => m.kind === "remote_daemon" && m.status === "online" && m.capabilities.isKali,
+    );
+    if (onlineDaemonKali) return onlineDaemonKali.id;
+    const onlineDaemon = machines.find((m) => m.kind === "remote_daemon" && m.status === "online");
+    if (onlineDaemon) return onlineDaemon.id;
     const onlineKali = machines.find((m) => m.status === "online" && m.capabilities.isKali);
     if (onlineKali) return onlineKali.id;
     const local = machines.find((m) => m.kind === "local");

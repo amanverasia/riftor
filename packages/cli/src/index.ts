@@ -7,18 +7,25 @@ import type {
   ApprovalRequest,
   Engagement,
   Machine,
+  NodeJoinTokenRecord,
   ServerWsEvent,
   SessionMessage,
   TailscaleStatus,
 } from "@riftor/contracts";
-import { configureTailscaleServe, getTailscaleStatus, loadConfig, startRiftorServer } from "@riftor/server";
+import {
+  configureTailscaleServe,
+  getTailscaleStatus,
+  loadConfig,
+  startRiftorNodeDaemon,
+  startRiftorServer,
+} from "@riftor/server";
 
 interface ParsedFlags {
   positional: string[];
   flags: Record<string, string | boolean>;
 }
 
-const BOOLEAN_FLAGS = new Set(["tailscale", "serve", "no-open"]);
+const BOOLEAN_FLAGS = new Set(["tailscale", "serve", "no-open", "help"]);
 
 function parseCliArgs(argv: string[]): ParsedFlags {
   const positional: string[] = [];
@@ -96,6 +103,10 @@ Usage:
   riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
   riftor share list
   riftor share revoke <tokenId>
+  riftor node join <url> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]
+  riftor node token create <label> [--expires-hours 168]
+  riftor node token list
+  riftor node token revoke <tokenId>
   riftor engagements list
   riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
   riftor machines list
@@ -383,6 +394,78 @@ async function cmdShare(args: string[], flags: Record<string, string | boolean>)
   throw new Error(`Unknown share subcommand: ${sub}`);
 }
 
+async function cmdNode(args: string[], flags: Record<string, string | boolean>) {
+  const sub = args[0];
+  if (sub === "join") {
+    const url = args[1] || flagStr(flags, "url");
+    const token = flagStr(flags, "token");
+    if (!url || !token) {
+      throw new Error("Usage: riftor node join <controlPlaneUrl> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]");
+    }
+    const name = flagStr(flags, "name");
+    const workdir = flagStr(flags, "workdir");
+    const machineId = flagStr(flags, "machine-id");
+
+    const daemon = await startRiftorNodeDaemon({
+      controlPlaneUrl: url,
+      token,
+      name,
+      workdir,
+      machineId,
+    });
+    const assignedId = await daemon.waitConnected(15_000);
+    console.log(`\n  Riftor Node Daemon connected as ${assignedId} -> ${url}`);
+    console.log(`  Sessions remain live locally if transport briefly drops. Press Ctrl+C to disconnect.\n`);
+
+    await new Promise<void>((resolve) => {
+      const shutdown = () => {
+        daemon.stop();
+        resolve();
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    });
+    return;
+  }
+
+  if (sub === "token") {
+    const conn = resolveClientConn(flags);
+    const tokSub = args[1] || "list";
+    if (tokSub === "list") {
+      const { tokens } = await apiReq<{ tokens: NodeJoinTokenRecord[] }>(conn, "GET", "/api/nodes/tokens");
+      for (const t of tokens) {
+        const status = t.revokedAt ? "REVOKED" : t.expiresAt ? `exp=${t.expiresAt}` : "active";
+        console.log(`${t.id}  ${t.tokenPrefix}…  ${t.label}  machine=${t.machineId || "pending"}  ${status}`);
+      }
+      return;
+    }
+    if (tokSub === "create") {
+      const label = args[2] || "remote-node";
+      const expiresInHours = flagStr(flags, "expires-hours") ? Number(flagStr(flags, "expires-hours")) : undefined;
+      const res = await apiReq<{
+        record: NodeJoinTokenRecord;
+        rawToken: string;
+        joinUrl: string;
+        joinCommand: string;
+      }>(conn, "POST", "/api/nodes/tokens", { label, expiresInHours });
+      console.log(`Created node join token ${res.record.id} (${res.record.label})`);
+      console.log(`  Token:   ${res.rawToken}`);
+      console.log(`  Command: ${res.joinCommand}`);
+      return;
+    }
+    if (tokSub === "revoke") {
+      const id = args[2];
+      if (!id) throw new Error("Usage: riftor node token revoke <tokenId>");
+      await apiReq(conn, "DELETE", `/api/nodes/tokens/${encodeURIComponent(id)}`);
+      console.log(`Revoked node token ${id}`);
+      return;
+    }
+    throw new Error(`Unknown node token subcommand: ${tokSub}`);
+  }
+
+  throw new Error(`Usage: riftor node join <url> --token <rfn_...> | riftor node token create|list|revoke`);
+}
+
 async function main() {
   const { positional, flags } = parseCliArgs(process.argv.slice(2));
   const cmd = positional[0];
@@ -397,6 +480,7 @@ async function main() {
   if (cmd === "status") return await cmdStatus(flags);
   if (cmd === "tailscale") return await cmdTailscale(flags);
   if (cmd === "share") return await cmdShare(rest, flags);
+  if (cmd === "node") return await cmdNode(rest, flags);
   if (cmd === "engagements") return await cmdEngagements(rest, flags);
   if (cmd === "machines") return await cmdMachines(rest, flags);
   if (cmd === "approvals") return await cmdApprovals(rest, flags);

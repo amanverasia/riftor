@@ -8,10 +8,10 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 
 ## Core Capabilities
 
-- **Multi-Machine Control Plane:** Run agents on your local workstation and remote SSH Kali boxes simultaneously. Riftor probes remote toolchains (`omp`, `pi`, `nmap`, `subfinder`, `nuclei`, `ffuf`, `httpx`, etc.), stages a single zero-dependency extension bundle (`riftor-extension.mjs`) over SSH, and connects remote agents back via encrypted SSH `-R` reverse tunnels.
-- **Interactive Ops + Autonomous Pipelines:** Chat/steer live `operator`, `planner`, `recon`, `tester`, and `analyst` sessions via Web UI or `riftor attach`, with Markdown + code-block rendering, durable `--session-dir` **Session Resume**, live model/thinking switching, explicit provider error surfacing, wildcard (`*.`) target normalization, and automated failure halting on `quick` / `baseline` / `full` pipelines.
+- **Multi-Machine Control Plane & Outbound Node Relay:** Connect local hosts and remote Kali/Linux boxes over Tailscale or NAT using `riftor node join` (outbound auto-reconnecting WebSocket daemon, zero SSH keys or inbound ports required) — plus optional SSH fallback. Riftor execution-verifies local pentest binaries (`brokenTools` detection prevents falsely advertising broken tools like Python `httpx`) and exposes `riftor_machines` and `riftor_sessions` directly to agents.
+- **Paper Light & Warm Ink Dark Mission Control:** T3-Code-inspired CSS token palette defaulting to **Paper Light** (with **Warm Ink Dark** and **System** modes), starting on an **Overview Dashboard** with live fleet health, KPI cards, exploration/methodology progress, full **Engagement Edit/Delete**, Markdown Ops Console, durable `--session-dir` **Session Resume**, and optional Caido integration tucked inside **Settings**.
 - **Tailscale Remote & Multi-User RBAC:** Expose Mission Control strictly to your Tailnet (`--tailscale`, with optional `--serve` HTTPS) and issue scoped multi-user access tokens (`admin` / `operator` / `viewer`, optional engagement restriction & expiry) from the CLI or **Tailscale & Access** tab.
-- **Hard Scope & Dangerous Command Gates:** Boundary-anchored host/wildcard/CIDR matching intercepts both `bash` commands and `caido_*` senders before execution. Out-of-scope, strict unlisted hosts, and destructive/flood commands pause and surface interactive Approval Cards in Mission Control (and `riftor approvals`).
+- **Hard Scope & Dangerous Command Gates:** Quote-aware, heredoc-safe scope matching skips non-network Riftor tools (`riftor_scope`, `riftor_asset`, `riftor_exploration`, etc.), local file commands, and OSINT infrastructure, while surfacing one-click **Allow Once** / **Allow Host for Engagement** / **Deny** approval controls.
 - **Dual-Graph Asset & Exploration Tracking:** Shared **Asset Graph** (`root_domain`, `subdomain`, `ip`, `cidr`, `service`, `app`, `endpoint`, `parameter`) with coverage states (`untested`, `in_progress`, `tested`, `out_of_scope`) + per-engagement **Exploration Graph** (`goal`, `intent`, `fact`, `finding`, `hint`).
 - **Evidence Receipts & Reports:** Every HTTP exchange, Caido request, and PoC artifact is linked into a SHA-256 hash chain per engagement (`verifyEvidenceChain`). Export reports as **Markdown**, **HackerOne**, **JSON**, or **SARIF 2.1.0**.
 - **Zero Docker / Postgres Required:** Built with TypeScript + Bun + SQLite (`bun:sqlite` WAL).
@@ -63,21 +63,27 @@ Online Tailscale peers also appear inside the **Machines** tab with one-click `+
 
 ---
 
-## Remote Kali / VPS Setup
+## Remote Kali / Node Relay Setup (`riftor node join`)
 
-Add any SSH host with key-based (`BatchMode=yes`) SSH access:
+On your control plane machine (e.g., started with `--tailscale`), mint a node join token from **Node Fleet** or CLI:
 
 ```bash
-bun run riftor machines add kali-vps --ssh kali@10.0.0.25 --workdir /tmp/riftor
+bun run riftor node token create office-kali
 ```
 
-Or add it directly from the **Machines** tab in Mission Control. Once online, you can spawn `recon`, `tester`, or `analyst` sessions directly on that host or let `riftor_delegate` / Scan Pipelines auto-select an online Kali machine.
+Then run the printed join command on your Kali / Linux / VPS box:
+
+```bash
+bun run riftor node join http://macbook-old.goblin-ruffe.ts.net:4777 --token <rfn_token> --name office-kali
+```
+
+The node daemon holds an outbound auto-reconnecting WebSocket to `/ws/node`, automatically receives the latest `riftor-extension.mjs`, reports verified local tools, keeps running agent sessions alive across brief network drops, and lets planners dispatch workers there automatically. Agentless SSH (`riftor machines add <name> --ssh <user@host>`) remains available as an optional fallback.
 
 ---
 
-## Caido Integration & Secrets
+## Optional Integrations & Secrets
 
-Riftor never embeds API keys in source code. Configure optional integrations either via environment variables or the Mission Control **Caido Proxy** tab (persisted locally in `~/.riftor/secrets.json` with mode `0600`):
+Riftor never embeds API keys in source code. Configure optional OSINT keys (`SHODAN_API_KEY`, `GITHUB_TOKEN`) or enable the optional **Caido Interception Proxy** bridge inside **Settings** (persisted locally in `~/.riftor/secrets.json` with mode `0600`):
 
 - `CAIDO_URL` (default `http://127.0.0.1:8080`)
 - `CAIDO_TOKEN` (Caido GraphQL bearer token)
@@ -95,6 +101,10 @@ riftor tailscale
 riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
 riftor share list
 riftor share revoke <tokenId>
+riftor node join <url> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]
+riftor node token create <label> [--expires-hours 168]
+riftor node token list
+riftor node token revoke <tokenId>
 riftor engagements list
 riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
 riftor machines list
