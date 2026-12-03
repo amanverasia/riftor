@@ -8,9 +8,12 @@ import {
   type AssetKind,
   type AuthPrincipal,
   type EvidenceKind,
+  type EvidenceSource,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
+  type Finding,
   type FindingConfidence,
+  type FindingReviewState,
   type FindingSeverity,
   type FindingStatus,
   type MachineKind,
@@ -21,18 +24,15 @@ import {
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { seedSampleEngagement } from "../db/sampleEngagement.ts";
 import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
 import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscale.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
-import {
-  generateHackerOneReport,
-  generateJsonReport,
-  generateMarkdownReport,
-  generateSarifReport,
-} from "../security/reports.ts";
+import { ReportRedactor } from "../security/redact.ts";
+import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
 import type { WsHub } from "./wsHub.ts";
 
@@ -56,6 +56,27 @@ function json(data: unknown, status = 200): Response {
 
 function errJson(message: string, status = 400): Response {
   return json({ error: message }, status);
+}
+
+/**
+ * Finding fields a human approval vouches for. A session token changing any of them on an
+ * approved finding sends it back to `needs_review`. Remediation `status` and `tags` stay
+ * independent of review, as decided in #12.
+ */
+const REVIEWED_FINDING_FIELDS = [
+  "title", "severity", "confidence", "description", "endpoint", "steps", "impact",
+  "remediation", "cvss", "cwe", "references", "assetIds", "evidenceIds",
+] as const;
+
+function changesReviewedContent(current: Finding, patch: Record<string, unknown>): boolean {
+  return REVIEWED_FINDING_FIELDS.some((field) =>
+    patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(current[field] ?? null),
+  );
+}
+
+function isFindingReviewState(value: unknown): value is FindingReviewState {
+  return value === "needs_review" || value === "approved" ||
+    value === "rejected" || value === "needs_more_evidence";
 }
 
 async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
@@ -276,6 +297,11 @@ export function createHttpHandler(deps: RouteDeps) {
           : stores.listEngagements();
         return json({ engagements });
       }
+      if (path === "/api/engagements/sample" && method === "POST") {
+        const result = seedSampleEngagement(stores);
+        wsHub.broadcast({ type: "engagement.updated", engagement: result.engagement });
+        return json({ engagement: result.engagement }, 201);
+      }
       if (path === "/api/engagements" && method === "POST") {
         const body = await readJsonBody<{
           name?: string;
@@ -451,13 +477,30 @@ export function createHttpHandler(deps: RouteDeps) {
             tags?: string[];
             assetIds?: string[];
             evidenceIds?: string[];
+            reviewState?: FindingReviewState;
+            reviewRationale?: string;
+            reviewedBy?: string;
+            reviewedAt?: string;
             createdBySessionId?: string;
           }>(req);
           if (!body.title) return errJson("title is required");
+          const createdBySessionId = sessionCtx?.sessionId ?? body.createdBySessionId;
+          const isAgentCreated = Boolean(sessionCtx || createdBySessionId);
+          if (!isAgentCreated && body.reviewState !== undefined && !isFindingReviewState(body.reviewState)) {
+            return errJson("Invalid reviewState");
+          }
+          const { reviewState, reviewRationale, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingInput } = body;
+          if (!isAgentCreated && reviewRationale !== undefined && typeof reviewRationale !== "string") {
+            return errJson("reviewRationale must be a string");
+          }
           const res = stores.addFinding(engId, {
-            ...body,
+            ...findingInput,
             title: body.title,
-            createdBySessionId: body.createdBySessionId ?? sessionCtx?.sessionId,
+            createdBySessionId,
+            reviewState: isAgentCreated ? "needs_review" : reviewState ?? "approved",
+            ...(isAgentCreated
+              ? {}
+              : { reviewRationale, reviewedBy: principal!.label, reviewedAt: new Date().toISOString() }),
           });
           wsHub.broadcast({ type: "finding.upserted", finding: res.finding });
           return json(res, 201);
@@ -468,13 +511,38 @@ export function createHttpHandler(deps: RouteDeps) {
           const fId = decodeURIComponent(findingIdMatch[1]!);
           if (method === "PATCH") {
             const body = await readJsonBody<Record<string, unknown>>(req);
-            const finding = stores.updateFinding(fId, body);
+            if (sessionCtx && (body.reviewState !== undefined || body.reviewRationale !== undefined)) {
+              return errJson("Forbidden: session tokens cannot make human review decisions", 403);
+            }
+            const { reviewState, reviewRationale, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingPatch } = body;
+            if (reviewState !== undefined && !isFindingReviewState(reviewState)) {
+              return errJson("Invalid reviewState");
+            }
+            if (reviewRationale !== undefined && typeof reviewRationale !== "string") {
+              return errJson("reviewRationale must be a string");
+            }
+            const reviewRequested = reviewState !== undefined || reviewRationale !== undefined;
+            const current = stores.getFinding(fId, engId);
+            if (!current) return errJson("Finding not found", 404);
+            const reopenReview = Boolean(sessionCtx) && current.reviewState === "approved" &&
+              changesReviewedContent(current, findingPatch);
+            // A new decision without a rationale must not inherit the previous decision's rationale.
+            const stateChanged = reviewState !== undefined && reviewState !== current.reviewState;
+            let finding = stores.updateFinding(fId, {
+              ...findingPatch,
+              reviewState,
+              reviewRationale: reviewRationale ?? (stateChanged ? "" : undefined),
+              ...(principal && reviewRequested
+                ? { reviewedBy: principal.label, reviewedAt: new Date().toISOString() }
+                : {}),
+            }, engId);
             if (!finding) return errJson("Finding not found", 404);
+            if (reopenReview) finding = stores.reopenFindingReview(fId, engId) ?? finding;
             wsHub.broadcast({ type: "finding.upserted", finding });
             return json({ finding });
           }
           if (method === "DELETE") {
-            const deleted = stores.deleteFinding(fId);
+            const deleted = stores.deleteFinding(fId, engId);
             if (!deleted) return errJson("Finding not found", 404);
             wsHub.broadcast({ type: "finding.deleted", engagementId: engId, findingId: fId });
             return json({ ok: true });
@@ -501,12 +569,28 @@ export function createHttpHandler(deps: RouteDeps) {
             rawResponse?: string;
             curlCommand?: string;
             content?: string;
+            createdBySessionId?: string;
+            machineId?: string;
+            source?: EvidenceSource;
           }>(req);
           if (!body.title || !body.kind) return errJson("kind and title are required");
-          const evidence = stores.addEvidence(engId, { ...body, kind: body.kind, title: body.title });
+          if (body.source !== undefined && !["caido", "http", "agent", "manual"].includes(body.source)) {
+            return errJson("Invalid evidence source");
+          }
+          const evidence = stores.addEvidence(engId, {
+            ...body,
+            kind: body.kind,
+            title: body.title,
+            createdBySessionId: sessionCtx?.sessionId ?? body.createdBySessionId,
+            machineId: sessionCtx?.machineId ?? body.machineId,
+            // Agents cannot label their own receipts as human or proxy captures.
+            source: sessionCtx ? "agent" : body.source ?? "manual",
+          });
           wsHub.broadcast({ type: "evidence.created", evidence });
           if (body.findingId) {
-            const updatedFinding = stores.listFindings(engId).find((f) => f.id === body.findingId);
+            // New agent evidence on an approved finding changes what the approval covered.
+            const updatedFinding = (sessionCtx ? stores.reopenFindingReview(body.findingId, engId) : null) ??
+              stores.getFinding(body.findingId, engId);
             if (updatedFinding) wsHub.broadcast({ type: "finding.upserted", finding: updatedFinding });
           }
           return json({ evidence }, 201);
@@ -546,15 +630,38 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "report" && method === "GET") {
-          const format = (url.searchParams.get("format") || "markdown").toLowerCase();
-          const findings = stores.listFindings(engId);
-          const evidence = stores.listEvidence(engId);
-          let content = "";
-          if (format === "hackerone") content = generateHackerOneReport(eng, findings);
-          else if (format === "json") content = generateJsonReport(eng, findings, evidence);
-          else if (format === "sarif") content = generateSarifReport(eng, findings);
-          else content = generateMarkdownReport(eng, findings, evidence);
-          return json({ format, content });
+          const formatParam = url.searchParams.get("format")?.toLowerCase() ?? "markdown";
+          if (!["markdown", "hackerone", "json", "sarif"].includes(formatParam)) {
+            return errJson("Invalid report format");
+          }
+          const reviewFilter = url.searchParams.get("reviewFilter") ?? "non_rejected";
+          if (!["non_rejected", "approved", "all"].includes(reviewFilter)) {
+            return errJson("Invalid reviewFilter");
+          }
+          const redacted = url.searchParams.get("redacted") !== "false";
+          if (!redacted && principal?.role !== "admin" && principal?.role !== "operator") {
+            return errJson("Forbidden: unredacted exports require an operator or admin token", 403);
+          }
+
+          const format = formatParam as ReportFormat;
+          const redactor = redacted ? new ReportRedactor() : undefined;
+          const content = generateReport(format, {
+            engagement: eng,
+            findings: stores.listFindings(engId),
+            evidence: stores.listEvidence(engId),
+            assets: stores.listAssets(engId),
+            methodology: stores.listMethodology(engId),
+            chainValid: stores.verifyEvidenceChain(engId).valid,
+            reviewFilter: reviewFilter as ReviewFilter,
+            redacted,
+            redactor,
+          });
+          return json({
+            format,
+            content,
+            redacted,
+            redactionSummary: redactor?.summary ?? { totalReplacements: 0, byCategory: {} },
+          });
         }
 
         if (sub === "scans" && method === "POST") {
@@ -974,6 +1081,9 @@ export function createHttpHandler(deps: RouteDeps) {
             rawRequest: detail.rawRequest,
             rawResponse: detail.rawResponse,
             curlCommand: buildCurlFromCaido(detail),
+            source: "caido",
+            createdBySessionId: sessionCtx?.sessionId,
+            machineId: sessionCtx?.machineId,
           });
           wsHub.broadcast({ type: "evidence.created", evidence });
           return json({ evidence }, 201);
