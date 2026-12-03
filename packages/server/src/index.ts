@@ -23,6 +23,7 @@ export * from "./runtime/acpClient.ts";
 export * from "./runtime/sshTransport.ts";
 export * from "./runtime/nodeHub.ts";
 export * from "./runtime/nodeDaemon.ts";
+export * from "./runtime/errorClassifier.ts";
 export * from "./runtime/sessionManager.ts";
 export * from "./runtime/orchestrator.ts";
 export * from "./caido/caidoClient.ts";

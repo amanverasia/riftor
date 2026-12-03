@@ -221,9 +221,138 @@ describe("attentionQueue", () => {
       makeSession({ id: "s2", status: "blocked" }),
       makeSession({ id: "s3", status: "error" }),
       makeSession({ id: "s4", status: "settled" }),
+      makeSession({ id: "s5", status: "idle", connectionWarning: "machine_offline" }),
     ]);
-    expect(res.live.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
-    expect(res.attention.map((s) => s.id)).toEqual(["s2", "s3"]);
-    expect(res.active.map((s) => s.id)).toEqual(["s1"]);
+    expect(res.live.map((s) => s.id)).toEqual(["s1", "s2", "s3", "s5"]);
+    expect(res.attention.map((s) => s.id)).toEqual(["s2", "s3", "s5"]);
+    expect(res.active.map((s) => s.id)).toEqual(["s1", "s5"]);
+  });
+
+  test("surfaces Auth Error badge and Switch Model CTA for provider_auth session errors", () => {
+    const items = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [makeMachine({ id: "mch_1", name: "kali-vps", status: "online" })],
+      sessions: [
+        makeSession({
+          id: "ses_auth",
+          title: "SQLi Tester",
+          status: "error",
+          errorCategory: "provider_auth",
+          statusDetail: "401 Invalid credential",
+        }),
+      ],
+      findings: [],
+    });
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.badgeLabel).toBe("Auth Error");
+    expect(items[0]?.actionLabel).toBe("Switch Model");
+    expect(items[0]?.reason).toContain("switch model or refresh credentials");
+    expect(items[0]?.target).toEqual({
+      kind: "navigate",
+      intent: { tab: "ops", sessionId: "ses_auth" },
+    });
+
+    const readOnlyItems = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [makeMachine()],
+      sessions: [
+        makeSession({
+          id: "ses_auth",
+          status: "error",
+          errorCategory: "provider_auth",
+        }),
+      ],
+      findings: [],
+      readOnly: true,
+    });
+    expect(readOnlyItems[0]?.actionLabel).toBe("Open Session");
+  });
+
+  test("surfaces Node Offline warning for connectionWarning before machine flips offline without duplicating offline machine rows", () => {
+    // Machine still reports online, but session already carries connectionWarning
+    const preFlip = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [makeMachine({ id: "mch_1", name: "office-kali", status: "online" })],
+      sessions: [
+        makeSession({
+          id: "ses_w1",
+          title: "Active Recon",
+          status: "working",
+          connectionWarning: "machine_offline",
+        }),
+        makeSession({
+          id: "ses_w2",
+          title: "Idle Analyst",
+          status: "idle",
+          connectionWarning: "machine_offline",
+        }),
+      ],
+      findings: [],
+    });
+
+    expect(preFlip).toHaveLength(1);
+    expect(preFlip[0]?.kind).toBe("machine_offline");
+    expect(preFlip[0]?.badgeLabel).toBe("Node Offline");
+    expect(preFlip[0]?.actionLabel).toBe("Open Fleet");
+    expect(preFlip[0]?.reason).toContain("Active Recon, Idle Analyst");
+    expect(preFlip[0]?.target).toEqual({
+      kind: "navigate",
+      intent: { tab: "machines", highlightMachineId: "mch_1" },
+    });
+
+    // When machine status HAS flipped offline, do not emit duplicate machine rows
+    const postFlip = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [makeMachine({ id: "mch_1", name: "office-kali", status: "offline" })],
+      sessions: [
+        makeSession({
+          id: "ses_w1",
+          title: "Active Recon",
+          status: "working",
+          connectionWarning: "machine_offline",
+        }),
+      ],
+      findings: [],
+    });
+    expect(postFlip.filter((i) => i.kind === "machine_offline")).toHaveLength(1);
+  });
+
+  test("routes blocked machine_offline sessions directly to Node Fleet with Open Fleet CTA", () => {
+    const items = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [makeMachine({ id: "mch_off", name: "kali-vps", status: "offline" })],
+      sessions: [
+        makeSession({
+          id: "ses_blk_off",
+          machineId: "mch_off",
+          title: "Recon Worker",
+          status: "blocked",
+          errorCategory: "machine_offline",
+          connectionWarning: "machine_offline",
+          statusDetail: "Remote node offline past reconnect window",
+        }),
+      ],
+      findings: [],
+    });
+
+    const sessionRow = items.find((i) => i.id === "session:ses_blk_off");
+    expect(sessionRow).toBeDefined();
+    expect(sessionRow?.badgeLabel).toBe("Node Offline");
+    expect(sessionRow?.actionLabel).toBe("Open Fleet");
+    expect(sessionRow?.target).toEqual({
+      kind: "navigate",
+      intent: { tab: "machines", highlightMachineId: "mch_off" },
+    });
   });
 });

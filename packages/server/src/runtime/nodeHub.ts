@@ -20,6 +20,8 @@ export interface NodeSessionEventHandlers {
   onUiRequest: (sessionId: string, req: RpcUiRequestFrame) => void;
   onStderr: (sessionId: string, chunk: string) => void;
   onExit: (sessionId: string, code: number | null) => void;
+  onNodeDisconnected?: (machineId: string) => void;
+  onNodeReconnected?: (machineId: string) => void;
 }
 
 interface PendingRpc {
@@ -151,6 +153,7 @@ export class NodeHub {
       };
       ws.send(JSON.stringify(welcome));
       this.wsHub.broadcast({ type: "machine.updated", machine });
+      this.sessionHandlers?.onNodeReconnected?.(machine.id);
       return;
     }
 
@@ -232,6 +235,7 @@ export class NodeHub {
         const updated = this.stores.updateMachineProbe(machineId, "offline", m.capabilities);
         if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
       }
+      this.sessionHandlers?.onNodeDisconnected?.(machineId);
     } catch {
       // ignore if DB closed during shutdown
     }

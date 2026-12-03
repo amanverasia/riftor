@@ -39,6 +39,8 @@ import {
   type OrchestrationEventKind,
   type ProviderKind,
   type Scope,
+  type SessionConnectionWarning,
+  type SessionErrorCategory,
   type SessionMessage,
   type SessionMessageKind,
   type SessionMessageRole,
@@ -1080,6 +1082,8 @@ export class RiftorStores {
     patch: Partial<{
       status: SessionStatus;
       statusDetail: string | null;
+      errorCategory: SessionErrorCategory | null;
+      connectionWarning: SessionConnectionWarning | null;
       model: string;
       thinkingLevel: string;
       sessionDir: string;
@@ -1095,11 +1099,13 @@ export class RiftorStores {
     if (!cur) return null;
     this.db
       .query(
-        `UPDATE sessions SET status = ?, status_detail = ?, model = ?, thinking_level = ?, session_dir = ?, summary = ?, last_activity = ?, settled_at = ?, archived_at = ?, parent_session_id = ?, cost_usd = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE sessions SET status = ?, status_detail = ?, error_category = ?, connection_warning = ?, model = ?, thinking_level = ?, session_dir = ?, summary = ?, last_activity = ?, settled_at = ?, archived_at = ?, parent_session_id = ?, cost_usd = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         patch.status ?? cur.status,
         patch.statusDetail === null ? null : (patch.statusDetail ?? cur.statusDetail ?? null),
+        patch.errorCategory === null ? null : (patch.errorCategory ?? cur.errorCategory ?? null),
+        patch.connectionWarning === null ? null : (patch.connectionWarning ?? cur.connectionWarning ?? null),
         patch.model ?? cur.model ?? null,
         patch.thinkingLevel ?? cur.thinkingLevel ?? null,
         patch.sessionDir ?? cur.sessionDir ?? null,
@@ -1119,8 +1125,13 @@ export class RiftorStores {
     const ts = nowIso();
     this.db
       .query(
-        `UPDATE sessions SET status = 'stopped', status_detail = 'Server restarted — click Resume to continue', updated_at = ?
+        `UPDATE sessions SET status = 'stopped', status_detail = 'Server restarted — click Resume to continue', connection_warning = NULL, updated_at = ?
          WHERE status IN ('starting', 'working', 'blocked')`,
+      )
+      .run(ts);
+    this.db
+      .query(
+        `UPDATE sessions SET connection_warning = NULL, updated_at = ? WHERE connection_warning IS NOT NULL`,
       )
       .run(ts);
     this.db
@@ -1282,6 +1293,8 @@ export class RiftorStores {
       sessionDir: r.session_dir ? String(r.session_dir) : undefined,
       status: String(r.status) as SessionStatus,
       statusDetail: r.status_detail ? String(r.status_detail) : undefined,
+      errorCategory: r.error_category ? (String(r.error_category) as SessionErrorCategory) : undefined,
+      connectionWarning: r.connection_warning ? (String(r.connection_warning) as SessionConnectionWarning) : undefined,
       summary: r.summary ? String(r.summary) : undefined,
       lastActivity: r.last_activity ? String(r.last_activity) : undefined,
       settledAt: r.settled_at ? String(r.settled_at) : undefined,
