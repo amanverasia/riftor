@@ -286,7 +286,13 @@ function baseSshArgs(machine: Machine): string[] {
   return args;
 }
 
-const REMOTE_PROBE_SCRIPT = `
+/**
+ * POSIX-sh probe run on SSH hosts. Besides discovering providers and tools, it flags
+ * tools whose launcher script points at a missing interpreter, and the Python `httpx`
+ * CLI shadowing ProjectDiscovery httpx, mirroring `verifyLocalTool` without executing them.
+ */
+export function buildRemoteProbeScript(tools: readonly string[] = SECURITY_TOOLS): string {
+  return `
 export PATH="$HOME/.bun/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 HN=$(hostname 2>/dev/null || echo unknown)
 OS="$(uname -s 2>/dev/null | tr '[:upper:]' '[:lower:]')/$(uname -m 2>/dev/null)"
@@ -298,11 +304,77 @@ PI=$(command -v pi 2>/dev/null || true)
 CLAUDE=$(command -v claude 2>/dev/null || true)
 CODEX=$(command -v codex 2>/dev/null || true)
 TOOLS=""
-for t in nmap subfinder httpx nuclei ffuf feroxbuster gobuster sqlmap nikto whatweb masscan dalfox gau waybackurls dig whois openssl curl jq; do
-  if command -v "$t" >/dev/null 2>&1; then TOOLS="$TOOLS $t"; fi
+BROKEN=""
+for t in ${tools.join(" ")}; do
+  p=$(command -v "$t" 2>/dev/null) || continue
+  case "$p" in /*) ;; *) TOOLS="$TOOLS $t"; continue ;; esac
+  first=$(head -n 1 "$p" 2>/dev/null | cut -c1-200 | tr -d '\\r')
+  case "$first" in
+    '#!'*)
+      interp=$(printf '%s' "\${first#??}" | awk '{print $1}')
+      if [ "\${interp#/}" != "$interp" ] && [ ! -x "$interp" ]; then BROKEN="$BROKEN $t|missing_interpreter|$interp|$p"; continue; fi
+      if [ "$t" = httpx ] && printf '%s' "$first" | grep -qi python; then BROKEN="$BROKEN $t|python_httpx||$p"; continue; fi
+      ;;
+  esac
+  TOOLS="$TOOLS $t"
 done
-printf '{"hostname":"%s","os":"%s","isKali":%s,"providers":{"omp":"%s","pi":"%s","claude":"%s","codex":"%s"},"tools":"%s"}\\n' "$HN" "$OS" "$([ $KALI -eq 1 ] && echo true || echo false)" "$OMP" "$PI" "$CLAUDE" "$CODEX" "$TOOLS"
+printf '{"hostname":"%s","os":"%s","isKali":%s,"providers":{"omp":"%s","pi":"%s","claude":"%s","codex":"%s"},"tools":"%s","broken":"%s"}\\n' "$HN" "$OS" "$([ $KALI -eq 1 ] && echo true || echo false)" "$OMP" "$PI" "$CLAUDE" "$CODEX" "$TOOLS" "$BROKEN"
 `;
+}
+
+/**
+ * ssh joins its trailing arguments with spaces and hands the result to the remote
+ * login shell, so the script must travel as one single-quoted `sh -c` argument —
+ * otherwise only `sh -c export` runs in sh and the rest leaks into the login shell.
+ */
+export function buildRemoteProbeCommand(tools: readonly string[] = SECURITY_TOOLS): string {
+  return `sh -c '${shq(buildRemoteProbeScript(tools))}'`;
+}
+
+function parseBrokenTokens(raw: string): BrokenToolInfo[] {
+  const out: BrokenToolInfo[] = [];
+  for (const token of raw.trim().split(/\s+/).filter(Boolean)) {
+    const [name, kind, interp, path] = token.split("|");
+    if (!name) continue;
+    const reason =
+      kind === "python_httpx"
+        ? "Python httpx CLI found instead of ProjectDiscovery httpx"
+        : kind === "missing_interpreter"
+          ? `Missing interpreter: ${interp || "unknown"}`
+          : kind || "Failed verification";
+    out.push({ name, ...(path ? { path } : {}), reason });
+  }
+  return out;
+}
+
+/** Parse the last JSON line printed by `buildRemoteProbeScript`. Throws on malformed output. */
+export function parseRemoteProbeOutput(stdout: string, fallbackHostname: string): MachineCapabilities {
+  const parsed = JSON.parse(stdout.trim().split("\n").pop() || "{}") as {
+    hostname?: string;
+    os?: string;
+    isKali?: boolean;
+    providers?: Record<string, string>;
+    tools?: string;
+    broken?: string;
+  };
+  const providers: MachineProviders = {
+    omp: parsed.providers?.omp || undefined,
+    pi: parsed.providers?.pi || undefined,
+    claude: parsed.providers?.claude || undefined,
+    codex: parsed.providers?.codex || undefined,
+  };
+  const brokenTools = parseBrokenTokens(parsed.broken || "");
+  return {
+    hostname: parsed.hostname || fallbackHostname,
+    os: parsed.os || "linux",
+    isKali: Boolean(parsed.isKali),
+    providers,
+    tools: (parsed.tools || "").trim().split(/\s+/).filter(Boolean),
+    ...(brokenTools.length > 0 ? { brokenTools } : {}),
+    wordlists: [],
+    caidoDetected: false,
+  };
+}
 
 export async function probeSshMachine(machine: Machine): Promise<{
   online: boolean;
@@ -317,7 +389,7 @@ export async function probeSshMachine(machine: Machine): Promise<{
     };
   }
   const proc = Bun.spawn(
-    ["ssh", ...baseSshArgs(machine), machine.sshTarget, "sh", "-c", REMOTE_PROBE_SCRIPT],
+    ["ssh", "-T", ...baseSshArgs(machine), machine.sshTarget, buildRemoteProbeCommand()],
     { stdout: "pipe", stderr: "pipe" },
   );
   const [stdout, stderr, code] = await Promise.all([
@@ -335,31 +407,7 @@ export async function probeSshMachine(machine: Machine): Promise<{
   }
 
   try {
-    const parsed = JSON.parse(stdout.trim().split("\n").pop() || "{}") as {
-      hostname?: string;
-      os?: string;
-      isKali?: boolean;
-      providers?: Record<string, string>;
-      tools?: string;
-    };
-    const providers: MachineProviders = {
-      omp: parsed.providers?.omp || undefined,
-      pi: parsed.providers?.pi || undefined,
-      claude: parsed.providers?.claude || undefined,
-      codex: parsed.providers?.codex || undefined,
-    };
-    return {
-      online: true,
-      capabilities: {
-        hostname: parsed.hostname || machine.sshTarget,
-        os: parsed.os || "linux",
-        isKali: Boolean(parsed.isKali),
-        providers,
-        tools: (parsed.tools || "").trim().split(/\s+/).filter(Boolean),
-        wordlists: [],
-        caidoDetected: false,
-      },
-    };
+    return { online: true, capabilities: parseRemoteProbeOutput(stdout, machine.sshTarget) };
   } catch (err) {
     return {
       online: false,

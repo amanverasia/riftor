@@ -53,3 +53,61 @@ export interface Machine {
   createdAt: string;
   updatedAt: string;
 }
+
+// ─── Pre-launch readiness diagnostics ──────────────────────────────────────
+
+/** Providers that can host a Riftor session (ACP sessions also run through omp/pi). */
+export type SessionProviderBinary = "omp" | "pi";
+
+export type ReadinessIssueCode =
+  | "node_offline"
+  | "ssh_unreachable"
+  | "provider_missing"
+  | "provider_auth_missing"
+  | "provider_auth_unknown"
+  | "tool_broken"
+  | "no_security_tools";
+
+/** `blocker` prevents a session from launching; `warning` degrades it. */
+export type ReadinessSeverity = "blocker" | "warning";
+
+export interface ReadinessIssue {
+  code: ReadinessIssueCode;
+  severity: ReadinessSeverity;
+  title: string;
+  detail?: string;
+  /** Concrete, ordered steps the operator can take to clear the issue. */
+  remediation: string[];
+  provider?: SessionProviderBinary;
+  tool?: string;
+}
+
+/**
+ * `ok` — at least one model is usable; `missing` — the provider started but
+ * reported no authenticated models (never signed in, or credentials expired);
+ * `unknown` — the check itself failed; `not_checked` — skipped (offline or opted out).
+ */
+export type ProviderAuthState = "ok" | "missing" | "unknown" | "not_checked";
+
+export interface ProviderReadiness {
+  provider: SessionProviderBinary;
+  installed: boolean;
+  binary?: string;
+  auth: ProviderAuthState;
+  modelCount?: number;
+  detail?: string;
+}
+
+export type MachineReadinessStatus = "ready" | "degraded" | "blocked";
+
+export interface MachineReadiness {
+  machineId: string;
+  machineName: string;
+  kind: MachineKind;
+  status: MachineReadinessStatus;
+  online: boolean;
+  checkedAt: string;
+  providers: ProviderReadiness[];
+  tools: { ok: string[]; broken: BrokenToolInfo[] };
+  issues: ReadinessIssue[];
+}

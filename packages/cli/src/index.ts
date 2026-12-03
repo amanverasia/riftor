@@ -7,6 +7,7 @@ import type {
   ApprovalRequest,
   Engagement,
   Machine,
+  MachineReadiness,
   NodeJoinTokenRecord,
   ServerWsEvent,
   SessionMessage,
@@ -25,7 +26,7 @@ interface ParsedFlags {
   flags: Record<string, string | boolean>;
 }
 
-const BOOLEAN_FLAGS = new Set(["tailscale", "serve", "no-open", "help"]);
+const BOOLEAN_FLAGS = new Set(["tailscale", "serve", "no-open", "help", "no-auth", "refresh", "json"]);
 
 function parseCliArgs(argv: string[]): ParsedFlags {
   const positional: string[] = [];
@@ -112,7 +113,7 @@ Usage:
   riftor engagements seed-sample
   riftor machines list
   riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor]
-  riftor machines probe <machineId>
+  riftor machines probe <machineId> [--no-auth] [--refresh] [--json]   (readiness diagnostics)
   riftor attach <sessionId>
   riftor approvals [approve <id> | deny <id>]`);
 }
@@ -237,6 +238,35 @@ async function cmdEngagements(args: string[], flags: Record<string, string | boo
   throw new Error(`Unknown engagements subcommand: ${sub}`);
 }
 
+const READINESS_LABEL: Record<MachineReadiness["status"], string> = {
+  ready: "READY",
+  degraded: "DEGRADED (can launch, with warnings)",
+  blocked: "BLOCKED (cannot launch a session)",
+};
+
+const AUTH_LABEL: Record<MachineReadiness["providers"][number]["auth"], string> = {
+  ok: "signed in",
+  missing: "NO CREDENTIALS",
+  unknown: "check failed",
+  not_checked: "not checked",
+};
+
+function printReadiness(r: MachineReadiness): void {
+  console.log(`Readiness: ${READINESS_LABEL[r.status]}  (${r.online ? "online" : "offline"})`);
+  for (const p of r.providers) {
+    const models = p.modelCount !== undefined ? `, ${p.modelCount} model(s)` : "";
+    console.log(`  ${p.provider.padEnd(4)} ${p.installed ? `installed (${p.binary})` : "not installed"}${p.installed ? ` — ${AUTH_LABEL[p.auth]}${models}` : ""}`);
+  }
+  if (r.online) {
+    console.log(`  tools: ${r.tools.ok.length} verified${r.tools.broken.length ? `, ${r.tools.broken.length} broken` : ""}`);
+  }
+  for (const issue of r.issues) {
+    console.log(`\n[${issue.severity.toUpperCase()}] ${issue.title}`);
+    if (issue.detail) console.log(`  ${issue.detail}`);
+    issue.remediation.forEach((step, i) => console.log(`  ${i + 1}. ${step}`));
+  }
+}
+
 async function cmdMachines(args: string[], flags: Record<string, string | boolean>) {
   const conn = resolveClientConn(flags);
   const sub = args[0] || "list";
@@ -260,16 +290,31 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
       sshIdentityFile: flagStr(flags, "identity"),
       remoteWorkdir: flagStr(flags, "workdir"),
     });
-    console.log(`Added machine ${machine.id} (${machine.sshTarget}). Probing...`);
-    const probe = await apiReq<{ machine: Machine; error?: string }>(conn, "POST", `/api/machines/${machine.id}/probe`);
-    console.log(`Probe status=${probe.machine.status}${probe.error ? ` (${probe.error})` : ""}`);
+    console.log(`Added machine ${machine.id} (${machine.sshTarget}). Checking readiness...`);
+    const res = await apiReq<{ machine: Machine; readiness: MachineReadiness }>(
+      conn,
+      "POST",
+      `/api/machines/${machine.id}/readiness`,
+      { checkAuth: !flags["no-auth"] },
+    );
+    printReadiness(res.readiness);
     return;
   }
   if (sub === "probe") {
     const id = args[1];
-    if (!id) throw new Error("Usage: riftor machines probe <machineId>");
-    const probe = await apiReq<{ machine: Machine; error?: string }>(conn, "POST", `/api/machines/${id}/probe`);
-    console.log(`${probe.machine.id} status=${probe.machine.status} os=${probe.machine.capabilities.os} kali=${probe.machine.capabilities.isKali}${probe.error ? ` err=${probe.error}` : ""}`);
+    if (!id) throw new Error("Usage: riftor machines probe <machineId> [--no-auth] [--refresh] [--json]");
+    const res = await apiReq<{ machine: Machine; readiness: MachineReadiness }>(conn, "POST", `/api/machines/${id}/readiness`, {
+      checkAuth: !flags["no-auth"],
+      refresh: Boolean(flags.refresh),
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(res.readiness, null, 2));
+    } else {
+      const caps = res.machine.capabilities;
+      console.log(`${res.machine.id}  ${res.machine.name}  os=${caps.os} kali=${caps.isKali}`);
+      printReadiness(res.readiness);
+    }
+    if (res.readiness.status === "blocked") process.exitCode = 1;
     return;
   }
   throw new Error(`Unknown machines subcommand: ${sub}`);

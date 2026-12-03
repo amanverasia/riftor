@@ -16,10 +16,12 @@ import {
   type FindingReviewState,
   type FindingSeverity,
   type FindingStatus,
+  type Machine,
   type MachineKind,
   type NoiseProfile,
   type ProviderKind,
   type Scope,
+  type SessionProviderBinary,
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
@@ -31,6 +33,7 @@ import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
+import { assessMachineReadiness, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
 import { ReportRedactor } from "../security/redact.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
@@ -838,17 +841,17 @@ export function createHttpHandler(deps: RouteDeps) {
           return json({ ok: true });
         }
 
-        if (sub === "probe" && method === "POST") {
+        const runProbe = async (): Promise<{ machine: Machine; online: boolean; error?: string }> => {
           if (machine.kind === "local") {
             const caps = await probeLocalMachine();
             const updated = stores.updateMachineProbe(mId, "online", caps)!;
             wsHub.broadcast({ type: "machine.updated", machine: updated });
-            return json({ machine: updated });
+            return { machine: updated, online: true };
           }
           if (machine.kind === "remote_daemon") {
-            if (!nodeHub) return errJson("NodeHub not available", 500);
+            if (!nodeHub) return { machine, online: false, error: "NodeHub not available" };
             const res = await nodeHub.probeRemoteNode(mId);
-            return json({ machine: res.machine ?? machine, error: res.error });
+            return { machine: res.machine ?? machine, online: res.online, error: res.error };
           }
           const probeRes = await probeSshMachine(machine);
           const updated = stores.updateMachineProbe(
@@ -857,7 +860,34 @@ export function createHttpHandler(deps: RouteDeps) {
             probeRes.capabilities,
           )!;
           wsHub.broadcast({ type: "machine.updated", machine: updated });
-          return json({ machine: updated, error: probeRes.error });
+          return { machine: updated, online: probeRes.online, error: probeRes.error };
+        };
+
+        if (sub === "probe" && method === "POST") {
+          if (machine.kind === "remote_daemon" && !nodeHub) return errJson("NodeHub not available", 500);
+          const probed = await runProbe();
+          return json({ machine: probed.machine, error: probed.error });
+        }
+
+        if (sub === "readiness" && method === "POST") {
+          const body = await readJsonBody<{ checkAuth?: boolean; refresh?: boolean }>(req);
+          const probed = await runProbe();
+          const authChecks: Partial<Record<SessionProviderBinary, ProviderModelCheck>> = {};
+          if (probed.online && body.checkAuth !== false) {
+            await Promise.all(
+              SESSION_PROVIDERS.filter((p) => Boolean(probed.machine.capabilities.providers[p])).map(async (p) => {
+                const res = await sessionManager.probeProviderModels(mId, p, Boolean(body.refresh));
+                authChecks[p] = res.error ? { modelCount: 0, error: res.error } : { modelCount: res.models.length };
+              }),
+            );
+          }
+          const readiness = assessMachineReadiness({
+            machine: probed.machine,
+            online: probed.online,
+            probeError: probed.error,
+            authChecks,
+          });
+          return json({ machine: probed.machine, readiness });
         }
 
         if (sub === "models" && method === "GET") {
