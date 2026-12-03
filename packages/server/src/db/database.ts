@@ -242,4 +242,29 @@ export function migrateSchema(db: Database): void {
   if (!existingCols.has("connection_warning")) {
     db.exec("ALTER TABLE sessions ADD COLUMN connection_warning TEXT;");
   }
+  const findingCols = db.query("PRAGMA table_info(findings)").all() as Array<{ name: string }>;
+  const findingMigrations: Array<[string, string]> = [
+    ["review_state", "ALTER TABLE findings ADD COLUMN review_state TEXT NOT NULL DEFAULT 'needs_review'"],
+    ["review_rationale", "ALTER TABLE findings ADD COLUMN review_rationale TEXT"],
+    ["reviewed_by", "ALTER TABLE findings ADD COLUMN reviewed_by TEXT"],
+    ["reviewed_at", "ALTER TABLE findings ADD COLUMN reviewed_at TEXT"],
+  ];
+  for (const [column, migration] of findingMigrations) {
+    if (!findingCols.some((c) => c.name === column)) {
+      db.exec(migration);
+    }
+  }
+
+  const evidenceColumns = db.query("PRAGMA table_info(evidence)").all() as Array<{ name: string }>;
+  const evidenceMigrations = {
+    created_by_session_id: "TEXT",
+    machine_id: "TEXT",
+    source: "TEXT",
+    hash_version: "INTEGER",
+  };
+  for (const [column, type] of Object.entries(evidenceMigrations)) {
+    if (!evidenceColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE evidence ADD COLUMN ${column} ${type}`);
+    }
+  }
 }

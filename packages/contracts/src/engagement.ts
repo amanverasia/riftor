@@ -96,6 +96,7 @@ export type FindingStatus =
   | "wontfix"
   | "fixed"
   | "accepted";
+export type FindingReviewState = "needs_review" | "approved" | "rejected" | "needs_more_evidence";
 
 export interface Finding {
   id: string;
@@ -116,6 +117,10 @@ export interface Finding {
   tags: string[];
   assetIds: string[];
   evidenceIds: string[];
+  reviewState?: FindingReviewState;
+  reviewRationale?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   createdBySessionId?: string;
   createdAt: string;
   updatedAt: string;
@@ -128,6 +133,8 @@ export type EvidenceKind =
   | "command_output"
   | "screenshot"
   | "file";
+
+export type EvidenceSource = "caido" | "http" | "agent" | "manual";
 
 export interface Evidence {
   id: string;
@@ -142,6 +149,10 @@ export interface Evidence {
   rawRequest?: string;
   rawResponse?: string;
   curlCommand?: string;
+  createdBySessionId?: string;
+  machineId?: string;
+  source?: EvidenceSource;
+  hashVersion?: 1 | 2;
   sha256: string;
   prevHash: string;
   createdAt: string;
