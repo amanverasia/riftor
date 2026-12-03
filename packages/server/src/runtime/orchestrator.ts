@@ -222,4 +222,76 @@ export class EngagementOrchestrator {
 
     return { goalId: goalNode.id, plannerSession };
   }
+
+  async startOrchestratorTeam(input: {
+    engagementId: string;
+    role: "orchestrator" | "red_teamer" | "report_maker" | "planner";
+    goal?: string;
+    title?: string;
+    parentSessionId?: string;
+    machineId?: string;
+    provider?: ProviderKind;
+    model?: string;
+  }): Promise<{ goalId: string; session: AgentSession }> {
+    const engagement = this.stores.getEngagement(input.engagementId);
+    if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
+
+    const cleanTarget = stripWildcardPrefix(engagement.scope.target) || engagement.scope.target;
+    const roleLabelMap: Record<"orchestrator" | "red_teamer" | "report_maker" | "planner", string> = {
+      orchestrator: "Campaign Director",
+      red_teamer: "Red Teamer",
+      report_maker: "Report Maker",
+      planner: "Planner",
+    };
+    const defaultGoalMap: Record<"orchestrator" | "red_teamer" | "report_maker" | "planner", string> = {
+      orchestrator: `Coordinate end-to-end assessment across specialized orchestrators and workers on ${cleanTarget}`,
+      red_teamer: `Drive offensive reconnaissance, endpoint discovery, and vulnerability validation across ${cleanTarget}`,
+      report_maker: `Audit verified findings & SHA-256 evidence chains, deduplicate issues, and compile final reports for ${cleanTarget}`,
+      planner: `Decompose assessment of ${cleanTarget} into intents and delegated worker tracks`,
+    };
+
+    const mission = input.goal?.trim() || defaultGoalMap[input.role];
+    const title = input.title?.trim() || `${roleLabelMap[input.role]}: ${cleanTarget}`;
+
+    const goalNode = this.stores.addExplorationNode(engagement.id, {
+      kind: "goal",
+      title: `${roleLabelMap[input.role]} — ${mission.slice(0, 90)}`,
+      detail: mission,
+      status: "in_progress",
+    });
+    this.wsHub.broadcast({ type: "exploration.upserted", node: goalNode });
+
+    const roleDirective =
+      input.role === "orchestrator"
+        ? `Coordinate sub-orchestrators (\`red_teamer\`, \`report_maker\`, \`planner\`) and direct workers via \`riftor_delegate\`.`
+        : input.role === "red_teamer"
+          ? `Delegate parallel \`recon\` and \`tester\` subagents via \`riftor_delegate\`, steer high-value leads with \`riftor_sessions(action: "send")\`, and validate real impact with \`riftor_evidence\` and \`riftor_finding\`.`
+          : input.role === "report_maker"
+            ? `Delegate \`analyst\` verification subagents via \`riftor_delegate\`, audit findings/evidence chains via \`riftor_finding\` & \`riftor_evidence\`, and produce clean deliverables via \`riftor_report\`.`
+            : `Emit exploration intents (\`riftor_exploration\`) and delegate \`recon\`/\`tester\`/\`analyst\` workers via \`riftor_delegate\`.`;
+
+    const machineId = this.pickWorkerMachine(input.machineId);
+    const session = await this.sessionManager.createSession({
+      engagementId: engagement.id,
+      machineId,
+      provider: input.provider ?? "omp",
+      role: input.role,
+      model: input.model,
+      title,
+      parentSessionId: input.parentSessionId,
+      intentNodeId: goalNode.id,
+      initialPrompt: [
+        `Orchestrator Role: \`${input.role}\` | Goal ID: \`${goalNode.id}\``,
+        `Mission: ${mission}`,
+        "",
+        `Operating protocol:`,
+        `1. Check fleet tools (\`riftor_machines\`), existing assets (\`riftor_asset\`), and current findings (\`riftor_finding\`).`,
+        `2. ${roleDirective}`,
+        `3. You automatically receive \`[SUBAGENT REPORT]\` updates when a child finishes a turn. Inspect full transcripts with \`riftor_sessions(action: "read")\`, steer follow-ups with \`riftor_sessions(action: "send")\`, mark completed workers done with \`riftor_sessions(action: "settle")\`, and retire dead ends with \`riftor_sessions(action: "archive")\`.`,
+        `4. Mark Goal \`${goalNode.id}\` proven via \`riftor_exploration(action: "prove_goal")\` when complete.`,
+      ].join("\n"),
+    });
+
+    return { goalId: goalNode.id, session };
+  }
 }

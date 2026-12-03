@@ -4,30 +4,61 @@ import type {
   Engagement,
   EngagementSnapshot,
   Machine,
+  OrchestrationEvent,
 } from "@riftor/contracts";
+import { isOrchestratorRole } from "@riftor/contracts";
 import {
-  Activity,
+  AlertOctagon,
   AlertTriangle,
   ArrowUpRight,
-  Cpu,
+  CheckCircle2,
+  Clock,
   Plus,
   ShieldAlert,
   ShieldCheck,
   Terminal,
 } from "lucide-react";
+import {
+  buildAttentionQueue,
+  formatElapsed,
+  formatMachineStatusLabel,
+  formatSessionStatusLabel,
+  getFindingReviewState,
+  getMachineAffectedSessions,
+  type AttentionItem,
+  type NavIntent,
+} from "../lib/attentionQueue.ts";
+import { OrchestrationMap } from "./OrchestrationMap.tsx";
 
 interface Props {
   engagement: Engagement;
   snapshot: EngagementSnapshot | null;
   machines: Machine[];
   sessions: AgentSession[];
+  orchestrationEvents: OrchestrationEvent[];
+  liveDeltas: Record<string, { text: string; thinking: string }>;
   approvals: ApprovalRequest[];
   chainValid: boolean;
+  brokenAtId?: string | null;
   readOnly?: boolean;
-  onNavigateTab: (tab: "dashboard" | "ops" | "scope" | "findings" | "methodology" | "machines" | "tailscale" | "settings") => void;
+  onNavigateTab: (intent: NavIntent) => void;
   onOpenSession: (sessionId: string) => void;
+  onSessionCreated: (s: AgentSession) => void;
+  onSessionUpdated: (s: AgentSession) => void;
   onManageEngagement: () => void;
-  onOpenApprovals: () => void;
+  onOpenApprovals: (approvalId?: string) => void;
+}
+
+function attentionBadgeStyle(severity: AttentionItem["severity"]): string {
+  if (severity === "critical") return "border-danger/35 bg-danger-surface text-danger";
+  if (severity === "warning") return "border-warn/35 bg-warn-surface text-warn";
+  return "border-info/35 bg-info-surface text-info";
+}
+
+function attentionRowBorder(severity: AttentionItem["severity"]): string {
+  if (severity === "critical") return "border-danger/30 bg-danger-surface/35";
+  if (severity === "warning") return "border-warn/30 bg-warn-surface/35";
+  return "border-border-soft bg-canvas";
 }
 
 export function DashboardView({
@@ -35,11 +66,16 @@ export function DashboardView({
   snapshot,
   machines,
   sessions,
+  orchestrationEvents,
+  liveDeltas,
   approvals,
   chainValid,
+  brokenAtId,
   readOnly,
   onNavigateTab,
   onOpenSession,
+  onSessionCreated,
+  onSessionUpdated,
   onManageEngagement,
   onOpenApprovals,
 }: Props) {
@@ -50,15 +86,22 @@ export function DashboardView({
 
   const engSessions = sessions.filter((s) => s.engagementId === engagement.id);
   const workingSessions = engSessions.filter((s) => s.status === "working" || s.status === "starting");
-  const blockedSessions = engSessions.filter((s) => s.status === "blocked");
+  const attentionSessions = engSessions.filter((s) => s.status === "blocked" || s.status === "error");
+  const settledSessions = engSessions.filter((s) => s.status === "settled");
+  const orchestratorCount = engSessions.filter((s) => isOrchestratorRole(s.role)).length;
   const onlineMachines = machines.filter((m) => m.status === "online");
   const pendingApprovals = approvals.filter((a) => a.status === "pending" && a.engagementId === engagement.id);
 
   const liveApps = assets.filter((a) => a.kind === "app" || a.kind === "service").length;
   const testedAssets = assets.filter((a) => a.coverageStatus === "tested").length;
+  const untestedAssets = assets.filter((a) => a.coverageStatus === "untested").length;
+  const assetPct = assets.length > 0 ? Math.round((testedAssets / assets.length) * 100) : 0;
+
   const methodDone = methodology.filter((m) => m.checked).length;
+  const remainingMethod = Math.max(0, methodology.length - methodDone);
   const methodPct = methodology.length > 0 ? Math.round((methodDone / methodology.length) * 100) : 0;
 
+  const needsReviewCount = findings.filter((f) => getFindingReviewState(f) === "needs_review").length;
   const highCrit = findings.filter((f) => f.severity === "critical" || f.severity === "high").length;
   const medCount = findings.filter((f) => f.severity === "medium").length;
   const lowCount = findings.filter((f) => f.severity === "low" || f.severity === "info").length;
@@ -66,11 +109,30 @@ export function DashboardView({
   const activeGoal = exploration.find((n) => n.kind === "goal");
   const intents = exploration.filter((n) => n.kind === "intent");
 
+  const attentionItems = buildAttentionQueue({
+    engagementId: engagement.id,
+    approvals,
+    sessions,
+    machines,
+    findings,
+    chainValid,
+    brokenAtId,
+    readOnly,
+  });
+
+  function handleAttentionAction(item: AttentionItem) {
+    if (item.target.kind === "approval") {
+      onOpenApprovals(item.target.approvalId);
+      return;
+    }
+    onNavigateTab(item.target.intent);
+  }
+
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
+    <div className="mx-auto w-full max-w-6xl min-w-0 space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
-        <div>
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-lg font-bold tracking-tight text-ink">{engagement.name}</h1>
             <span className="rounded-full bg-accent-surface px-2.5 py-0.5 text-[11px] font-semibold uppercase text-accent-ink">
@@ -84,6 +146,11 @@ export function DashboardView({
                 {engagement.status}
               </span>
             )}
+            {readOnly && (
+              <span className="rounded-full border border-border bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-ink-2">
+                Viewer · read-only
+              </span>
+            )}
           </div>
           <p className="mt-1 font-mono text-xs text-ink-muted">
             Target: {engagement.scope.target} · {onlineMachines.length} of {machines.length} nodes online
@@ -92,6 +159,7 @@ export function DashboardView({
         <div className="flex items-center gap-2">
           {!readOnly && (
             <button
+              type="button"
               onClick={onManageEngagement}
               className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-xs hover:bg-surface-hover"
             >
@@ -99,7 +167,8 @@ export function DashboardView({
             </button>
           )}
           <button
-            onClick={() => onNavigateTab("ops")}
+            type="button"
+            onClick={() => onNavigateTab({ tab: "ops" })}
             className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg shadow-xs hover:opacity-90"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -108,10 +177,100 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* KPI Row */}
+      {/* Attention Queue (first on both desktop and mobile) */}
+      {attentionItems.length === 0 ? (
+        <section
+          aria-label="Attention Queue"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs shadow-xs"
+        >
+          <div className="flex items-center gap-2 text-ink-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-accent" />
+            <span>
+              <strong className="font-semibold text-ink">All clear</strong> — no pending approvals, blocked sessions,
+              offline-node impacts, or integrity alerts.
+            </span>
+          </div>
+          <span className="rounded-full border border-accent/25 bg-accent-surface px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-accent-ink">
+            Stored SHA-256 chain verified
+          </span>
+        </section>
+      ) : (
+        <section
+          aria-label="Attention Queue"
+          className="min-w-0 rounded-xl border border-warn/35 bg-surface p-4 shadow-xs space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-warn" />
+              <h2 className="text-xs font-bold uppercase tracking-wider text-ink">
+                Attention Queue ({attentionItems.length})
+              </h2>
+            </div>
+            <span className="text-[11px] text-ink-muted">
+              Prioritized operator actions across sessions, approvals, fleet, and findings
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {attentionItems.map((item) => {
+              const elapsed = formatElapsed(item.timestamp);
+              return (
+                <div
+                  key={item.id}
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${attentionRowBorder(
+                    item.severity,
+                  )}`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${attentionBadgeStyle(
+                          item.severity,
+                        )}`}
+                      >
+                        {item.severity === "critical" ? (
+                          <AlertOctagon className="h-3 w-3" />
+                        ) : (
+                          <AlertTriangle className="h-3 w-3" />
+                        )}
+                        {item.badgeLabel}
+                      </span>
+                      <span className="truncate text-xs font-semibold text-ink">{item.title}</span>
+                      {elapsed && (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-ink-muted">
+                          <Clock className="h-3 w-3" />
+                          {elapsed}
+                        </span>
+                      )}
+                    </div>
+                    <p className="break-words text-[11.5px] text-ink-2">{item.reason}</p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAttentionAction(item)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-xs hover:bg-surface-hover"
+                  >
+                    {item.actionLabel}
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Actionable Overview Cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <button
-          onClick={() => onNavigateTab("scope")}
+          type="button"
+          onClick={() =>
+            onNavigateTab({
+              tab: "scope",
+              assetFilter: untestedAssets > 0 ? "untested" : "all",
+            })
+          }
           className="rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition hover:bg-surface-raised"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
@@ -120,12 +279,23 @@ export function DashboardView({
           </div>
           <div className="mt-2 font-mono text-2xl font-bold text-ink">{assets.length}</div>
           <div className="mt-1 text-[11px] text-ink-muted">
-            {liveApps} live apps · {testedAssets} tested
+            {testedAssets}/{assets.length} tested · {untestedAssets} untested · {liveApps} apps
           </div>
         </button>
 
         <button
-          onClick={() => onNavigateTab("ops")}
+          type="button"
+          onClick={() =>
+            onNavigateTab({
+              tab: "ops",
+              filter:
+                attentionSessions.length > 0
+                  ? "attention"
+                  : workingSessions.length > 0
+                    ? "working"
+                    : "all",
+            })
+          }
           className="rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition hover:bg-surface-raised"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
@@ -134,12 +304,24 @@ export function DashboardView({
           </div>
           <div className="mt-2 font-mono text-2xl font-bold text-ink">{engSessions.length}</div>
           <div className="mt-1 text-[11px] text-ink-muted">
-            {workingSessions.length} working · {blockedSessions.length} blocked
+            {workingSessions.length} working · {attentionSessions.length} blocked/err · {settledSessions.length} settled ·{" "}
+            {orchestratorCount} orch
           </div>
         </button>
 
         <button
-          onClick={() => onNavigateTab("findings")}
+          type="button"
+          onClick={() =>
+            onNavigateTab({
+              tab: "findings",
+              filter:
+                needsReviewCount > 0
+                  ? { reviewState: "needs_review" }
+                  : highCrit > 0
+                    ? { severity: "high" }
+                    : undefined,
+            })
+          }
           className="rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition hover:bg-surface-raised"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
@@ -150,12 +332,20 @@ export function DashboardView({
             {findings.length}
           </div>
           <div className="mt-1 text-[11px] text-ink-muted">
+            {needsReviewCount > 0 ? `${needsReviewCount} needs review · ` : ""}
             {highCrit} High/Crit · {medCount} Med · {lowCount} Low
           </div>
         </button>
 
         <button
-          onClick={onOpenApprovals}
+          type="button"
+          onClick={() => {
+            if (pendingApprovals.length === 0 && !chainValid) {
+              onNavigateTab({ tab: "findings" });
+            } else {
+              onOpenApprovals();
+            }
+          }}
           className="rounded-xl border border-border bg-surface p-4 text-left shadow-xs transition hover:bg-surface-raised"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
@@ -164,20 +354,33 @@ export function DashboardView({
           </div>
           <div
             className={`mt-2 font-mono text-2xl font-bold ${
-              pendingApprovals.length > 0 ? "text-warn" : "text-accent"
+              !chainValid ? "text-danger" : pendingApprovals.length > 0 ? "text-warn" : "text-accent"
             }`}
           >
             {pendingApprovals.length}
           </div>
           <div className="mt-1 text-[11px] text-ink-muted">
-            pending · SHA-256 chain {chainValid ? "intact" : "alert"}
+            pending · Stored chain: {chainValid ? "Verified" : "Integrity alert"}
           </div>
         </button>
       </div>
 
+      {/* Animated Agent Command Structure Showcase */}
+      <OrchestrationMap
+        engagement={engagement}
+        machines={machines}
+        sessions={sessions}
+        orchestrationEvents={orchestrationEvents}
+        liveDeltas={liveDeltas}
+        readOnly={readOnly}
+        onOpenSession={onOpenSession}
+        onSessionCreated={onSessionCreated}
+        onSessionUpdated={onSessionUpdated}
+      />
+
       {/* Node Fleet + Progress */}
-      <div className="grid gap-4 lg:grid-cols-12">
-        <div className="rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-7">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-12">
+        <div className="min-w-0 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-7">
           <div className="mb-3 flex items-center justify-between">
             <div>
               <h2 className="text-xs font-bold uppercase tracking-wider text-ink">Execution Fleet</h2>
@@ -186,77 +389,136 @@ export function DashboardView({
               </p>
             </div>
             <button
-              onClick={() => onNavigateTab("machines")}
+              type="button"
+              onClick={() => onNavigateTab({ tab: "machines" })}
               className="text-xs font-semibold text-accent hover:underline"
             >
               Manage Fleet →
             </button>
           </div>
-          <div className="space-y-2">
-            {machines.map((m) => {
-              const activeOnNode = engSessions.filter(
-                (s) => s.machineId === m.id && (s.status === "working" || s.status === "idle"),
-              ).length;
-              const broken = m.capabilities.brokenTools ?? [];
-              return (
-                <div
-                  key={m.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          m.status === "online" ? "bg-accent" : "bg-ink-muted/40"
-                        }`}
-                      />
-                      <span className="truncate text-xs font-semibold text-ink">{m.name}</span>
-                      <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-2 border border-border-soft">
-                        {m.kind === "remote_daemon" ? "Node Relay" : m.kind === "ssh" ? "SSH" : "Local"}
-                      </span>
-                      {m.capabilities.isKali && (
-                        <span className="rounded bg-info-surface px-1.5 py-0.5 text-[10px] font-semibold text-info">
-                          Kali
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 truncate font-mono text-[10.5px] text-ink-muted">
-                      {m.capabilities.os} · {m.capabilities.tools.slice(0, 8).join(", ") || "standard bash/curl"}
-                    </div>
-                    {broken.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {broken.map((b) => (
+
+          {machines.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-ink-muted">
+              No execution nodes registered yet. Add a local or remote Kali node in Node Fleet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {machines.map((m) => {
+                const affected = getMachineAffectedSessions(m.id, engSessions);
+                const broken = m.capabilities.brokenTools ?? [];
+                const showAffectedList =
+                  affected.attention.length > 0 || (m.status !== "online" && affected.live.length > 0);
+                const statusBadgeStyle =
+                  m.status === "online"
+                    ? "bg-accent-surface text-accent-ink border-accent/25"
+                    : m.status === "offline"
+                      ? "bg-danger-surface text-danger border-danger/30"
+                      : m.status === "degraded"
+                        ? "bg-warn-surface text-warn border-warn/30"
+                        : "bg-surface text-ink-muted border-border-soft";
+
+                return (
+                  <div
+                    key={m.id}
+                    className="space-y-2 rounded-lg border border-border-soft bg-canvas px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
-                            key={b.name}
-                            title={b.reason}
-                            className="inline-flex items-center gap-1 rounded bg-danger-surface px-1.5 py-0.5 font-mono text-[10px] text-danger"
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${statusBadgeStyle}`}
                           >
-                            <AlertTriangle className="h-2.5 w-2.5" />
-                            {b.name} unavailable
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                m.status === "online"
+                                  ? "bg-accent"
+                                  : m.status === "offline"
+                                    ? "bg-danger"
+                                    : m.status === "degraded"
+                                      ? "bg-warn"
+                                      : "bg-ink-muted/50"
+                              }`}
+                            />
+                            {formatMachineStatusLabel(m.status)}
                           </span>
+                          <span className="truncate text-xs font-semibold text-ink">{m.name}</span>
+                          <span className="rounded border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-2">
+                            {m.kind === "remote_daemon" ? "Node Relay" : m.kind === "ssh" ? "SSH" : "Local"}
+                          </span>
+                          {m.capabilities.isKali && (
+                            <span className="rounded bg-info-surface px-1.5 py-0.5 text-[10px] font-semibold text-info">
+                              Kali
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 truncate font-mono text-[10.5px] text-ink-muted">
+                          {m.capabilities.os} · {m.capabilities.tools.slice(0, 8).join(", ") || "standard bash/curl"}
+                        </div>
+                        {broken.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1.5">
+                            {broken.map((b) => (
+                              <span
+                                key={b.name}
+                                title={b.reason}
+                                className="inline-flex items-center gap-1 rounded bg-danger-surface px-1.5 py-0.5 font-mono text-[10px] text-danger"
+                              >
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                                {b.name} unavailable
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span className="rounded-full bg-accent-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-ink">
+                          {affected.active.length} active
+                        </span>
+                        {(affected.attention.length > 0 ||
+                          (m.status !== "online" && affected.live.length > 0)) && (
+                          <span className="rounded-full bg-warn-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-warn">
+                            {m.status !== "online"
+                              ? `${affected.live.length} affected`
+                              : `${affected.attention.length} blocked/err`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {showAffectedList && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-border-soft pt-2">
+                        <span className="text-[10.5px] font-medium text-ink-muted">Affected sessions:</span>
+                        {affected.live.map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => onOpenSession(s.id)}
+                            className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-surface-hover"
+                          >
+                            <span className="truncate max-w-36">{s.title}</span>
+                            <span className="font-mono text-[10px] text-warn">
+                              ({formatSessionStatusLabel(s.status)})
+                            </span>
+                          </button>
                         ))}
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="rounded-full bg-accent-surface px-2 py-0.5 font-mono text-[10px] font-semibold text-accent-ink">
-                      {activeOnNode} active
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        <div className="rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5">
+        <div className="min-w-0 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-5">
           <div className="mb-3 flex items-center justify-between">
             <div>
               <h2 className="text-xs font-bold uppercase tracking-wider text-ink">Assessment Progress</h2>
-              <p className="text-[11px] text-ink-muted">Methodology & Exploration Graph</p>
+              <p className="text-[11px] text-ink-muted">Asset Coverage, Methodology & Exploration Graph</p>
             </div>
             <button
-              onClick={() => onNavigateTab("methodology")}
+              type="button"
+              onClick={() => onNavigateTab({ tab: "methodology" })}
               className="text-xs font-semibold text-accent hover:underline"
             >
               Checklist →
@@ -265,7 +527,30 @@ export function DashboardView({
 
           <div className="space-y-3">
             <div>
-              <div className="flex justify-between text-xs">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-ink-2">Asset Coverage</span>
+                <span className="font-mono font-semibold text-ink">
+                  {testedAssets}/{assets.length} ({assetPct}%)
+                </span>
+              </div>
+              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-hover">
+                <div className="h-full rounded-full bg-info" style={{ width: `${assetPct}%` }} />
+              </div>
+              {untestedAssets > 0 && (
+                <div className="mt-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab({ tab: "scope", assetFilter: "untested" })}
+                    className="text-[11px] font-semibold text-accent hover:underline"
+                  >
+                    View {untestedAssets} untested →
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-ink-2">OWASP Methodology</span>
                 <span className="font-mono font-semibold text-ink">
                   {methodDone}/{methodology.length} ({methodPct}%)
@@ -274,6 +559,17 @@ export function DashboardView({
               <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-surface-hover">
                 <div className="h-full rounded-full bg-accent" style={{ width: `${methodPct}%` }} />
               </div>
+              {remainingMethod > 0 && (
+                <div className="mt-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab({ tab: "methodology", onlyRemaining: true })}
+                    className="text-[11px] font-semibold text-accent hover:underline"
+                  >
+                    View {remainingMethod} remaining →
+                  </button>
+                </div>
+              )}
             </div>
 
             {activeGoal ? (
@@ -313,57 +609,6 @@ export function DashboardView({
             )}
           </div>
         </div>
-      </div>
-
-      {/* Recent Sessions */}
-      <div className="rounded-xl border border-border bg-surface p-4 shadow-xs">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Activity className="h-4 w-4 text-accent" />
-            <h2 className="text-xs font-bold uppercase tracking-wider text-ink">Recent Sessions</h2>
-          </div>
-          <button onClick={() => onNavigateTab("ops")} className="text-xs font-semibold text-accent hover:underline">
-            Open Ops Console →
-          </button>
-        </div>
-        {engSessions.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-ink-muted">
-            No sessions yet for {engagement.name}. Start an interactive operator or automated scan pipeline.
-          </div>
-        ) : (
-          <div className="grid gap-2 md:grid-cols-2">
-            {engSessions.slice(0, 6).map((s) => (
-              <button
-                key={s.id}
-                onClick={() => onOpenSession(s.id)}
-                className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-canvas px-3 py-2.5 text-left transition hover:bg-surface-hover"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                    <span className="truncate text-xs font-semibold text-ink">{s.title}</span>
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-[10px] text-ink-muted">
-                    {s.role} · {s.provider} · {s.model || "default"}
-                  </div>
-                </div>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
-                    s.status === "working"
-                      ? "bg-accent-surface text-accent-ink"
-                      : s.status === "blocked"
-                        ? "bg-warn-surface text-warn"
-                        : s.status === "error"
-                          ? "bg-danger-surface text-danger"
-                          : "bg-surface-hover text-ink-2"
-                  }`}
-                >
-                  {s.status}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
       </div>
     </div>
   );

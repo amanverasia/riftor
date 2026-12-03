@@ -9,7 +9,7 @@ import type {
   MethodologyItem,
 } from "./engagement.ts";
 import type { Machine } from "./machine.ts";
-import type { AgentSession, SessionMessage } from "./session.ts";
+import type { AgentSession, OrchestrationEvent, SessionMessage } from "./session.ts";
 
 export interface EngagementSnapshot {
   engagement: Engagement;
@@ -19,6 +19,7 @@ export interface EngagementSnapshot {
   evidence: Evidence[];
   methodology: MethodologyItem[];
   notes: EngagementNote[];
+  orchestrationEvents: OrchestrationEvent[];
 }
 
 export interface CaidoStatus {
@@ -73,4 +74,5 @@ export type ServerWsEvent =
   | { type: "methodology.updated"; item: MethodologyItem }
   | { type: "evidence.created"; evidence: Evidence }
   | { type: "note.created"; note: EngagementNote }
-  | { type: "note.deleted"; engagementId: string; noteId: string };
+  | { type: "note.deleted"; engagementId: string; noteId: string }
+  | { type: "orchestration.event"; event: OrchestrationEvent };

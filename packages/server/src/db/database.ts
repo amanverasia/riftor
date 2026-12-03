@@ -206,10 +206,34 @@ export function migrateSchema(db: Database): void {
       last_used_at TEXT,
       revoked_at TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS orchestration_events (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      from_session_id TEXT NOT NULL,
+      to_session_id TEXT,
+      label TEXT NOT NULL,
+      detail TEXT,
+      created_at TEXT NOT NULL
+    );
   `);
 
   const sessionCols = db.query("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;
-  if (!sessionCols.some((c) => c.name === "session_dir")) {
+  const existingCols = new Set(sessionCols.map((c) => c.name));
+  if (!existingCols.has("session_dir")) {
     db.exec("ALTER TABLE sessions ADD COLUMN session_dir TEXT;");
+  }
+  if (!existingCols.has("summary")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN summary TEXT;");
+  }
+  if (!existingCols.has("last_activity")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN last_activity TEXT;");
+  }
+  if (!existingCols.has("settled_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN settled_at TEXT;");
+  }
+  if (!existingCols.has("archived_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN archived_at TEXT;");
   }
 }

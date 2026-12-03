@@ -962,10 +962,10 @@ export default function riftorExtension(pi: ExtensionApi) {
   pi.registerTool({
     name: "riftor_delegate",
     label: "Delegate",
-    description: "Spawn a specialized Riftor worker session (recon, tester, analyst) on the local host, a connected node relay, or an SSH machine.",
+    description: "Spawn a specialized Riftor worker or sub-orchestrator session (recon, tester, analyst, red_teamer, report_maker, planner) reporting to you on the local host, a connected node relay, or an SSH machine.",
     parameters: objSchema({
-      role: enumSchema(["recon", "tester", "analyst"]),
-      task: strSchema("Clear task prompt for the worker"),
+      role: enumSchema(["recon", "tester", "analyst", "red_teamer", "report_maker", "planner"]),
+      task: strSchema("Clear task prompt for the worker or sub-orchestrator"),
       machineId: strSchema("Optional target machine ID from riftor_machines (auto-selects online node/Kali/local if omitted)", true),
       title: strSchema("Short session title", true),
       assetIds: arrSchema(strSchema(), "Optional asset IDs to assign", true),
@@ -1012,17 +1012,19 @@ export default function riftorExtension(pi: ExtensionApi) {
     },
   });
 
-  // 14. Child & peer session inspection/messaging tool
+  // 14. Child & peer session inspection/messaging/lifecycle tool
   pi.registerTool({
     name: "riftor_sessions",
     label: "Sessions",
-    description: "List active engagement sessions, inspect child session transcripts, or send follow-up prompts.",
+    description: "Inspect engagement sessions or direct children, read transcripts, guide workers, and settle or archive finished subagents.",
     parameters: objSchema({
-      action: enumSchema(["list", "status", "read", "send"]),
-      sessionId: strSchema("Target session ID (required for status, read, send)", true),
+      action: enumSchema(["list", "children", "status", "read", "send", "settle", "archive"]),
+      sessionId: strSchema("Target session ID (required for status, read, send, settle, archive)", true),
       limit: numSchema("Max recent messages for read (default 20)", true),
-      message: strSchema("Prompt text for send", true),
+      message: strSchema("Guidance/prompt text for send", true),
       steer: boolSchema("Deliver as live steer instead of queuing a turn", true),
+      summary: strSchema("Completion summary when settling a session", true),
+      reason: strSchema("Reason when archiving a session", true),
     }),
     async execute(_id, params) {
       if (!client.isConnected) {
@@ -1030,15 +1032,30 @@ export default function riftorExtension(pi: ExtensionApi) {
       }
       if (params.action === "list") {
         const { sessions } = await client.listSessions();
-        const lines = sessions.map(
-          (s) => `- ${s.id} [${s.role}] ${s.status}${s.statusDetail ? ` (${s.statusDetail})` : ""} | node=${s.machineId} | model=${s.model || "default"} | "${s.title}"`,
-        );
+        const lines = sessions.map((s) => {
+          const parentInfo = s.parentSessionId ? ` | parent=${s.parentSessionId}` : "";
+          const summaryInfo = s.summary ? ` | summary: ${s.summary.slice(0, 120)}` : "";
+          return `- ${s.id} [${s.role}] ${s.status}${s.statusDetail ? ` (${s.statusDetail})` : ""} | node=${s.machineId}${parentInfo} | "${s.title}"${summaryInfo}`;
+        });
         return {
           content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No sessions found in this engagement." }],
           details: sessions,
         };
       }
-      if (!params.sessionId) throw new Error("sessionId is required for status/read/send");
+      if (params.action === "children") {
+        const { sessions } = await client.listSessions();
+        const kids = sessions.filter((s) => client.sessionId && s.parentSessionId === client.sessionId);
+        const lines = kids.map((s) => {
+          const summaryInfo = s.summary ? `\n  summary: ${s.summary}` : "";
+          const activityInfo = s.lastActivity ? ` | activity=${s.lastActivity}` : "";
+          return `- ${s.id} [${s.role}] ${s.status} | node=${s.machineId}${activityInfo} | "${s.title}"${summaryInfo}`;
+        });
+        return {
+          content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No direct child subagents assigned to this session." }],
+          details: kids,
+        };
+      }
+      if (!params.sessionId) throw new Error("sessionId is required for status/read/send/settle/archive");
       if (params.action === "status") {
         const { sessions } = await client.listSessions();
         const found = sessions.find((s) => s.id === params.sessionId);
@@ -1065,7 +1082,21 @@ export default function riftorExtension(pi: ExtensionApi) {
       if (params.action === "send") {
         if (!params.message) throw new Error("message is required for send");
         await client.sendSessionPrompt(params.sessionId, params.message, Boolean(params.steer));
-        return { content: [{ type: "text", text: `Dispatched prompt to session ${params.sessionId}.` }] };
+        return { content: [{ type: "text", text: `Guided session ${params.sessionId}.` }] };
+      }
+      if (params.action === "settle") {
+        const res = await client.settleSession(params.sessionId, params.summary);
+        return {
+          content: [{ type: "text", text: `Settled session ${res.session.id} (${res.session.statusDetail || "done"}).` }],
+          details: res.session,
+        };
+      }
+      if (params.action === "archive") {
+        const res = await client.archiveSession(params.sessionId, params.reason);
+        return {
+          content: [{ type: "text", text: `Archived session ${res.session.id} (${res.session.statusDetail || "archived"}).` }],
+          details: res.session,
+        };
       }
       throw new Error(`Unknown action: ${params.action}`);
     },

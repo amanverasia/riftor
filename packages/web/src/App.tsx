@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AgentSession,
   ApprovalRequest,
+  AssetCoverageStatus,
   AuthPrincipal,
   Engagement,
   EngagementSnapshot,
@@ -22,6 +23,7 @@ import {
   Moon,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   Server,
   Settings,
   Share2,
@@ -29,6 +31,7 @@ import {
   Sun,
   Terminal,
   Trash2,
+  WifiOff,
   X,
 } from "lucide-react";
 import { apiFetch, bootstrapTokenFromUrl, buildWsUrl, clearAuthToken, saveAuthToken } from "./api.ts";
@@ -41,17 +44,10 @@ import { MethodologyView } from "./components/MethodologyView.tsx";
 import { OpsConsole } from "./components/OpsConsole.tsx";
 import { ScopeAssetsView } from "./components/ScopeAssetsView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
+import type { NavIntent, NavTab } from "./lib/attentionQueue.ts";
 import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
 
-type NavTab =
-  | "dashboard"
-  | "ops"
-  | "scope"
-  | "findings"
-  | "methodology"
-  | "machines"
-  | "tailscale"
-  | "settings";
+type WsConnectionState = "connecting" | "live" | "reconnecting" | "disconnected";
 
 export function App() {
   const [tokenReady, setTokenReady] = useState<boolean>(() => Boolean(bootstrapTokenFromUrl()));
@@ -71,7 +67,9 @@ export function App() {
   const activeEngagementIdRef = useRef<string | null>(null);
   activeEngagementIdRef.current = activeEngagementId;
   const [snapshot, setSnapshot] = useState<EngagementSnapshot | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [chainValid, setChainValid] = useState(true);
+  const [evidenceBrokenAtId, setEvidenceBrokenAtId] = useState<string | null>(null);
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
@@ -79,10 +77,27 @@ export function App() {
   const [sessionMessages, setSessionMessages] = useState<SessionMessage[]>([]);
   const [liveDeltas, setLiveDeltas] = useState<Record<string, { text: string; thinking: string }>>({});
 
+  const [wsState, setWsState] = useState<WsConnectionState>("connecting");
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [staleNowTick, setStaleNowTick] = useState(() => Date.now());
+  const wsReconnectRef = useRef<(() => void) | null>(null);
+
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [highlightApprovalId, setHighlightApprovalId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [engMenuOpen, setEngMenuOpen] = useState(false);
+
+  // Deep-link navigation filters
+  const [scopeAssetFilter, setScopeAssetFilter] = useState<"all" | AssetCoverageStatus>("all");
+  const [methodologyOnlyRemaining, setMethodologyOnlyRemaining] = useState(false);
+  const [opsSessionFilter, setOpsSessionFilter] = useState<"all" | "attention" | "working">("all");
+  const [findingsInitialId, setFindingsInitialId] = useState<string | null>(null);
+  const [findingsInitialFilter, setFindingsInitialFilter] = useState<
+    { reviewState?: string; severity?: string } | undefined
+  >(undefined);
+  const [machinesHighlightId, setMachinesHighlightId] = useState<string | null>(null);
 
   // Create engagement modal
   const [showCreateEng, setShowCreateEng] = useState(false);
@@ -110,7 +125,29 @@ export function App() {
     applyTheme(next);
   }
 
-  async function loadInitialState() {
+  const refreshEngagementSnapshot = useCallback(async (engId: string) => {
+    setSnapshotLoading(true);
+    try {
+      const [snapRes, evRes] = await Promise.all([
+        apiFetch<EngagementSnapshot>(`/api/engagements/${engId}/snapshot`),
+        apiFetch<{ chainValid: boolean; brokenAtId?: string | null }>(
+          `/api/engagements/${engId}/evidence`,
+        ),
+      ]);
+      if (activeEngagementIdRef.current === engId) {
+        setSnapshot(snapRes);
+        setChainValid(evRes.chainValid);
+        setEvidenceBrokenAtId(evRes.brokenAtId ?? null);
+        setLastSyncedAt(new Date().toISOString());
+      }
+    } finally {
+      if (activeEngagementIdRef.current === engId) {
+        setSnapshotLoading(false);
+      }
+    }
+  }, []);
+
+  const loadInitialState = useCallback(async () => {
     try {
       const [meRes, state] = await Promise.all([
         apiFetch<{ principal: AuthPrincipal }>("/api/auth/me").catch(() => null),
@@ -129,6 +166,7 @@ export function App() {
       if (state.engagements[0] && !activeEngagementIdRef.current) {
         setActiveEngagementId(state.engagements[0].id);
       }
+      setLastSyncedAt(new Date().toISOString());
       setAuthError(null);
     } catch (err) {
       if (err instanceof Error && err.message === "UNAUTHORIZED") {
@@ -137,21 +175,44 @@ export function App() {
         setAuthError("Invalid or expired operator token.");
       }
     }
-  }
+  }, []);
 
   useEffect(() => {
     if (!tokenReady) return;
     void loadInitialState();
 
     const wsUrl = buildWsUrl();
-    if (!wsUrl) return;
+    if (!wsUrl) {
+      setWsState("disconnected");
+      return;
+    }
     let ws: WebSocket | null = null;
     let closed = false;
+    let hasConnectedOnce = false;
+    let attempt = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       if (closed) return;
+      setWsState(hasConnectedOnce ? "reconnecting" : "connecting");
       ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        if (closed) return;
+        const wasReconnect = hasConnectedOnce;
+        hasConnectedOnce = true;
+        attempt = 0;
+        setReconnectAttempt(0);
+        setWsState("live");
+        setLastSyncedAt(new Date().toISOString());
+        if (wasReconnect) {
+          void loadInitialState();
+          if (activeEngagementIdRef.current) {
+            void refreshEngagementSnapshot(activeEngagementIdRef.current);
+          }
+        }
+      };
       ws.onmessage = (ev) => {
+        setLastSyncedAt(new Date().toISOString());
         const event = JSON.parse(String(ev.data)) as ServerWsEvent;
         if (event.type === "snapshot") {
           setEngagements(event.engagements);
@@ -282,33 +343,83 @@ export function App() {
               ? { ...prev, evidence: [...prev.evidence, event.evidence] }
               : prev,
           );
+        } else if (event.type === "orchestration.event") {
+          setSnapshot((prev) => {
+            if (!prev || prev.engagement.id !== event.event.engagementId) return prev;
+            if (prev.orchestrationEvents.some((x) => x.id === event.event.id)) return prev;
+            return {
+              ...prev,
+              orchestrationEvents: [...prev.orchestrationEvents, event.event].slice(-80),
+            };
+          });
         }
       };
       ws.onclose = () => {
-        if (!closed) setTimeout(connect, 2000);
+        if (closed) return;
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        setWsState("reconnecting");
+        const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt - 1, 4));
+        reconnectTimer = setTimeout(connect, delayMs);
       };
+    };
+
+    wsReconnectRef.current = () => {
+      if (closed) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      try {
+        ws?.close();
+      } catch {
+        // ignore close error on reconnect
+      }
+      connect();
     };
 
     connect();
     return () => {
       closed = true;
+      wsReconnectRef.current = null;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [tokenReady]);
+  }, [tokenReady, loadInitialState, refreshEngagementSnapshot]);
+
+  useEffect(() => {
+    if (wsState === "live") return;
+    const id = setInterval(() => setStaleNowTick(Date.now()), 15_000);
+    return () => clearInterval(id);
+  }, [wsState]);
+
+  useEffect(() => {
+    if (!showCreateEng && !showEditEng && !showDeleteEng && !engMenuOpen && !mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowCreateEng(false);
+        setShowEditEng(false);
+        setShowDeleteEng(false);
+        setEngMenuOpen(false);
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showCreateEng, showEditEng, showDeleteEng, engMenuOpen, mobileMenuOpen]);
 
   useEffect(() => {
     if (!tokenReady || !activeEngagementId) {
       setSnapshot(null);
+      setSnapshotLoading(false);
+      setEvidenceBrokenAtId(null);
       return;
     }
-    void apiFetch<EngagementSnapshot>(`/api/engagements/${activeEngagementId}/snapshot`).then(setSnapshot);
-    void apiFetch<{ chainValid: boolean }>(`/api/engagements/${activeEngagementId}/evidence`).then((r) =>
-      setChainValid(r.chainValid),
-    );
+    void refreshEngagementSnapshot(activeEngagementId);
     const firstSes = sessions.find((s) => s.engagementId === activeEngagementId);
     if (firstSes) setActiveSessionId(firstSes.id);
     else setActiveSessionId(null);
-  }, [tokenReady, activeEngagementId]);
+  }, [tokenReady, activeEngagementId, refreshEngagementSnapshot]);
 
   useEffect(() => {
     if (!tokenReady || !activeSessionId) {
@@ -445,13 +556,54 @@ export function App() {
     );
   }
 
-  const pendingApprovals = approvals.filter((a) => a.status === "pending");
+  const activePendingApprovals = approvals.filter(
+    (a) => a.status === "pending" && (!activeEngagementId || a.engagementId === activeEngagementId),
+  );
+  const otherPendingCount = approvals.filter(
+    (a) => a.status === "pending" && Boolean(activeEngagementId) && a.engagementId !== activeEngagementId,
+  ).length;
   const activeEngagement =
     snapshot?.engagement ?? engagements.find((e) => e.id === activeEngagementId) ?? null;
 
   const isReadOnly = principal?.role === "viewer";
   const isAdmin = principal?.role === "admin";
   const canDeleteEngagement = !principal?.engagementId && !isReadOnly;
+  const isStale =
+    wsState !== "live" &&
+    lastSyncedAt !== null &&
+    staleNowTick - Date.parse(lastSyncedAt) > 30_000;
+
+  const wsBadge =
+    wsState === "live"
+      ? { dot: "bg-accent", label: "Live", textClass: "text-accent-ink" }
+      : wsState === "connecting"
+        ? { dot: "bg-info animate-pulse", label: "Connecting...", textClass: "text-info" }
+        : wsState === "reconnecting"
+          ? { dot: "bg-warn animate-pulse", label: "Reconnecting...", textClass: "text-warn" }
+          : { dot: "bg-danger", label: "Disconnected", textClass: "text-danger" };
+
+  function openApprovals(approvalId?: string) {
+    setHighlightApprovalId(approvalId ?? null);
+    setDrawerOpen(true);
+  }
+
+  function handleNavigate(intent: NavIntent) {
+    setActiveTab(intent.tab);
+    setMobileMenuOpen(false);
+    if (intent.tab === "ops") {
+      if (intent.sessionId) setActiveSessionId(intent.sessionId);
+      setOpsSessionFilter(intent.filter ?? "all");
+    } else if (intent.tab === "scope") {
+      setScopeAssetFilter(intent.assetFilter ?? "all");
+    } else if (intent.tab === "findings") {
+      setFindingsInitialId(intent.findingId ?? null);
+      setFindingsInitialFilter(intent.filter);
+    } else if (intent.tab === "methodology") {
+      setMethodologyOnlyRemaining(Boolean(intent.onlyRemaining));
+    } else if (intent.tab === "machines") {
+      setMachinesHighlightId(intent.highlightMachineId ?? null);
+    }
+  }
 
   const workspaceNav: Array<{ id: NavTab; label: string; icon: typeof Terminal; badge?: number }> = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -473,10 +625,8 @@ export function App() {
     return (
       <button
         key={item.id}
-        onClick={() => {
-          setActiveTab(item.id);
-          setMobileMenuOpen(false);
-        }}
+        type="button"
+        onClick={() => handleNavigate({ tab: item.id })}
         className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
           active
             ? "bg-accent-surface text-accent-ink font-semibold"
@@ -497,7 +647,7 @@ export function App() {
   };
 
   return (
-    <div className="flex h-screen flex-col bg-canvas text-ink lg:flex-row">
+    <div className="flex h-screen w-full flex-col overflow-hidden bg-canvas text-ink lg:flex-row">
       {/* Sidebar */}
       <aside
         className={`${
@@ -514,7 +664,12 @@ export function App() {
               <div className="text-[10px] font-medium text-ink-muted">Control Plane</div>
             </div>
           </div>
-          <button onClick={() => setMobileMenuOpen(false)} className="lg:hidden text-ink-muted hover:text-ink">
+          <button
+            type="button"
+            aria-label="Close navigation menu"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden text-ink-muted hover:text-ink"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -537,6 +692,8 @@ export function App() {
                   </button>
                   {activeEngagement && (
                     <button
+                      type="button"
+                      aria-label="Edit or delete engagement"
                       onClick={() => setEngMenuOpen((v) => !v)}
                       title="Edit or delete engagement"
                       className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
@@ -620,25 +777,29 @@ export function App() {
           </div>
         </nav>
 
-        {/* Footer: Approvals, User & Theme toggle */}
+        {/* Footer: Approvals, User, Connection & Theme toggle */}
         <div className="border-t border-border p-3 space-y-2">
           <button
-            onClick={() => setDrawerOpen(true)}
+            type="button"
+            onClick={() => openApprovals()}
             className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold transition ${
-              pendingApprovals.length > 0
+              activePendingApprovals.length > 0
                 ? "border-warn/40 bg-warn-surface text-warn"
                 : "border-border bg-surface text-ink-2 hover:bg-surface-hover"
             }`}
           >
             <span>Approval Queue</span>
-            <span className="font-mono">{pendingApprovals.length}</span>
+            <span className="font-mono">
+              {activePendingApprovals.length}
+              {otherPendingCount > 0 ? ` (+${otherPendingCount})` : ""}
+            </span>
           </button>
 
           <div className="flex items-center justify-between gap-2 px-1 pt-0.5">
             {principal ? (
               <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-2">
                 <span className="truncate font-medium">{principal.label}</span>
-                <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-ink-muted border border-border-soft">
+                <span className="rounded border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[9.5px] uppercase text-ink-muted">
                   {principal.role}
                 </span>
               </div>
@@ -646,53 +807,103 @@ export function App() {
               <span className="text-[11px] text-ink-muted">Connected</span>
             )}
 
-            <button
-              type="button"
-              onClick={toggleQuickTheme}
-              title={effectiveTheme === "dark" ? "Switch to Paper Light" : "Switch to Warm Ink Dark"}
-              className="rounded-md border border-border bg-surface p-1.5 text-ink-2 hover:bg-surface-hover hover:text-ink"
-            >
-              {effectiveTheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span
+                title={lastSyncedAt ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}` : wsBadge.label}
+                className={`inline-flex items-center gap-1 rounded-md border border-border-soft bg-surface px-1.5 py-1 font-mono text-[10px] font-semibold ${wsBadge.textClass}`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${wsBadge.dot}`} />
+                {wsBadge.label}
+              </span>
+              <button
+                type="button"
+                aria-label="Toggle theme"
+                onClick={toggleQuickTheme}
+                title={effectiveTheme === "dark" ? "Switch to Paper Light" : "Switch to Warm Ink Dark"}
+                className="rounded-md border border-border bg-surface p-1.5 text-ink-2 hover:bg-surface-hover hover:text-ink"
+              >
+                {effectiveTheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
         </div>
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Mobile Top Bar */}
-        <header className="flex items-center justify-between border-b border-border bg-sidebar px-4 py-2.5 lg:hidden">
-          <button onClick={() => setMobileMenuOpen(true)} className="text-ink-2">
+        <header className="flex items-center justify-between gap-2 border-b border-border bg-sidebar px-4 py-2.5 lg:hidden">
+          <button
+            type="button"
+            aria-label="Open navigation menu"
+            onClick={() => setMobileMenuOpen(true)}
+            className="text-ink-2"
+          >
             <Menu className="h-5 w-5" />
           </button>
-          <span className="text-xs font-bold tracking-wide text-ink">
-            {activeEngagement ? activeEngagement.name : "Riftor"}
-          </span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-xs font-bold tracking-wide text-ink">
+              {activeEngagement ? activeEngagement.name : "Riftor"}
+            </span>
+            {isReadOnly && (
+              <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-0.5 text-[9.5px] font-semibold text-ink-2">
+                Read-only
+              </span>
+            )}
+          </div>
           <button
-            onClick={() => setDrawerOpen(true)}
-            className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
-              pendingApprovals.length > 0 ? "bg-warn-surface text-warn" : "bg-surface text-ink-2 border border-border"
+            type="button"
+            onClick={() => openApprovals()}
+            className={`shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold ${
+              activePendingApprovals.length > 0
+                ? "bg-warn-surface text-warn"
+                : "border border-border bg-surface text-ink-2"
             }`}
           >
-            Approvals ({pendingApprovals.length})
+            Approvals ({activePendingApprovals.length})
           </button>
         </header>
 
-        {pendingApprovals.length > 0 && (
-          <div className="flex items-center justify-between border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn">
-            <span>
-              <strong>{pendingApprovals.length} approval gate(s)</strong> waiting: {pendingApprovals[0]?.title}
-            </span>
+        {(wsState === "reconnecting" || wsState === "disconnected") && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn">
+            <div className="flex min-w-0 items-center gap-2">
+              <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {wsState === "reconnecting"
+                  ? `Live connection lost — reconnecting (attempt ${reconnectAttempt}).`
+                  : "Live connection disconnected."}
+                {isStale ? " Displayed state may be stale." : ""}
+              </span>
+            </div>
             <button
-              onClick={() => setDrawerOpen(true)}
-              className="rounded-md bg-warn px-3 py-1 text-xs font-semibold text-white hover:opacity-90"
+              type="button"
+              onClick={() => wsReconnectRef.current?.()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-warn/40 bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-hover"
             >
-              Review Now
+              <RefreshCw className="h-3 w-3" />
+              Reconnect now
             </button>
           </div>
         )}
 
-        <main className="min-h-0 flex-1 overflow-y-auto p-4 lg:p-6">
+        {activePendingApprovals.length > 0 && (
+          <div className="flex items-center justify-between gap-3 border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn">
+            <span className="min-w-0 truncate">
+              <strong>{activePendingApprovals.length} approval gate(s)</strong> waiting:{" "}
+              {activePendingApprovals[0]?.title}
+              {otherPendingCount > 0 ? ` (+${otherPendingCount} in other engagements)` : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() => openApprovals(activePendingApprovals[0]?.id)}
+              className="shrink-0 rounded-md bg-warn px-3 py-1 text-xs font-semibold text-white hover:opacity-90"
+            >
+              {isReadOnly ? "View Gate" : "Review Now"}
+            </button>
+          </div>
+        )}
+
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-6">
           {!activeEngagement ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <Crosshair className="h-10 w-10 text-accent/70" />
@@ -703,6 +914,7 @@ export function App() {
               </p>
               {!isReadOnly && (
                 <button
+                  type="button"
                   onClick={() => setShowCreateEng(true)}
                   className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
                 >
@@ -719,16 +931,25 @@ export function App() {
                   snapshot={snapshot}
                   machines={machines}
                   sessions={sessions}
+                  orchestrationEvents={snapshot?.orchestrationEvents ?? []}
+                  liveDeltas={liveDeltas}
                   approvals={approvals}
                   chainValid={chainValid}
+                  brokenAtId={evidenceBrokenAtId}
                   readOnly={isReadOnly}
-                  onNavigateTab={setActiveTab}
+                  onNavigateTab={handleNavigate}
                   onOpenSession={(sid) => {
                     setActiveSessionId(sid);
                     setActiveTab("ops");
                   }}
+                  onSessionCreated={(s) =>
+                    setSessions((prev) => (prev.some((x) => x.id === s.id) ? prev : [s, ...prev]))
+                  }
+                  onSessionUpdated={(s) =>
+                    setSessions((prev) => prev.map((x) => (x.id === s.id ? s : x)))
+                  }
                   onManageEngagement={() => openEditModal(activeEngagement)}
-                  onOpenApprovals={() => setDrawerOpen(true)}
+                  onOpenApprovals={openApprovals}
                 />
               )}
               {activeTab === "ops" && (
@@ -740,18 +961,31 @@ export function App() {
                   messages={sessionMessages}
                   liveDeltas={liveDeltas}
                   readOnly={isReadOnly}
+                  initialSessionFilter={opsSessionFilter}
                   onSelectSession={setActiveSessionId}
                   onSessionCreated={(s) =>
                     setSessions((prev) => (prev.some((x) => x.id === s.id) ? prev : [s, ...prev]))
                   }
+                  onSessionUpdated={(s) =>
+                    setSessions((prev) => prev.map((x) => (x.id === s.id ? s : x)))
+                  }
                 />
               )}
+              {(activeTab === "scope" || activeTab === "findings" || activeTab === "methodology") &&
+                !snapshot &&
+                snapshotLoading && (
+                  <div className="flex h-full items-center justify-center text-xs text-ink-muted">
+                    Loading engagement state...
+                  </div>
+                )}
               {activeTab === "scope" && snapshot && (
                 <ScopeAssetsView
                   key={activeEngagement.id}
                   engagement={activeEngagement}
                   assets={snapshot.assets}
                   exploration={snapshot.exploration}
+                  readOnly={isReadOnly}
+                  initialAssetFilter={scopeAssetFilter}
                   onUpdated={(eng) => {
                     setEngagements((prev) => prev.map((x) => (x.id === eng.id ? eng : x)));
                     setSnapshot((prev) => (prev ? { ...prev, engagement: eng } : prev));
@@ -772,6 +1006,9 @@ export function App() {
                   findings={snapshot.findings}
                   evidence={snapshot.evidence}
                   chainValid={chainValid}
+                  readOnly={isReadOnly}
+                  initialFindingId={findingsInitialId}
+                  initialFilter={findingsInitialFilter}
                   onFindingUpserted={(f) =>
                     setSnapshot((prev) =>
                       prev
@@ -795,6 +1032,8 @@ export function App() {
                 <MethodologyView
                   engagement={activeEngagement}
                   items={snapshot.methodology}
+                  readOnly={isReadOnly}
+                  initialOnlyRemaining={methodologyOnlyRemaining}
                   onUpdated={(item) =>
                     setSnapshot((prev) =>
                       prev
@@ -811,6 +1050,8 @@ export function App() {
                 <MachinesView
                   machines={machines}
                   isAdmin={isAdmin}
+                  readOnly={isReadOnly}
+                  highlightMachineId={machinesHighlightId}
                   onMachineUpdated={(m) =>
                     setMachines((prev) =>
                       prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m],
@@ -837,6 +1078,9 @@ export function App() {
       <ApprovalDrawer
         approvals={approvals}
         open={drawerOpen}
+        readOnly={isReadOnly}
+        highlightApprovalId={highlightApprovalId}
+        activeEngagementId={activeEngagementId}
         onClose={() => setDrawerOpen(false)}
         onResolved={(apr) => setApprovals((prev) => prev.map((a) => (a.id === apr.id ? apr : a)))}
       />

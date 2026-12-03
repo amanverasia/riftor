@@ -305,4 +305,20 @@ export class RiftorApiClient {
       { message, steer },
     );
   }
+
+  async settleSession(sessionId: string, summary?: string) {
+    return await this.request<{ session: AgentSession }>(
+      "POST",
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/settle`,
+      { summary },
+    );
+  }
+
+  async archiveSession(sessionId: string, reason?: string) {
+    return await this.request<{ session: AgentSession }>(
+      "POST",
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/archive`,
+      { reason },
+    );
+  }
 }

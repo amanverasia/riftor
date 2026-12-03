@@ -107,7 +107,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
   const buildPairingUrl = (base: string, tok: string) => `${base}/#token=${tok}`;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4">
+    <div className="mx-auto w-full max-w-6xl min-w-0 space-y-4">
       {/* Tailscale Node Status */}
       <div className="space-y-4 rounded-xl border border-border bg-surface p-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -191,7 +191,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
               return (
                 <div
                   key={k}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
+                  className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
                 >
                   <div className="min-w-0">
                     <div className="text-[10px] font-bold uppercase text-ink-muted">{k}</div>
@@ -216,7 +216,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
         <div className="grid gap-4 lg:grid-cols-5">
           <form
             onSubmit={createToken}
-            className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-2"
+            className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-2"
           >
             <div className="flex items-center gap-2">
               <UserPlus className="h-4 w-4 text-accent" />
@@ -321,7 +321,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
             )}
           </form>
 
-          <div className="space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-3">
+          <div className="min-w-0 space-y-3 rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-3">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-info" />
               <h3 className="text-sm font-bold text-ink">Issued Access Tokens ({tokens.length})</h3>
@@ -333,7 +333,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                 tokens.map((t) => (
                   <div
                     key={t.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
+                    className="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -347,7 +347,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                      <div className="mt-0.5 break-all font-mono text-[10px] text-ink-muted">
                         {t.tokenPrefix}… · eng={t.engagementId || "*"} ·{" "}
                         {t.expiresAt ? `expires ${new Date(t.expiresAt).toLocaleString()}` : "no expiry"}
                         {t.lastUsedAt ? ` · last used ${new Date(t.lastUsedAt).toLocaleTimeString()}` : ""}
@@ -356,7 +356,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                     {!t.revokedAt && (
                       <button
                         onClick={() => revokeToken(t.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-danger/35 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger-surface"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-danger/35 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger-surface"
                       >
                         <Trash2 className="h-3 w-3" />
                         Revoke

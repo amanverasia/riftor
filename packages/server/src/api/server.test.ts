@@ -737,4 +737,180 @@ describe("Riftor P0 Fixes & Tailscale Multi-User Access", () => {
       daemon.stop();
     }
   });
+
+  test("orchestrates multi-orchestrator teams, auto-reports subagent outputs up, and supports guide/settle/archive/reparent", async () => {
+    const engRes = await apiWithToken("/api/engagements", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Multi-Orch Campaign",
+        scope: { target: "campaign.test", inScope: ["*.campaign.test"], outOfScope: [], mode: "strict" },
+      }),
+    });
+    expect(engRes.status).toBe(201);
+    const { engagement } = (await engRes.json()) as { engagement: { id: string } };
+
+    // 1. Spawn two orchestrators: Red Teamer & Report Maker
+    const rtRes = await apiWithToken(`/api/engagements/${engagement.id}/orchestrators`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        role: "red_teamer",
+        goal: "Map campaign.test attack surface and verify auth flaws",
+        machineId: "mch_local",
+        provider: "omp",
+      }),
+    });
+    expect(rtRes.status).toBe(201);
+    const { session: redTeamer } = (await rtRes.json()) as {
+      session: { id: string; role: string; status: string };
+    };
+    expect(redTeamer.role).toBe("red_teamer");
+
+    const rmRes = await apiWithToken(`/api/engagements/${engagement.id}/orchestrators`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        role: "report_maker",
+        goal: "Compile findings & PoCs into deliverable report",
+        machineId: "mch_local",
+        provider: "omp",
+      }),
+    });
+    expect(rmRes.status).toBe(201);
+    const { session: reportMaker } = (await rmRes.json()) as {
+      session: { id: string; role: string; status: string };
+    };
+    expect(reportMaker.role).toBe("report_maker");
+
+    // Wait for both orchestrators to complete their initial turn and become idle
+    for (let i = 0; i < 40; i++) {
+      const s1 = srv.stores.getSession(redTeamer.id);
+      const s2 = srv.stores.getSession(reportMaker.id);
+      if (s1?.status === "idle" && s2?.status === "idle") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // 2. Delegate a recon subagent under Red Teamer
+    const delRes = await apiWithToken("/api/agent/delegate", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        engagementId: engagement.id,
+        parentSessionId: redTeamer.id,
+        role: "recon",
+        machineId: "mch_local",
+        provider: "omp",
+        title: "Subdomain Recon Worker",
+        task: "Enumerate *.campaign.test",
+      }),
+    });
+    expect(delRes.status).toBe(201);
+    const { session: reconWorker } = (await delRes.json()) as {
+      session: { id: string; parentSessionId?: string; role: string };
+    };
+    expect(reconWorker.parentSessionId).toBe(redTeamer.id);
+    expect(reconWorker.role).toBe("recon");
+
+    // 3. Wait for child to finish turn -> auto-reports [SUBAGENT REPORT] up to Red Teamer
+    let gotAutoReport = false;
+    for (let i = 0; i < 60; i++) {
+      const parentMsgs = srv.stores.listSessionMessages(redTeamer.id);
+      const snap = srv.stores.getSnapshot(engagement.id)!;
+      const hasReportEvent = snap.orchestrationEvents.some(
+        (ev) => ev.kind === "report_up" && ev.fromSessionId === reconWorker.id && ev.toSessionId === redTeamer.id,
+      );
+      if (parentMsgs.some((m) => m.content.includes("[SUBAGENT REPORT]")) && hasReportEvent) {
+        gotAutoReport = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(gotAutoReport).toBe(true);
+
+    // Wait for Red Teamer's reactive turn to settle back to idle cleanly
+    for (let i = 0; i < 40; i++) {
+      if (srv.stores.getSession(redTeamer.id)?.status === "idle") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    const reconAfterTurn = srv.stores.getSession(reconWorker.id)!;
+    expect(reconAfterTurn.summary).toContain("OK continued=");
+
+    // 4. Inspect output + trigger read_output + guide subagent
+    const readRes = await apiWithToken(`/api/agent/sessions/${reconWorker.id}/messages?limit=20`, srv.config.authToken);
+    expect(readRes.status).toBe(200);
+    srv.sessionManager.recordOutputRead(redTeamer.id, reconWorker.id);
+
+    const guideRes = await apiWithToken(`/api/agent/sessions/${reconWorker.id}/prompt`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ message: "Probe /api/v2/admin on campaign.test" }),
+    });
+    expect(guideRes.status).toBe(200);
+    for (let i = 0; i < 40; i++) {
+      if (srv.stores.getSession(reconWorker.id)?.status === "idle") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // 5. Settle reconWorker with summary
+    const settleRes = await apiWithToken(`/api/agent/sessions/${reconWorker.id}/settle`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ summary: "Recon complete, 3 endpoints mapped" }),
+    });
+    expect(settleRes.status).toBe(200);
+    const { session: settledRecon } = (await settleRes.json()) as {
+      session: { status: string; settledAt?: string; summary?: string };
+    };
+    expect(settledRecon.status).toBe("settled");
+    expect(settledRecon.settledAt).toBeTruthy();
+    expect(settledRecon.summary).toBe("Recon complete, 3 endpoints mapped");
+
+    // 6. Spawn a standalone session, reparent under Report Maker, reject cycle, then archive it
+    const standaloneRes = await apiWithToken("/api/sessions", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        engagementId: engagement.id,
+        machineId: "mch_local",
+        provider: "omp",
+        role: "analyst",
+        title: "Evidence Triage Analyst",
+      }),
+    });
+    expect(standaloneRes.status).toBe(201);
+    const { session: analyst } = (await standaloneRes.json()) as { session: { id: string } };
+
+    const reparentOk = await apiWithToken(`/api/sessions/${analyst.id}/reparent`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ parentSessionId: reportMaker.id }),
+    });
+    expect(reparentOk.status).toBe(200);
+    expect(srv.stores.getSession(analyst.id)?.parentSessionId).toBe(reportMaker.id);
+
+    const cycleReject = await apiWithToken(`/api/sessions/${reportMaker.id}/reparent`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ parentSessionId: analyst.id }),
+    });
+    expect(cycleReject.status).toBe(500);
+
+    const archiveRes = await apiWithToken(`/api/agent/sessions/${analyst.id}/archive`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ reason: "No usable issues found" }),
+    });
+    expect(archiveRes.status).toBe(200);
+    const { session: archivedAnalyst } = (await archiveRes.json()) as {
+      session: { status: string; archivedAt?: string };
+    };
+    expect(archivedAnalyst.status).toBe("archived");
+    expect(archivedAnalyst.archivedAt).toBeTruthy();
+
+    // 7. Verify snapshot carries full orchestrationEvents lineage
+    const snapRes = await apiWithToken(`/api/engagements/${engagement.id}/snapshot`, srv.config.authToken);
+    expect(snapRes.status).toBe(200);
+    const snapJson = (await snapRes.json()) as {
+      orchestrationEvents: Array<{ kind: string; fromSessionId: string; toSessionId?: string }>;
+    };
+    const kinds = new Set(snapJson.orchestrationEvents.map((e) => e.kind));
+    expect(kinds.has("delegate")).toBe(true);
+    expect(kinds.has("report_up")).toBe(true);
+    expect(kinds.has("read_output")).toBe(true);
+    expect(kinds.has("guide")).toBe(true);
+    expect(kinds.has("settled")).toBe(true);
+    expect(kinds.has("archived")).toBe(true);
+  });
 });
