@@ -3,6 +3,28 @@ type Category = "BEARER" | "BASIC_AUTH" | "AUTH_TOKEN" | "COOKIE" | "JWT" | "API
 interface Match {
   category: Category;
   value: string;
+  /** Offset of `value` in the scanned text, or -1 when it cannot be located. */
+  index: number;
+}
+
+/** Values that are never secrets: booleans, nulls, type names and masks. */
+const LITERALS = new Set([
+  "true", "false", "null", "nil", "none", "undefined", "nan", "void", "empty",
+  "string", "number", "boolean", "object", "any", "int", "str", "bool",
+  "redacted",
+]);
+
+function isLiteral(value: string): boolean {
+  return LITERALS.has(value.toLowerCase()) || /^([*xX.\u2022-])\1*$/.test(value);
+}
+
+/**
+ * Short or purely alphabetic values ("1", "admin", "hunter") also occur as ordinary
+ * words, so replacing them everywhere would corrupt the report. They are only
+ * redacted where they were found next to their key or header.
+ */
+function isWeak(value: string): boolean {
+  return value.length < 8 || (/^[A-Za-z]+$/.test(value) && value.length < 12);
 }
 
 function authCategory(scheme: string): Category {
@@ -22,7 +44,8 @@ function* discover(text: string): Iterable<Match> {
     /\b(authorization|proxy-authorization|x-api-key|x-auth-token|set-cookie|cookie)(["']?)\s*:[ \t]*/gi,
   )) {
     const [, name, keyQuote] = match;
-    const header = text.slice(match.index + match[0].length).split(/\r?\n/, 1)[0]!;
+    const from = match.index + match[0].length;
+    const header = text.slice(from).split(/\r?\n/, 1)[0]!;
     const field = name!.toLowerCase();
     const previous = text[match.index - 1];
     const quotedFlag = !keyQuote && (previous === "'" || previous === '"') ? previous : undefined;
@@ -32,37 +55,50 @@ function* discover(text: string): Iterable<Match> {
       : quotedFlag ? trimmed.split(quotedFlag, 1)[0]! : trimmed;
     if (field === "cookie" || field === "set-cookie") {
       const values = cookieValues(value);
+      let cursor = from;
       for (const secret of field === "set-cookie" ? values.slice(0, 1) : values) {
-        yield { category: "COOKIE", value: secret };
+        const index = text.indexOf(secret, cursor);
+        if (index >= 0) cursor = index + secret.length;
+        yield { category: "COOKIE", value: secret, index };
       }
       continue;
     }
     const [first, second] = value.split(/\s+/, 2);
     if (field === "authorization" || field === "proxy-authorization") {
       if (first && second) {
-        const secret = /^digest$/i.test(first) ? value.slice(first.length).trim() : second;
-        yield { category: authCategory(first), value: secret.replace(/[.,]+$/, "") };
+        const secret = (/^digest$/i.test(first) ? value.slice(first.length).trim() : second).replace(/[.,]+$/, "");
+        yield { category: authCategory(first), value: secret, index: text.indexOf(secret, from) };
+      } else if (first) {
+        const secret = first.replace(/[.,]+$/, "");
+        yield { category: "AUTH_TOKEN", value: secret, index: text.indexOf(secret, from) };
       }
-      else if (first) yield { category: "AUTH_TOKEN", value: first.replace(/[.,]+$/, "") };
     } else if (first) {
-      yield { category: field === "x-api-key" ? "API_KEY" : "AUTH_TOKEN", value: first.replace(/[.,]+$/, "") };
+      const secret = first.replace(/[.,]+$/, "");
+      yield { category: field === "x-api-key" ? "API_KEY" : "AUTH_TOKEN", value: secret, index: text.indexOf(secret, from) };
     }
   }
 
-  for (const [, flags, , quotedSingle, quotedDouble, bare] of text.matchAll(
+  for (const match of text.matchAll(
     /(?:^|\s)(-b|--cookie|-u|--user)(?:\s+|=)('([^']*)'|"([^"]*)"|([^\s]+))/gm,
   )) {
+    const [, flags, , quotedSingle, quotedDouble, bare] = match;
     const value = quotedSingle ?? quotedDouble ?? bare ?? "";
     if (flags === "-u" || flags === "--user") {
-      if (value && !value.startsWith("-")) yield { category: "BASIC_AUTH", value };
+      if (value && !value.startsWith("-")) yield { category: "BASIC_AUTH", value, index: text.indexOf(value, match.index) };
     } else {
-      for (const secret of cookieValues(value)) yield { category: "COOKIE", value: secret };
+      let cursor = match.index;
+      for (const secret of cookieValues(value)) {
+        const index = text.indexOf(secret, cursor);
+        if (index >= 0) cursor = index + secret.length;
+        yield { category: "COOKIE", value: secret, index };
+      }
     }
   }
 
-  for (const [, name, doubleQuoted, singleQuoted, bare] of text.matchAll(
+  for (const match of text.matchAll(
     /\b(api[_-]?key|(?:access[_-]?|auth[_-]?|refresh[_-]?)?token|password|passwd|client[_-]?secret|session[_-]?id)["']?\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^&;\s,)"'`{}\[\]<>]+))/gi,
   )) {
+    const [, name, doubleQuoted, singleQuoted, bare] = match;
     const field = name!.toLowerCase();
     const value = doubleQuoted ?? singleQuoted ?? bare?.replace(/[.,]+$/, "");
     if (!value) continue;
@@ -70,7 +106,7 @@ function* discover(text: string): Iterable<Match> {
       : field.startsWith("api") ? "API_KEY"
       : field.endsWith("token") ? "AUTH_TOKEN"
       : "PASSWORD";
-    yield { category, value };
+    yield { category, value, index: match.index + match[0].lastIndexOf(value) };
   }
 
   const patterns: Array<[Category, RegExp]> = [
@@ -81,8 +117,9 @@ function* discover(text: string): Iterable<Match> {
     ["LOCAL_PATH", /(?<![\w/])(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\)[^\s"'<>()[\]{}`]+/gi],
   ];
   for (const [category, regex] of patterns) {
-    for (const [value] of text.matchAll(regex)) {
-      yield { category, value: category === "LOCAL_PATH" ? value.replace(/[.,;]+$/, "") : value };
+    for (const match of text.matchAll(regex)) {
+      const value = category === "LOCAL_PATH" ? match[0].replace(/[.,;]+$/, "") : match[0];
+      yield { category, value, index: match.index };
     }
   }
 }
@@ -96,8 +133,14 @@ function walkStrings(value: unknown, apply: (text: string) => string): unknown {
   return value;
 }
 
+interface Span {
+  start: number;
+  end: number;
+  value: string;
+}
+
 export class ReportRedactor {
-  private readonly replacements = new Map<string, { category: Category; placeholder: string }>();
+  private readonly replacements = new Map<string, { category: Category; placeholder: string; weak: boolean }>();
   private readonly counters: Partial<Record<Category, number>> = {};
   private readonly counts: Partial<Record<Category, number>> = {};
   private total = 0;
@@ -109,16 +152,19 @@ export class ReportRedactor {
   redact<T>(data: T): T {
     walkStrings(data, (text) => {
       for (const { value, category } of discover(text)) {
-        if (!value || this.replacements.has(value)) continue;
+        if (!value || isLiteral(value) || this.replacements.has(value)) continue;
         const number = (this.counters[category] ?? 0) + 1;
         this.counters[category] = number;
-        this.replacements.set(value, { category, placeholder: `[REDACTED_${category}_${number}]` });
+        this.replacements.set(value, { category, placeholder: `[REDACTED_${category}_${number}]`, weak: isWeak(value) });
       }
       return text;
     });
     if (this.replacements.size === 0) return data;
 
-    const alternatives = [...this.replacements.keys()]
+    // Strong values are replaced wherever they appear; weak ones only where they were discovered.
+    const alternatives = [...this.replacements.entries()]
+      .filter(([, replacement]) => !replacement.weak)
+      .map(([value]) => value)
       .sort((left, right) => right.length - left.length)
       .map((value) => {
         const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -126,12 +172,31 @@ export class ReportRedactor {
         const end = /\w$/.test(value) ? "(?!\\w)" : "";
         return start + escaped + end;
       });
-    const secrets = new RegExp(alternatives.join("|"), "g");
-    return walkStrings(data, (text) => text.replace(secrets, (secret) => {
-      const replacement = this.replacements.get(secret)!;
-      this.total++;
-      this.counts[replacement.category] = (this.counts[replacement.category] ?? 0) + 1;
-      return replacement.placeholder;
-    })) as T;
+    const secrets = alternatives.length ? new RegExp(alternatives.join("|"), "g") : undefined;
+
+    return walkStrings(data, (text) => {
+      const spans: Span[] = [];
+      for (const { value, index } of discover(text)) {
+        if (index >= 0 && this.replacements.get(value)?.weak) spans.push({ start: index, end: index + value.length, value });
+      }
+      if (secrets) {
+        for (const match of text.matchAll(secrets)) {
+          spans.push({ start: match.index, end: match.index + match[0].length, value: match[0] });
+        }
+      }
+      if (spans.length === 0) return text;
+      spans.sort((left, right) => left.start - right.start || right.end - left.end);
+      let output = "";
+      let cursor = 0;
+      for (const span of spans) {
+        if (span.start < cursor) continue;
+        const replacement = this.replacements.get(span.value)!;
+        this.total++;
+        this.counts[replacement.category] = (this.counts[replacement.category] ?? 0) + 1;
+        output += text.slice(cursor, span.start) + replacement.placeholder;
+        cursor = span.end;
+      }
+      return output + text.slice(cursor);
+    }) as T;
   }
 }

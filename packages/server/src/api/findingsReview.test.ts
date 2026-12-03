@@ -275,6 +275,51 @@ describe("Finding human review workflow", () => {
     expect(fixed.reviewedAt).toBe(reviewed.reviewedAt);
   });
 
+  test("sends an approved finding back to review when a session changes its content", async () => {
+    const patch = (findingId: string, token: string, body: Record<string, unknown>) =>
+      api(`/api/engagements/${engagementId}/findings/${findingId}`, token, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    const approved = await createFinding(operatorToken, {
+      title: "Approved content target",
+      severity: "medium",
+      reviewRationale: "Reproduced by hand",
+    });
+    expect(approved.reviewState).toBe("approved");
+
+    const sameValue = await patch(approved.id, sessionToken, { severity: "medium", tags: ["retested"] });
+    expect(sameValue.status).toBe(200);
+    expect(((await sameValue.json()) as { finding: Finding }).finding.reviewState).toBe("approved");
+
+    const edited = await patch(approved.id, sessionToken, { severity: "critical", description: "Agent rewrite" });
+    expect(edited.status).toBe(200);
+    const reopened = ((await edited.json()) as { finding: Finding }).finding;
+    expect(reopened.severity).toBe("critical");
+    expect(reopened.reviewState).toBe("needs_review");
+    expect(reopened.reviewedBy).toBeUndefined();
+    expect(reopened.reviewedAt).toBeUndefined();
+    expect(reopened.reviewRationale).toBeUndefined();
+
+    const humanApproved = await createFinding(operatorToken, { title: "Human edit target" });
+    const humanEdit = await patch(humanApproved.id, operatorToken, { severity: "high" });
+    expect(((await humanEdit.json()) as { finding: Finding }).finding.reviewState).toBe("approved");
+
+    const rejected = await createFinding(operatorToken, { title: "Rejected target", reviewState: "rejected" });
+    const rejectedEdit = await patch(rejected.id, sessionToken, { description: "Agent retry" });
+    expect(((await rejectedEdit.json()) as { finding: Finding }).finding.reviewState).toBe("rejected");
+
+    const evidenceTarget = await createFinding(operatorToken, { title: "Evidence target" });
+    const evidence = await api(`/api/engagements/${engagementId}/evidence`, sessionToken, {
+      method: "POST",
+      body: JSON.stringify({ kind: "command_output", title: "Agent follow-up receipt", findingId: evidenceTarget.id, content: "fixture" }),
+    });
+    expect(evidence.status).toBe(201);
+    const afterEvidence = srv.stores.getFinding(evidenceTarget.id, engagementId)!;
+    expect(afterEvidence.reviewState).toBe("needs_review");
+    expect(afterEvidence.evidenceIds.length).toBe(1);
+  });
+
   test("rejects invalid human review states and protects the rationale", async () => {
     const finding = await createFinding(operatorToken, {
       title: "Protected rationale",

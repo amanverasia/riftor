@@ -658,6 +658,27 @@ export class RiftorStores {
     return this.mapFinding(updated);
   }
 
+  getFinding(findingId: string, engagementId: string): Finding | null {
+    const row = this.db
+      .query("SELECT * FROM findings WHERE id = ? AND engagement_id = ?")
+      .get(findingId, engagementId) as Record<string, unknown> | null;
+    return row ? this.mapFinding(row) : null;
+  }
+
+  /**
+   * Send an approved finding back to `needs_review` and clear the reviewer attribution,
+   * which no longer describes the finding's content. Returns null when it was not approved.
+   */
+  reopenFindingReview(findingId: string, engagementId: string): Finding | null {
+    const res = this.db
+      .query(
+        `UPDATE findings SET review_state = 'needs_review', review_rationale = NULL, reviewed_by = NULL, reviewed_at = NULL, updated_at = ?
+         WHERE id = ? AND engagement_id = ? AND review_state = 'approved'`,
+      )
+      .run(nowIso(), findingId, engagementId);
+    return res.changes > 0 ? this.getFinding(findingId, engagementId) : null;
+  }
+
   deleteFinding(findingId: string, engagementId?: string): boolean {
     const res = engagementId === undefined
       ? this.db.query("DELETE FROM findings WHERE id = ?").run(findingId)

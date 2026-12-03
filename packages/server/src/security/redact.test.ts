@@ -60,6 +60,28 @@ test("discovers secrets before replacing bare repeats across nested strings", ()
   expect(redactor.summary).toEqual({ totalReplacements: 3, byCategory: { BEARER: 3 } });
 });
 
+test("redacts short and common values only where they were found", () => {
+  const original = {
+    login: "POST /login password: admin",
+    prose: "The /admin panel is reachable by any admin user.",
+    literal: "config password: true; the check returned true",
+    typed: "interface Login { password: string } returns a string",
+    session: "session_id=1 was reused across finding 1 and step 1",
+    cookie: "Cookie: theme=dark; sid=obvious-fake-long-cookie",
+    repeat: "Prose mentions obvious-fake-long-cookie and dark mode",
+  };
+  const redactor = new ReportRedactor();
+  const sanitized = redactor.redact(original);
+  expect(sanitized.login).toBe("POST /login password: [REDACTED_PASSWORD_1]");
+  expect(sanitized.prose).toBe(original.prose);
+  expect(sanitized.literal).toBe(original.literal);
+  expect(sanitized.typed).toBe(original.typed);
+  expect(sanitized.session).toBe("session_id=[REDACTED_COOKIE_1] was reused across finding 1 and step 1");
+  expect(sanitized.cookie).toBe("Cookie: theme=[REDACTED_COOKIE_2]; sid=[REDACTED_COOKIE_3]");
+  expect(sanitized.repeat).toBe("Prose mentions [REDACTED_COOKIE_3] and dark mode");
+  expect(redactor.summary).toEqual({ totalReplacements: 5, byCategory: { PASSWORD: 1, COOKIE: 4 } });
+});
+
 test("redacts by default on all formats, enforces the viewer opt-out rule, and preserves stored evidence", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "riftor-redaction-http-"));
   const authToken = "local-test-fixture-admin-token";

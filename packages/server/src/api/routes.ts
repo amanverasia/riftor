@@ -11,6 +11,7 @@ import {
   type EvidenceSource,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
+  type Finding,
   type FindingConfidence,
   type FindingReviewState,
   type FindingSeverity,
@@ -55,6 +56,22 @@ function json(data: unknown, status = 200): Response {
 
 function errJson(message: string, status = 400): Response {
   return json({ error: message }, status);
+}
+
+/**
+ * Finding fields a human approval vouches for. A session token changing any of them on an
+ * approved finding sends it back to `needs_review`. Remediation `status` and `tags` stay
+ * independent of review, as decided in #12.
+ */
+const REVIEWED_FINDING_FIELDS = [
+  "title", "severity", "confidence", "description", "endpoint", "steps", "impact",
+  "remediation", "cvss", "cwe", "references", "assetIds", "evidenceIds",
+] as const;
+
+function changesReviewedContent(current: Finding, patch: Record<string, unknown>): boolean {
+  return REVIEWED_FINDING_FIELDS.some((field) =>
+    patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(current[field] ?? null),
+  );
 }
 
 function isFindingReviewState(value: unknown): value is FindingReviewState {
@@ -505,7 +522,11 @@ export function createHttpHandler(deps: RouteDeps) {
               return errJson("reviewRationale must be a string");
             }
             const reviewRequested = reviewState !== undefined || reviewRationale !== undefined;
-            const finding = stores.updateFinding(fId, {
+            const current = stores.getFinding(fId, engId);
+            if (!current) return errJson("Finding not found", 404);
+            const reopenReview = Boolean(sessionCtx) && current.reviewState === "approved" &&
+              changesReviewedContent(current, findingPatch);
+            let finding = stores.updateFinding(fId, {
               ...findingPatch,
               reviewState,
               reviewRationale,
@@ -514,6 +535,7 @@ export function createHttpHandler(deps: RouteDeps) {
                 : {}),
             }, engId);
             if (!finding) return errJson("Finding not found", 404);
+            if (reopenReview) finding = stores.reopenFindingReview(fId, engId) ?? finding;
             wsHub.broadcast({ type: "finding.upserted", finding });
             return json({ finding });
           }
@@ -563,7 +585,9 @@ export function createHttpHandler(deps: RouteDeps) {
           });
           wsHub.broadcast({ type: "evidence.created", evidence });
           if (body.findingId) {
-            const updatedFinding = stores.listFindings(engId).find((f) => f.id === body.findingId);
+            // New agent evidence on an approved finding changes what the approval covered.
+            const updatedFinding = (sessionCtx ? stores.reopenFindingReview(body.findingId, engId) : null) ??
+              stores.getFinding(body.findingId, engId);
             if (updatedFinding) wsHub.broadcast({ type: "finding.upserted", finding: updatedFinding });
           }
           return json({ evidence }, 201);
