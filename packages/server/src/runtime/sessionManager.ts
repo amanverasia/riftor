@@ -1,16 +1,17 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type {
-  AgentRole,
-  AgentSession,
-  ApprovalKind,
-  ApprovalRequest,
-  AvailableModel,
-  Engagement,
-  Machine,
-  OrchestrationEvent,
-  ProviderKind,
+import {
+  isMeaninglessAssistantFiller,
+  type AgentRole,
+  type AgentSession,
+  type ApprovalKind,
+  type ApprovalRequest,
+  type AvailableModel,
+  type Engagement,
+  type Machine,
+  type OrchestrationEvent,
+  type ProviderKind,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
@@ -680,7 +681,9 @@ export class SessionManager {
       if (rt) rt.lastTurnError = null;
 
       const msgs = this.stores.listSessionMessages(sessionId);
-      const latestAssistant = [...msgs].reverse().find((m) => m.role === "assistant" && m.content.trim());
+      const latestAssistant = [...msgs]
+        .reverse()
+        .find((m) => m.role === "assistant" && !isMeaninglessAssistantFiller(m.content));
       const latestText = latestAssistant?.content?.trim() ?? "";
       const summary = latestText
         ? latestText.replace(/\s+/g, " ").slice(0, 260)
@@ -760,7 +763,7 @@ export class SessionManager {
         this.wsHub.broadcast({ type: "session.message", message: errMsg });
       }
 
-      if (extracted.role === "assistant" && extracted.text.trim()) {
+      if (extracted.role === "assistant" && !isMeaninglessAssistantFiller(extracted.text)) {
         const msg = this.stores.appendSessionMessage({
           sessionId,
           role: "assistant",
@@ -1011,13 +1014,15 @@ export class SessionManager {
       try {
         const result = await rt.acpClient.prompt(message);
         const text = typeof result === "string" ? result : JSON.stringify(result);
-        const msg = this.stores.appendSessionMessage({
-          sessionId,
-          role: "assistant",
-          kind: "text",
-          content: text,
-        });
-        this.wsHub.broadcast({ type: "session.message", message: msg });
+        if (!isMeaninglessAssistantFiller(text)) {
+          const msg = this.stores.appendSessionMessage({
+            sessionId,
+            role: "assistant",
+            kind: "text",
+            content: text,
+          });
+          this.wsHub.broadcast({ type: "session.message", message: msg });
+        }
         const idle = this.stores.updateSessionState(sessionId, { status: "idle", errorCategory: null });
         if (idle) this.wsHub.broadcast({ type: "session.updated", session: idle });
       } catch (err) {
@@ -1448,7 +1453,7 @@ export class SessionManager {
     if (parentSessionId) {
       this.emitOrchestrationEvent({
         engagementId: existing.engagementId,
-        kind: "delegate",
+        kind: "reparent",
         fromSessionId: parentSessionId,
         toSessionId: sessionId,
         label: "Assigned to orchestrator",

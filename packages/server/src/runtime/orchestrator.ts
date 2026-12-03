@@ -287,7 +287,7 @@ export class EngagementOrchestrator {
         `Operating protocol:`,
         `1. Check fleet tools (\`riftor_machines\`), existing assets (\`riftor_asset\`), and current findings (\`riftor_finding\`).`,
         `2. ${roleDirective}`,
-        `3. You automatically receive \`[SUBAGENT REPORT]\` updates when a child finishes a turn. Inspect full transcripts with \`riftor_sessions(action: "read")\`, steer follow-ups with \`riftor_sessions(action: "send")\`, mark completed workers done with \`riftor_sessions(action: "settle")\`, and retire dead ends with \`riftor_sessions(action: "archive")\`.`,
+        `3. You automatically receive \`[SUBAGENT REPORT]\` updates when a child finishes a turn. After delegating subagents, end your turn immediately if you have no other independent work — NEVER poll subagent status in \`bash\` loops, \`sleep\`, or \`wait\`. When reports arrive, inspect full transcripts with \`riftor_sessions(action: "read")\`, steer follow-ups with \`riftor_sessions(action: "send")\`, mark completed workers done with \`riftor_sessions(action: "settle")\`, and retire dead ends with \`riftor_sessions(action: "archive")\`.`,
         `4. Mark Goal \`${goalNode.id}\` proven via \`riftor_exploration(action: "prove_goal")\` when complete.`,
       ].join("\n"),
     });

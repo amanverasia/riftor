@@ -67,11 +67,24 @@ export interface AgentSession {
 
 export type OrchestrationEventKind =
   | "delegate"
+  | "reparent"
   | "report_up"
   | "read_output"
   | "guide"
   | "settled"
   | "archived";
+
+const MEANINGLESS_FILLER_RE = /^[.\u2026\u00b7\u2022\-–—_:;,\s]+$/;
+
+/**
+ * Returns true for empty or punctuation-only placeholder text blocks (such as
+ * "." or "...") emitted by some tool-calling models alongside tool calls.
+ */
+export function isMeaninglessAssistantFiller(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  return MEANINGLESS_FILLER_RE.test(trimmed);
+}
 
 export interface OrchestrationEvent {
   id: string;
