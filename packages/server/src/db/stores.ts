@@ -21,11 +21,13 @@ import {
   type EngagementSnapshot,
   type Evidence,
   type EvidenceKind,
+  type EvidenceSource,
   type ExplorationNode,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
   type Finding,
   type FindingConfidence,
+  type FindingReviewState,
   type FindingSeverity,
   type FindingStatus,
   type Machine,
@@ -85,10 +87,14 @@ export function computeEvidenceSha256(
     rawRequest?: string;
     rawResponse?: string;
     curlCommand?: string;
+    createdBySessionId?: string;
+    machineId?: string;
+    source?: EvidenceSource;
+    hashVersion?: 1 | 2;
     createdAt: string;
   },
 ): string {
-  const canonical = JSON.stringify([
+  const canonical: Array<string | number> = [
     prevHash,
     ev.id,
     ev.engagementId,
@@ -103,8 +109,11 @@ export function computeEvidenceSha256(
     ev.rawResponse ?? "",
     ev.curlCommand ?? "",
     ev.createdAt,
-  ]);
-  return createHash("sha256").update(canonical, "utf8").digest("hex");
+  ];
+  if (ev.hashVersion === 2) {
+    canonical.push(2, ev.createdBySessionId ?? "", ev.machineId ?? "", ev.source ?? "");
+  }
+  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
 }
 
 const WORKSPACE_DIRS = [
@@ -529,6 +538,10 @@ export class RiftorStores {
       tags?: string[];
       assetIds?: string[];
       evidenceIds?: string[];
+      reviewState?: FindingReviewState;
+      reviewRationale?: string;
+      reviewedBy?: string;
+      reviewedAt?: string;
       createdBySessionId?: string;
     },
   ): { finding: Finding; possibleDuplicates: Finding[] } {
@@ -550,8 +563,8 @@ export class RiftorStores {
 
     this.db
       .query(
-        `INSERT INTO findings (id, engagement_id, number, title, severity, confidence, status, description, endpoint, steps_json, impact, remediation, cvss, cwe, references_json, tags_json, asset_ids_json, evidence_ids_json, created_by_session_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO findings (id, engagement_id, number, title, severity, confidence, status, description, endpoint, steps_json, impact, remediation, cvss, cwe, references_json, tags_json, asset_ids_json, evidence_ids_json, review_state, review_rationale, reviewed_by, reviewed_at, created_by_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -572,6 +585,10 @@ export class RiftorStores {
         JSON.stringify(input.tags ?? []),
         JSON.stringify(input.assetIds ?? []),
         JSON.stringify(input.evidenceIds ?? []),
+        input.reviewState ?? "needs_review",
+        input.reviewRationale ?? null,
+        input.reviewedBy ?? null,
+        input.reviewedAt ?? null,
         input.createdBySessionId ?? null,
         ts,
         ts,
@@ -599,14 +616,19 @@ export class RiftorStores {
       tags: string[];
       assetIds: string[];
       evidenceIds: string[];
+      reviewState: FindingReviewState;
+      reviewRationale: string;
+      reviewedBy: string;
+      reviewedAt: string;
     }>,
+    engagementId?: string,
   ): Finding | null {
     const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown> | null;
-    if (!row) return null;
+    if (!row || (engagementId !== undefined && row.engagement_id !== engagementId)) return null;
     const cur = this.mapFinding(row);
     this.db
       .query(
-        `UPDATE findings SET title = ?, severity = ?, confidence = ?, status = ?, description = ?, endpoint = ?, steps_json = ?, impact = ?, remediation = ?, cvss = ?, cwe = ?, references_json = ?, tags_json = ?, asset_ids_json = ?, evidence_ids_json = ?, updated_at = ?
+        `UPDATE findings SET title = ?, severity = ?, confidence = ?, status = ?, description = ?, endpoint = ?, steps_json = ?, impact = ?, remediation = ?, cvss = ?, cwe = ?, references_json = ?, tags_json = ?, asset_ids_json = ?, evidence_ids_json = ?, review_state = ?, review_rationale = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -625,6 +647,10 @@ export class RiftorStores {
         JSON.stringify(patch.tags ?? cur.tags),
         JSON.stringify(patch.assetIds ?? cur.assetIds),
         JSON.stringify(patch.evidenceIds ?? cur.evidenceIds),
+        patch.reviewState ?? cur.reviewState ?? "needs_review",
+        patch.reviewRationale ?? cur.reviewRationale ?? null,
+        patch.reviewedBy ?? cur.reviewedBy ?? null,
+        patch.reviewedAt ?? cur.reviewedAt ?? null,
         nowIso(),
         findingId,
       );
@@ -632,8 +658,10 @@ export class RiftorStores {
     return this.mapFinding(updated);
   }
 
-  deleteFinding(findingId: string): boolean {
-    const res = this.db.query("DELETE FROM findings WHERE id = ?").run(findingId);
+  deleteFinding(findingId: string, engagementId?: string): boolean {
+    const res = engagementId === undefined
+      ? this.db.query("DELETE FROM findings WHERE id = ?").run(findingId)
+      : this.db.query("DELETE FROM findings WHERE id = ? AND engagement_id = ?").run(findingId, engagementId);
     return res.changes > 0;
   }
 
@@ -657,6 +685,10 @@ export class RiftorStores {
       tags: parseJson<string[]>(String(r.tags_json), []),
       assetIds: parseJson<string[]>(String(r.asset_ids_json), []),
       evidenceIds: parseJson<string[]>(String(r.evidence_ids_json), []),
+      reviewState: String(r.review_state ?? "needs_review") as FindingReviewState,
+      reviewRationale: r.review_rationale ? String(r.review_rationale) : undefined,
+      reviewedBy: r.reviewed_by ? String(r.reviewed_by) : undefined,
+      reviewedAt: r.reviewed_at ? String(r.reviewed_at) : undefined,
       createdBySessionId: r.created_by_session_id ? String(r.created_by_session_id) : undefined,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
@@ -690,6 +722,9 @@ export class RiftorStores {
       rawResponse?: string;
       curlCommand?: string;
       content?: string;
+      createdBySessionId?: string;
+      machineId?: string;
+      source?: EvidenceSource;
     },
   ): Evidence {
     const last = this.db
@@ -712,14 +747,18 @@ export class RiftorStores {
       rawRequest: input.rawRequest,
       rawResponse,
       curlCommand: input.curlCommand,
+      createdBySessionId: input.createdBySessionId,
+      machineId: input.machineId,
+      source: input.source,
+      hashVersion: 2 as const,
       createdAt,
     };
     const sha256 = computeEvidenceSha256(prevHash, payload);
 
     this.db
       .query(
-        `INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, raw_request, raw_response, curl_command, sha256, prev_hash, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, raw_request, raw_response, curl_command, sha256, prev_hash, created_at, created_by_session_id, machine_id, source, hash_version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -737,6 +776,10 @@ export class RiftorStores {
         sha256,
         prevHash,
         createdAt,
+        payload.createdBySessionId ?? null,
+        payload.machineId ?? null,
+        payload.source ?? null,
+        payload.hashVersion,
       );
 
     if (input.findingId) {
@@ -762,7 +805,7 @@ export class RiftorStores {
     const list = this.listEvidence(engagementId);
     let expectedPrev = "GENESIS";
     for (const ev of list) {
-      if (ev.prevHash !== expectedPrev) {
+      if (ev.prevHash !== expectedPrev || (ev.hashVersion !== undefined && ev.hashVersion !== 1 && ev.hashVersion !== 2)) {
         return { valid: false, count: list.length, brokenAtId: ev.id };
       }
       const recomputed = computeEvidenceSha256(ev.prevHash, ev);
@@ -788,6 +831,10 @@ export class RiftorStores {
       rawRequest: r.raw_request ? String(r.raw_request) : undefined,
       rawResponse: r.raw_response ? String(r.raw_response) : undefined,
       curlCommand: r.curl_command ? String(r.curl_command) : undefined,
+      createdBySessionId: r.created_by_session_id == null ? undefined : String(r.created_by_session_id),
+      machineId: r.machine_id == null ? undefined : String(r.machine_id),
+      source: r.source == null ? undefined : String(r.source) as EvidenceSource,
+      hashVersion: r.hash_version == null ? undefined : Number(r.hash_version) as 1 | 2,
       sha256: String(r.sha256),
       prevHash: String(r.prev_hash),
       createdAt: String(r.created_at),
