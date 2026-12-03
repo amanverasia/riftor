@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type {
   AgentRole,
   AgentSession,
+  AvailableModel,
   Engagement,
   Machine,
   ProviderKind,
   SessionMessage,
 } from "@riftor/contracts";
 import {
+  AlertOctagon,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -15,6 +17,7 @@ import {
   OctagonX,
   Play,
   Plus,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -22,6 +25,7 @@ import {
   Zap,
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { MarkdownContent } from "./MarkdownContent.tsx";
 
 interface Props {
   engagement: Engagement;
@@ -30,6 +34,7 @@ interface Props {
   activeSessionId: string | null;
   messages: SessionMessage[];
   liveDeltas: Record<string, { text: string; thinking: string }>;
+  readOnly?: boolean;
   onSelectSession: (id: string) => void;
   onSessionCreated: (s: AgentSession) => void;
 }
@@ -43,6 +48,8 @@ const STATUS_DOT: Record<AgentSession["status"], string> = {
   error: "bg-rose-600",
 };
 
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
 export function OpsConsole({
   engagement,
   machines,
@@ -50,6 +57,7 @@ export function OpsConsole({
   activeSessionId,
   messages,
   liveDeltas,
+  readOnly = false,
   onSelectSession,
   onSessionCreated,
 }: Props) {
@@ -60,11 +68,17 @@ export function OpsConsole({
   const [showScanModal, setShowScanModal] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
 
+  // Available models for current machine/provider
+  const [machineModels, setMachineModels] = useState<AvailableModel[]>([]);
+  const [sessionModels, setSessionModels] = useState<AvailableModel[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+
   // New session form
   const [newRole, setNewRole] = useState<AgentRole>("operator");
   const [newProvider, setNewProvider] = useState<ProviderKind>("omp");
   const [newMachineId, setNewMachineId] = useState<string>(machines[0]?.id ?? "mch_local");
   const [newModel, setNewModel] = useState("");
+  const [newThinking, setNewThinking] = useState("");
   const [newInitialPrompt, setNewInitialPrompt] = useState("");
 
   // Scan launcher form
@@ -93,8 +107,33 @@ export function OpsConsole({
     feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, activeDelta?.text]);
 
+  useEffect(() => {
+    if (!showNewSession && !showScanModal) return;
+    if (!newMachineId || newProvider === "acp") {
+      setMachineModels([]);
+      return;
+    }
+    setLoadingModels(true);
+    void apiFetch<{ models: AvailableModel[] }>(
+      `/api/machines/${newMachineId}/models?provider=${newProvider}`,
+    )
+      .then((res) => setMachineModels(res.models))
+      .catch(() => setMachineModels([]))
+      .finally(() => setLoadingModels(false));
+  }, [showNewSession, showScanModal, newMachineId, newProvider]);
+
+  useEffect(() => {
+    if (!activeSession || activeSession.status === "stopped" || activeSession.provider === "acp") {
+      setSessionModels([]);
+      return;
+    }
+    void apiFetch<{ models: AvailableModel[] }>(`/api/sessions/${activeSession.id}/models`)
+      .then((res) => setSessionModels(res.models))
+      .catch(() => setSessionModels([]));
+  }, [activeSession?.id, activeSession?.status]);
+
   async function handleSendPrompt(steer = false) {
-    if (!activeSession || !promptInput.trim()) return;
+    if (!activeSession || !promptInput.trim() || readOnly) return;
     setSending(true);
     setErrorMsg(null);
     try {
@@ -110,8 +149,52 @@ export function OpsConsole({
     }
   }
 
+  async function handleResume() {
+    if (!activeSession || readOnly) return;
+    setSending(true);
+    setErrorMsg(null);
+    try {
+      await apiFetch(`/api/sessions/${activeSession.id}/resume`, { method: "POST" });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleSwitchModel(slug: string) {
+    if (!activeSession || !slug || readOnly) return;
+    const idx = slug.indexOf("/");
+    if (idx <= 0) return;
+    const provider = slug.slice(0, idx);
+    const modelId = slug.slice(idx + 1);
+    setErrorMsg(null);
+    try {
+      await apiFetch(`/api/sessions/${activeSession.id}/model`, {
+        method: "POST",
+        body: JSON.stringify({ provider, modelId }),
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSwitchThinking(level: string) {
+    if (!activeSession || !level || readOnly) return;
+    setErrorMsg(null);
+    try {
+      await apiFetch(`/api/sessions/${activeSession.id}/thinking`, {
+        method: "POST",
+        body: JSON.stringify({ level }),
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleCreateSession(e: React.FormEvent) {
     e.preventDefault();
+    if (readOnly) return;
     setSending(true);
     setErrorMsg(null);
     try {
@@ -123,6 +206,7 @@ export function OpsConsole({
           provider: newProvider,
           role: newRole,
           model: newModel.trim() || undefined,
+          thinkingLevel: newThinking || undefined,
           initialPrompt: newInitialPrompt.trim() || undefined,
         }),
       });
@@ -139,6 +223,7 @@ export function OpsConsole({
 
   async function handleLaunchScan(e: React.FormEvent) {
     e.preventDefault();
+    if (readOnly) return;
     setSending(true);
     setErrorMsg(null);
     try {
@@ -149,8 +234,20 @@ export function OpsConsole({
         method: "POST",
         body: JSON.stringify(
           autonomousMode
-            ? { autonomous: true, goal: autonomousGoal || `Assess ${scanTarget}`, machineId: newMachineId, provider: newProvider }
-            : { target: scanTarget, scanType, machineId: newMachineId, provider: newProvider },
+            ? {
+                autonomous: true,
+                goal: autonomousGoal || `Assess ${scanTarget}`,
+                machineId: newMachineId,
+                provider: newProvider,
+                model: newModel.trim() || undefined,
+              }
+            : {
+                target: scanTarget,
+                scanType,
+                machineId: newMachineId,
+                provider: newProvider,
+                model: newModel.trim() || undefined,
+              },
         ),
       });
       const created = res.reconSession ?? res.plannerSession;
@@ -166,6 +263,9 @@ export function OpsConsole({
     }
   }
 
+  const isLive = activeSession && activeSession.status !== "stopped";
+  const canResume = activeSession && (activeSession.status === "stopped" || activeSession.status === "error");
+
   return (
     <div className="flex h-full flex-col gap-3 lg:flex-row">
       {/* Left rail: Agent sessions */}
@@ -174,24 +274,26 @@ export function OpsConsole({
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Agent Sessions ({engSessions.length})
           </span>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setShowScanModal(true)}
-              title="Launch Pipeline / Autonomous Scan"
-              className="inline-flex items-center gap-1 rounded-md bg-rose-600/20 px-2 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-600/30"
-            >
-              <Zap className="h-3 w-3" />
-              Scan
-            </button>
-            <button
-              onClick={() => setShowNewSession(true)}
-              title="New Agent Session"
-              className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-            >
-              <Plus className="h-3 w-3" />
-              New
-            </button>
-          </div>
+          {!readOnly && (
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setShowScanModal(true)}
+                title="Launch Pipeline / Autonomous Scan"
+                className="inline-flex items-center gap-1 rounded-md bg-rose-600/20 px-2 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-600/30"
+              >
+                <Zap className="h-3 w-3" />
+                Scan
+              </button>
+              <button
+                onClick={() => setShowNewSession(true)}
+                title="New Agent Session"
+                className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+              >
+                <Plus className="h-3 w-3" />
+                New
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex-1 divide-y divide-slate-800/60 overflow-y-auto">
@@ -224,10 +326,14 @@ export function OpsConsole({
                     <span className="truncate">
                       {s.role} · {m?.name ?? s.machineId}
                     </span>
-                    <span className="font-mono text-[10px] text-slate-500">{s.status}</span>
+                    <span className={`font-mono text-[10px] ${s.status === "error" ? "text-rose-400" : "text-slate-500"}`}>
+                      {s.status}
+                    </span>
                   </div>
                   {s.statusDetail && (
-                    <div className="mt-1 truncate text-[10px] text-amber-300/90">{s.statusDetail}</div>
+                    <div className={`mt-1 truncate text-[10px] ${s.status === "error" ? "text-rose-300" : "text-amber-300/90"}`}>
+                      {s.statusDetail}
+                    </div>
                   )}
                 </button>
               );
@@ -241,7 +347,7 @@ export function OpsConsole({
         {activeSession ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
                 <Bot className="h-4 w-4 text-rose-400 shrink-0" />
                 <span className="truncate text-sm font-semibold text-slate-100">
                   {activeSession.title}
@@ -249,14 +355,58 @@ export function OpsConsole({
                 <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-300">
                   {activeSession.provider} · {activeSession.role}
                 </span>
-                {activeSession.model && (
-                  <span className="hidden rounded bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-400 sm:inline">
-                    {activeSession.model}
-                  </span>
-                )}
               </div>
-              <div className="flex items-center gap-1.5">
-                {activeSession.status === "working" && (
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!readOnly && isLive && sessionModels.length > 0 && (
+                  <select
+                    value={activeSession.model || ""}
+                    onChange={(e) => void handleSwitchModel(e.target.value)}
+                    className="max-w-48 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200"
+                    title="Switch model mid-session"
+                  >
+                    {activeSession.model &&
+                      !sessionModels.some((m) => `${m.provider}/${m.id}` === activeSession.model) && (
+                        <option value={activeSession.model}>{activeSession.model}</option>
+                      )}
+                    {sessionModels.map((m) => {
+                      const slug = `${m.provider}/${m.id}`;
+                      return (
+                        <option key={slug} value={slug}>
+                          {slug}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+
+                {!readOnly && isLive && (
+                  <select
+                    value={activeSession.thinkingLevel || "medium"}
+                    onChange={(e) => void handleSwitchThinking(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-300"
+                    title="Thinking level"
+                  >
+                    {THINKING_LEVELS.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        think:{lvl}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {!readOnly && canResume && (
+                  <button
+                    disabled={sending}
+                    onClick={() => void handleResume()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-700/60 bg-emerald-950/40 px-2.5 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-900/40"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Resume
+                  </button>
+                )}
+
+                {!readOnly && activeSession.status === "working" && (
                   <button
                     onClick={() => apiFetch(`/api/sessions/${activeSession.id}/abort`, { method: "POST" })}
                     className="inline-flex items-center gap-1 rounded-lg border border-amber-700/60 bg-amber-950/30 px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-amber-900/40"
@@ -265,7 +415,8 @@ export function OpsConsole({
                     Abort
                   </button>
                 )}
-                {activeSession.status !== "stopped" && (
+
+                {!readOnly && activeSession.status !== "stopped" && (
                   <button
                     onClick={() => apiFetch(`/api/sessions/${activeSession.id}/stop`, { method: "POST" })}
                     className="inline-flex items-center gap-1 rounded-lg border border-rose-800/60 bg-rose-950/30 px-2.5 py-1 text-xs font-medium text-rose-300 hover:bg-rose-900/40"
@@ -321,6 +472,33 @@ export function OpsConsole({
                   );
                 }
 
+                if (m.kind === "error" || m.isError) {
+                  const isAuthErr = /401|credential|authentication_error|api[_ ]key/i.test(m.content);
+                  return (
+                    <div
+                      key={m.id}
+                      className="rounded-xl border border-rose-500/40 bg-rose-950/35 px-3.5 py-2.5 text-xs text-rose-200"
+                    >
+                      <div className="flex items-center gap-2 font-semibold text-rose-300">
+                        <AlertOctagon className="h-4 w-4 shrink-0" />
+                        <span>Error</span>
+                        <span className="ml-auto font-mono text-[10px] text-rose-400/70">
+                          {new Date(m.createdAt).toLocaleTimeString()}
+                        </span>
+                      </div>
+                      <pre className="mt-1.5 whitespace-pre-wrap font-mono text-xs text-rose-100">
+                        {m.content}
+                      </pre>
+                      {isAuthErr && (
+                        <div className="mt-2 rounded bg-black/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+                          Tip: Pick a different working model in the header dropdown above (e.g.{" "}
+                          <code>openai-codex/...</code> or spawn a <code>pi</code> session), or refresh your provider credentials.
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 const isUser = m.role === "user";
                 const isNotice = m.role === "system";
                 return (
@@ -338,7 +516,11 @@ export function OpsConsole({
                       <span>{m.role}</span>
                       <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
                     </div>
-                    <div className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</div>
+                    {m.role === "assistant" ? (
+                      <MarkdownContent text={m.content} />
+                    ) : (
+                      <div className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</div>
+                    )}
                   </div>
                 );
               })}
@@ -351,9 +533,9 @@ export function OpsConsole({
                     </div>
                   )}
                   {activeDelta.text && (
-                    <div className="whitespace-pre-wrap break-words text-slate-100">
-                      {activeDelta.text}
-                      <span className="ml-1 inline-block h-3 w-1.5 animate-pulse bg-emerald-400" />
+                    <div>
+                      <MarkdownContent text={activeDelta.text} />
+                      <span className="mt-1 inline-block h-3 w-1.5 animate-pulse bg-emerald-400" />
                     </div>
                   )}
                 </div>
@@ -380,17 +562,19 @@ export function OpsConsole({
                     }
                   }}
                   placeholder={
-                    activeSession.status === "stopped"
-                      ? "Session stopped — start a new session to continue"
-                      : activeSession.status === "working"
-                        ? "Send mid-turn steer..."
-                        : "Instruct operator (Enter to send, Shift+Enter newline)..."
+                    readOnly
+                      ? "Viewer role is read-only"
+                      : activeSession.status === "stopped"
+                        ? "Session stopped — click Resume above or start a new session"
+                        : activeSession.status === "working"
+                          ? "Send mid-turn steer..."
+                          : "Instruct operator (Enter to send, Shift+Enter newline)..."
                   }
-                  disabled={activeSession.status === "stopped" || sending}
+                  disabled={readOnly || activeSession.status === "stopped" || sending}
                   className="flex-1 resize-none rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100 outline-none focus:border-rose-500 disabled:opacity-50"
                 />
                 <button
-                  disabled={activeSession.status === "stopped" || sending || !promptInput.trim()}
+                  disabled={readOnly || activeSession.status === "stopped" || sending || !promptInput.trim()}
                   onClick={() => void handleSendPrompt(activeSession.status === "working")}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
                 >
@@ -409,22 +593,24 @@ export function OpsConsole({
               <code className="text-rose-300">pi</code> operator on any local or SSH Kali machine,
               or launch an automated recon-to-report pipeline.
             </p>
-            <div className="mt-4 flex gap-2">
-              <button
-                onClick={() => setShowNewSession(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New Agent Session
-              </button>
-              <button
-                onClick={() => setShowScanModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500"
-              >
-                <Play className="h-3.5 w-3.5" />
-                Launch Pipeline
-              </button>
-            </div>
+            {!readOnly && (
+              <div className="mt-4 flex gap-2">
+                <button
+                  onClick={() => setShowNewSession(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-slate-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Agent Session
+                </button>
+                <button
+                  onClick={() => setShowScanModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Launch Pipeline
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -456,7 +642,10 @@ export function OpsConsole({
                 Provider
                 <select
                   value={newProvider}
-                  onChange={(e) => setNewProvider(e.target.value as ProviderKind)}
+                  onChange={(e) => {
+                    setNewProvider(e.target.value as ProviderKind);
+                    setNewModel("");
+                  }}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
                 >
                   <option value="omp">omp (RPC)</option>
@@ -481,15 +670,48 @@ export function OpsConsole({
                 </select>
               </label>
               <label className="block text-xs text-slate-400">
-                Model (optional)
+                Thinking
+                <select
+                  value={newThinking}
+                  onChange={(e) => setNewThinking(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                >
+                  <option value="">default</option>
+                  {THINKING_LEVELS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="block text-xs text-slate-400">
+              Model {loadingModels ? "(loading...)" : `(${machineModels.length} available)`}
+              {machineModels.length > 0 ? (
+                <select
+                  value={newModel}
+                  onChange={(e) => setNewModel(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-slate-100"
+                >
+                  <option value="">Provider default</option>
+                  {machineModels.map((m) => {
+                    const slug = `${m.provider}/${m.id}`;
+                    return (
+                      <option key={slug} value={slug}>
+                        {slug}
+                      </option>
+                    );
+                  })}
+                </select>
+              ) : (
                 <input
                   value={newModel}
                   onChange={(e) => setNewModel(e.target.value)}
-                  placeholder="provider/model"
+                  placeholder="provider/model (optional)"
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
                 />
-              </label>
-            </div>
+              )}
+            </label>
             <label className="block text-xs text-slate-400">
               Initial Prompt (optional)
               <textarea
@@ -546,6 +768,41 @@ export function OpsConsole({
               >
                 Autonomous Planner Goal
               </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs text-slate-400">
+                Provider
+                <select
+                  value={newProvider}
+                  onChange={(e) => {
+                    setNewProvider(e.target.value as ProviderKind);
+                    setNewModel("");
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-slate-100"
+                >
+                  <option value="omp">omp</option>
+                  <option value="pi">pi</option>
+                </select>
+              </label>
+              <label className="block text-xs text-slate-400">
+                Model
+                <select
+                  value={newModel}
+                  onChange={(e) => setNewModel(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-slate-100"
+                >
+                  <option value="">Provider default</option>
+                  {machineModels.map((m) => {
+                    const slug = `${m.provider}/${m.id}`;
+                    return (
+                      <option key={slug} value={slug}>
+                        {slug}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
             </div>
 
             {!autonomousMode ? (

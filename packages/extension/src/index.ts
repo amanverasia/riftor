@@ -10,6 +10,7 @@ import {
   extractHostsFromCommand,
   isInfraHost,
   RECON_TASK_CHECKS,
+  stripWildcardPrefix,
   type AgentRole,
   type AssetKind,
   type EngagementSnapshot,
@@ -451,7 +452,8 @@ export default function riftorExtension(pi: ExtensionApi) {
       const flags = noiseFlags(profile);
       const shodanKey = process.env.SHODAN_API_KEY || "";
       const githubToken = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || "";
-      const t = shq(params.target);
+      const cleanTarget = stripWildcardPrefix(params.target);
+      const t = shq(cleanTarget);
 
       const commands: Record<string, string> = {
         subdomains: `( subfinder -d '${t}' -silent 2>/dev/null & curl -s --max-time 10 "https://crt.sh/?q=%25.${t}&output=json" 2>/dev/null | jq -r ".[].name_value" 2>/dev/null & wait ) | sort -u`,
@@ -496,7 +498,7 @@ export default function riftorExtension(pi: ExtensionApi) {
 
       // Best-effort asset ingestion on subdomain/url discoveries
       if (client.isConnected) {
-        const baseHost = params.target.replace(/^\*\./, "").toLowerCase();
+        const baseHost = cleanTarget.toLowerCase();
         const discoveredSubs = [...new Set(raw.match(/[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [])]
           .map((h) => h.toLowerCase())
           .filter((h) => h === baseHost || h.endsWith(`.${baseHost}`))

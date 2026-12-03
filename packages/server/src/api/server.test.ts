@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
+import { parseTailscaleStatusOutput } from "../network/tailscale.ts";
 
 const MOCK_SESSION_AGENT = `
 const readline = require("readline");
@@ -191,5 +192,375 @@ describe("Riftor Control Plane Server (REST + WS + MCP + Approvals)", () => {
     const msgs = srv.stores.listSessionMessages(session.id);
     expect(msgs.some((m) => m.content.includes("Approval: true"))).toBe(true);
     ws.close();
+  });
+});
+
+const MOCK_OMP_SHIM = `#!${process.execPath}
+const readline = require("readline");
+let curProvider = "openai-codex";
+let curModel = "gpt-5.4";
+let curThinking = "medium";
+
+process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1 }) + "\\n");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "get_state") {
+    process.stdout.write(JSON.stringify({
+      id: msg.id,
+      type: "response",
+      command: "get_state",
+      success: true,
+      data: { model: { provider: curProvider, id: curModel }, thinkingLevel: curThinking },
+    }) + "\\n");
+  } else if (msg.type === "get_available_models") {
+    process.stdout.write(JSON.stringify({
+      id: msg.id,
+      type: "response",
+      command: "get_available_models",
+      success: true,
+      data: {
+        models: [
+          { provider: "openai-codex", id: "gpt-5.4", name: "GPT-5.4", reasoning: true },
+          { provider: "deepseek", id: "deepseek-chat", name: "DeepSeek Chat", reasoning: false },
+        ],
+      },
+    }) + "\\n");
+  } else if (msg.type === "set_model") {
+    curProvider = msg.provider;
+    curModel = msg.modelId;
+    process.stdout.write(JSON.stringify({ id: msg.id, type: "response", command: "set_model", success: true, data: {} }) + "\\n");
+  } else if (msg.type === "set_thinking_level") {
+    curThinking = msg.level;
+    process.stdout.write(JSON.stringify({ id: msg.id, type: "response", command: "set_thinking_level", success: true, data: {} }) + "\\n");
+  } else if (msg.type === "get_session_stats") {
+    process.stdout.write(JSON.stringify({ id: msg.id, type: "response", command: "get_session_stats", success: true, data: { cost: { total: 0 } } }) + "\\n");
+  } else if (msg.type === "prompt") {
+    process.stdout.write(JSON.stringify({ id: msg.id, type: "response", command: "prompt", success: true, data: {} }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "agent_start" }) + "\\n");
+    const text = String(msg.message || "");
+    if (text.includes("FORCE_401_ERROR")) {
+      process.stdout.write(JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [],
+          provider: "opencode-go",
+          model: "deepseek-v4.1-flash",
+          stopReason: "error",
+          errorStatus: 401,
+          errorMessage: "401 Invalid credential (type=authentication_error)",
+        },
+      }) + "\\n");
+    } else {
+      const hasContinue = process.argv.includes("--continue");
+      process.stdout.write(JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "OK continued=" + hasContinue }],
+        },
+      }) + "\\n");
+    }
+    process.stdout.write(JSON.stringify({ type: "agent_end", messages: [] }) + "\\n");
+  }
+});
+`;
+
+describe("Riftor P0 Fixes & Tailscale Multi-User Access", () => {
+  let tmpDir: string;
+  let mockOmpPath: string;
+  let srv: RiftorServerHandle;
+
+  beforeAll(async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), "riftor-p0-test-"));
+    mockOmpPath = join(tmpDir, "mock-omp.cjs");
+    writeFileSync(mockOmpPath, MOCK_OMP_SHIM, "utf8");
+    chmodSync(mockOmpPath, 0o755);
+
+    srv = await startRiftorServer({ dataDir: tmpDir, port: 0, bindMode: "tailscale" });
+    const local = srv.stores.getMachine("mch_local")!;
+    srv.stores.upsertLocalMachine({
+      ...local.capabilities,
+      providers: { ...local.capabilities.providers, omp: mockOmpPath },
+    });
+  });
+
+  afterAll(() => {
+    srv.stop();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  async function apiWithToken(path: string, token: string, init: RequestInit = {}) {
+    return await fetch(`${srv.url}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        ...(init.headers ?? {}),
+      },
+    });
+  }
+
+  test("surfaces provider errors, normalizes wildcard target, and halts scan pipeline chaining", async () => {
+    const engRes = await apiWithToken("/api/engagements", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Pipeline Halt Eng",
+        scope: { target: "*.vuln.example.com", inScope: ["*.vuln.example.com"], outOfScope: [], mode: "strict" },
+      }),
+    });
+    expect(engRes.status).toBe(201);
+    const { engagement } = (await engRes.json()) as { engagement: { id: string } };
+
+    const scanRes = await apiWithToken(`/api/engagements/${engagement.id}/scans`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        target: "*.vuln.example.com",
+        scanType: "baseline",
+        machineId: "mch_local",
+        provider: "omp",
+        customInstructions: "FORCE_401_ERROR",
+      }),
+    });
+    expect(scanRes.status).toBe(201);
+    const { goalId, reconSession } = (await scanRes.json()) as {
+      goalId: string;
+      reconSession: { id: string; title: string };
+    };
+    expect(reconSession.title).toBe("Recon: vuln.example.com");
+
+    // Wait for recon session to finish with error
+    let curStatus = "";
+    for (let i = 0; i < 40; i++) {
+      const ses = srv.stores.getSession(reconSession.id);
+      curStatus = ses?.status ?? "";
+      if (curStatus === "error") break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(curStatus).toBe("error");
+
+    const msgs = srv.stores.listSessionMessages(reconSession.id);
+    expect(msgs.some((m) => m.kind === "error" && m.content.includes("401 Invalid credential"))).toBe(true);
+
+    // Wait briefly to confirm downstream tester session is NOT spawned
+    await new Promise((r) => setTimeout(r, 150));
+    const sessions = srv.stores.listSessions(engagement.id);
+    expect(sessions).toHaveLength(1);
+
+    const nodes = srv.stores.listExploration(engagement.id);
+    const goal = nodes.find((n) => n.id === goalId);
+    expect(goal?.status).toBe("blocked");
+  });
+
+  test("persists sessionDir, discovers models, switches model/thinking live, and supports stop + resume", async () => {
+    const modelsRes = await apiWithToken(
+      "/api/machines/mch_local/models?provider=omp&refresh=true",
+      srv.config.authToken,
+    );
+    expect(modelsRes.status).toBe(200);
+    const modelsJson = (await modelsRes.json()) as { models: Array<{ provider: string; id: string }> };
+    expect(modelsJson.models).toHaveLength(2);
+    expect(modelsJson.models[0]?.id).toBe("gpt-5.4");
+
+    const engRes = await apiWithToken("/api/engagements", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Resume Test Eng",
+        scope: { target: "resume.test", inScope: ["resume.test"], outOfScope: [], mode: "strict" },
+      }),
+    });
+    const { engagement } = (await engRes.json()) as { engagement: { id: string } };
+
+    const sesRes = await apiWithToken("/api/sessions", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({
+        engagementId: engagement.id,
+        machineId: "mch_local",
+        provider: "omp",
+        role: "operator",
+        title: "Resumable Session",
+      }),
+    });
+    expect(sesRes.status).toBe(201);
+    const { session } = (await sesRes.json()) as { session: { id: string; sessionDir?: string } };
+    expect(session.sessionDir).toBeDefined();
+    expect(existsSync(session.sessionDir!)).toBe(true);
+
+    const modelSwitch = await apiWithToken(`/api/sessions/${session.id}/model`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ provider: "deepseek", modelId: "deepseek-chat" }),
+    });
+    expect(modelSwitch.status).toBe(200);
+    const swJson = (await modelSwitch.json()) as { session: { model: string } };
+    expect(swJson.session.model).toBe("deepseek/deepseek-chat");
+
+    const thinkSwitch = await apiWithToken(`/api/sessions/${session.id}/thinking`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ level: "high" }),
+    });
+    expect(thinkSwitch.status).toBe(200);
+    const thJson = (await thinkSwitch.json()) as { session: { thinkingLevel: string } };
+    expect(thJson.session.thinkingLevel).toBe("high");
+
+    const stopRes = await apiWithToken(`/api/sessions/${session.id}/stop`, srv.config.authToken, {
+      method: "POST",
+    });
+    expect(stopRes.status).toBe(200);
+    expect(srv.stores.getSession(session.id)?.status).toBe("stopped");
+
+    const resumeRes = await apiWithToken(`/api/sessions/${session.id}/resume`, srv.config.authToken, {
+      method: "POST",
+    });
+    expect(resumeRes.status).toBe(200);
+
+    const promptRes = await apiWithToken(`/api/sessions/${session.id}/prompt`, srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ message: "hello after resume" }),
+    });
+    expect(promptRes.status).toBe(200);
+
+    let resumedReply = false;
+    for (let i = 0; i < 40; i++) {
+      if (srv.stores.listSessionMessages(session.id).some((m) => m.content.includes("OK continued=true"))) {
+        resumedReply = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(resumedReply).toBe(true);
+  });
+
+  test("enforces multi-user scoped RBAC tokens, engagement isolation, /mcp blocking, and revocation", async () => {
+    const meRes = await apiWithToken("/api/auth/me", srv.config.authToken);
+    expect(meRes.status).toBe(200);
+    const meJson = (await meRes.json()) as { principal: { isMaster: boolean; role: string } };
+    expect(meJson.principal.isMaster).toBe(true);
+    expect(meJson.principal.role).toBe("admin");
+
+    const engARes = await apiWithToken("/api/engagements", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ name: "Eng A", scope: { target: "a.test", inScope: ["a.test"], outOfScope: [], mode: "strict" } }),
+    });
+    const engA = ((await engARes.json()) as { engagement: { id: string } }).engagement;
+
+    const engBRes = await apiWithToken("/api/engagements", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ name: "Eng B", scope: { target: "b.test", inScope: ["b.test"], outOfScope: [], mode: "strict" } }),
+    });
+    const engB = ((await engBRes.json()) as { engagement: { id: string } }).engagement;
+
+    const viewerCreate = await apiWithToken("/api/access/tokens", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ label: "alice-viewer", role: "viewer" }),
+    });
+    expect(viewerCreate.status).toBe(201);
+    const { record: viewerRec, rawToken: viewerTok } = (await viewerCreate.json()) as {
+      record: { id: string; role: string };
+      rawToken: string;
+    };
+
+    expect((await apiWithToken("/api/state", viewerTok)).status).toBe(200);
+    expect(
+      (
+        await apiWithToken("/api/engagements", viewerTok, {
+          method: "POST",
+          body: JSON.stringify({ name: "Blocked", scope: { target: "x.test", inScope: ["x.test"], outOfScope: [], mode: "strict" } }),
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await apiWithToken("/api/access/tokens", viewerTok, {
+          method: "POST",
+          body: JSON.stringify({ label: "escalate", role: "admin" }),
+        })
+      ).status,
+    ).toBe(403);
+
+    const opCreate = await apiWithToken("/api/access/tokens", srv.config.authToken, {
+      method: "POST",
+      body: JSON.stringify({ label: "bob-op-engA", role: "operator", engagementId: engA.id }),
+    });
+    expect(opCreate.status).toBe(201);
+    const { rawToken: opTok } = (await opCreate.json()) as { rawToken: string };
+
+    const opStateRes = await apiWithToken("/api/state", opTok);
+    expect(opStateRes.status).toBe(200);
+    const opState = (await opStateRes.json()) as { engagements: Array<{ id: string }> };
+    expect(opState.engagements.map((e) => e.id)).toEqual([engA.id]);
+
+    expect((await apiWithToken(`/api/engagements/${engA.id}/assets`, opTok)).status).toBe(200);
+    expect((await apiWithToken(`/api/engagements/${engB.id}/assets`, opTok)).status).toBe(403);
+    expect(
+      (
+        await apiWithToken("/mcp", opTok, {
+          method: "POST",
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        })
+      ).status,
+    ).toBe(403);
+
+    const revokeRes = await apiWithToken(`/api/access/tokens/${viewerRec.id}`, srv.config.authToken, {
+      method: "DELETE",
+    });
+    expect(revokeRes.status).toBe(200);
+    expect((await apiWithToken("/api/auth/me", viewerTok)).status).toBe(401);
+  });
+
+  test("parses tailscale status --json with leading warning banners", () => {
+    const sample = [
+      'Warning: client version "1.104.6" != tailscaled server version "1.104.5"',
+      JSON.stringify({
+        BackendState: "Running",
+        Self: {
+          HostName: "macbookairm1",
+          DNSName: "macbook-old.goblin-ruffe.ts.net.",
+          TailscaleIPs: ["100.67.211.24", "fd7a:115c:a1e0::1"],
+          OS: "macOS",
+          Capabilities: ["https://tailscale.com/cap/https"],
+        },
+        Peer: {
+          p1: {
+            ID: "n1",
+            HostName: "kali",
+            DNSName: "office-kali.goblin-ruffe.ts.net.",
+            OS: "linux",
+            TailscaleIPs: ["100.74.214.55"],
+            Online: true,
+            Tags: ["tag:redteam"],
+          },
+          p2: {
+            ID: "n2",
+            HostName: "archived-box",
+            DNSName: "archived-box.goblin-ruffe.ts.net.",
+            OS: "linux",
+            TailscaleIPs: ["100.88.1.2"],
+            Online: false,
+            Tags: [],
+          },
+        },
+      }),
+    ].join("\n");
+
+    const parsed = parseTailscaleStatusOutput(
+      sample,
+      4777,
+      "tailscale",
+      "https://macbook-old.goblin-ruffe.ts.net",
+    );
+    expect(parsed.running).toBe(true);
+    expect(parsed.self?.dnsName).toBe("macbook-old.goblin-ruffe.ts.net");
+    expect(parsed.self?.httpsCapable).toBe(true);
+    expect(parsed.peers).toHaveLength(2);
+    expect(parsed.peers[0]?.hostName).toBe("kali");
+    expect(parsed.peers[0]?.online).toBe(true);
+    expect(parsed.reachableUrls).toEqual({
+      local: "http://127.0.0.1:4777",
+      tailscaleIp: "http://100.67.211.24:4777",
+      tailscaleDns: "http://macbook-old.goblin-ruffe.ts.net:4777",
+      serve: "https://macbook-old.goblin-ruffe.ts.net",
+    });
   });
 });

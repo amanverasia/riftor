@@ -9,8 +9,10 @@ import {
   isInfraHost,
   isIp,
   isIpInCidr,
+  isTailscaleOrLoopbackIp,
   matchesScopeEntry,
   normalizeHost,
+  stripWildcardPrefix,
 } from "./scopeMatcher.ts";
 import { DEFAULT_METHODOLOGY_ITEMS } from "./methodologyDefault.ts";
 
@@ -99,5 +101,25 @@ describe("scopeMatcher", () => {
 
   test("includes 67 methodology checklist items", () => {
     expect(DEFAULT_METHODOLOGY_ITEMS.length).toBeGreaterThanOrEqual(66);
+  });
+
+  test("strips wildcard prefixes for CLI recon tools", () => {
+    expect(stripWildcardPrefix("*.silveroakuni.ac.in")).toBe("silveroakuni.ac.in");
+    expect(stripWildcardPrefix("https://*.Example.COM:8443/path")).toBe("example.com");
+    expect(stripWildcardPrefix("api.example.com")).toBe("api.example.com");
+  });
+
+  test("validates loopback and Tailscale CGNAT/ULA source IPs", () => {
+    expect(isTailscaleOrLoopbackIp("127.0.0.1")).toBe(true);
+    expect(isTailscaleOrLoopbackIp("::1")).toBe(true);
+    expect(isTailscaleOrLoopbackIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isTailscaleOrLoopbackIp("100.67.211.24")).toBe(true);
+    expect(isTailscaleOrLoopbackIp("::ffff:100.127.255.1")).toBe(true);
+    expect(isTailscaleOrLoopbackIp("fd7a:115c:a1e0::f036:d318")).toBe(true);
+
+    expect(isTailscaleOrLoopbackIp("100.63.255.255")).toBe(false);
+    expect(isTailscaleOrLoopbackIp("100.128.0.1")).toBe(false);
+    expect(isTailscaleOrLoopbackIp("192.168.0.70")).toBe(false);
+    expect(isTailscaleOrLoopbackIp("8.8.8.8")).toBe(false);
   });
 });

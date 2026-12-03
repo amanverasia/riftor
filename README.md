@@ -9,7 +9,8 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 ## Core Capabilities
 
 - **Multi-Machine Control Plane:** Run agents on your local workstation and remote SSH Kali boxes simultaneously. Riftor probes remote toolchains (`omp`, `pi`, `nmap`, `subfinder`, `nuclei`, `ffuf`, `httpx`, etc.), stages a single zero-dependency extension bundle (`riftor-extension.mjs`) over SSH, and connects remote agents back via encrypted SSH `-R` reverse tunnels.
-- **Interactive Ops + Autonomous Pipelines:** Chat/steer live `operator`, `planner`, `recon`, `tester`, and `analyst` sessions via Web UI or `riftor attach`, or launch one-click `quick` / `baseline` / `full` pipelines and autonomous Exploration Graph goals.
+- **Interactive Ops + Autonomous Pipelines:** Chat/steer live `operator`, `planner`, `recon`, `tester`, and `analyst` sessions via Web UI or `riftor attach`, with Markdown + code-block rendering, durable `--session-dir` **Session Resume**, live model/thinking switching, explicit provider error surfacing, wildcard (`*.`) target normalization, and automated failure halting on `quick` / `baseline` / `full` pipelines.
+- **Tailscale Remote & Multi-User RBAC:** Expose Mission Control strictly to your Tailnet (`--tailscale`, with optional `--serve` HTTPS) and issue scoped multi-user access tokens (`admin` / `operator` / `viewer`, optional engagement restriction & expiry) from the CLI or **Tailscale & Access** tab.
 - **Hard Scope & Dangerous Command Gates:** Boundary-anchored host/wildcard/CIDR matching intercepts both `bash` commands and `caido_*` senders before execution. Out-of-scope, strict unlisted hosts, and destructive/flood commands pause and surface interactive Approval Cards in Mission Control (and `riftor approvals`).
 - **Dual-Graph Asset & Exploration Tracking:** Shared **Asset Graph** (`root_domain`, `subdomain`, `ip`, `cidr`, `service`, `app`, `endpoint`, `parameter`) with coverage states (`untested`, `in_progress`, `tested`, `out_of_scope`) + per-engagement **Exploration Graph** (`goal`, `intent`, `fact`, `finding`, `hint`).
 - **Evidence Receipts & Reports:** Every HTTP exchange, Caido request, and PoC artifact is linked into a SHA-256 hash chain per engagement (`verifyEvidenceChain`). Export reports as **Markdown**, **HackerOne**, **JSON**, or **SARIF 2.1.0**.
@@ -32,10 +33,33 @@ bun run riftor start
 `riftor start` boots the Control Plane on `http://127.0.0.1:4777`, generates a private operator token in `~/.riftor/config.json` (`0600`), probes local tools/providers, and prints your tokenized Mission Control URL:
 
 ```text
-Mission Control: http://127.0.0.1:4777/#token=<operator-token>
+Local URL: http://127.0.0.1:4777/#token=<operator-token>
 ```
 
 The Web UI strips the `#token=` fragment immediately via `history.replaceState` after saving it locally.
+
+---
+
+## Remote Access Over Tailscale & Multi-User Tokens
+
+Start Riftor bound for your Tailnet (rejecting non-Tailscale/non-loopback source IPs with HTTP `403`):
+
+```bash
+bun run riftor start --tailscale
+# Optional: also publish HTTPS via `tailscale serve`
+bun run riftor start --tailscale --serve
+```
+
+Mint scoped pairing links for teammates (`admin`, `operator`, or read-only `viewer`, optionally pinned to one engagement):
+
+```bash
+bun run riftor share create alice --role operator --engagement <eng_id> --expires-hours 48
+bun run riftor share list
+bun run riftor share revoke <tok_id>
+bun run riftor tailscale
+```
+
+Online Tailscale peers also appear inside the **Machines** tab with one-click `+ Add SSH` worker prefill.
 
 ---
 
@@ -65,8 +89,12 @@ Riftor never embeds API keys in source code. Configure optional integrations eit
 ## CLI Reference
 
 ```text
-riftor start [--port 4777] [--host 127.0.0.1] [--data-dir ~/.riftor] [--no-open]
+riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
 riftor status
+riftor tailscale
+riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
+riftor share list
+riftor share revoke <tokenId>
 riftor engagements list
 riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
 riftor machines list

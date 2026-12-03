@@ -1,10 +1,12 @@
 import type { Database } from "bun:sqlite";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   DEFAULT_METHODOLOGY_ITEMS,
   normalizeHost,
+  type AccessRole,
+  type AccessTokenRecord,
   type AgentRole,
   type AgentSession,
   type ApprovalKind,
@@ -13,6 +15,7 @@ import {
   type Asset,
   type AssetCoverageStatus,
   type AssetKind,
+  type AuthPrincipal,
   type Engagement,
   type EngagementNote,
   type EngagementSnapshot,
@@ -988,6 +991,7 @@ export class RiftorStores {
     model?: string;
     thinkingLevel?: string;
     workdir: string;
+    sessionDir?: string;
     parentSessionId?: string;
     intentNodeId?: string;
   }): AgentSession {
@@ -995,8 +999,8 @@ export class RiftorStores {
     const ts = nowIso();
     this.db
       .query(
-        `INSERT INTO sessions (id, engagement_id, machine_id, provider, role, title, model, thinking_level, workdir, status, parent_session_id, intent_node_id, cost_usd, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, 0, ?, ?)`,
+        `INSERT INTO sessions (id, engagement_id, machine_id, provider, role, title, model, thinking_level, workdir, session_dir, status, parent_session_id, intent_node_id, cost_usd, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, 0, ?, ?)`,
       )
       .run(
         id,
@@ -1008,6 +1012,7 @@ export class RiftorStores {
         input.model ?? null,
         input.thinkingLevel ?? null,
         input.workdir,
+        input.sessionDir ?? null,
         input.parentSessionId ?? null,
         input.intentNodeId ?? null,
         ts,
@@ -1018,23 +1023,47 @@ export class RiftorStores {
 
   updateSessionState(
     id: string,
-    patch: Partial<{ status: SessionStatus; statusDetail: string | null; model: string; costUsd: number }>,
+    patch: Partial<{
+      status: SessionStatus;
+      statusDetail: string | null;
+      model: string;
+      thinkingLevel: string;
+      sessionDir: string;
+      costUsd: number;
+    }>,
   ): AgentSession | null {
     const cur = this.getSession(id);
     if (!cur) return null;
     this.db
       .query(
-        `UPDATE sessions SET status = ?, status_detail = ?, model = ?, cost_usd = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE sessions SET status = ?, status_detail = ?, model = ?, thinking_level = ?, session_dir = ?, cost_usd = ?, updated_at = ? WHERE id = ?`,
       )
       .run(
         patch.status ?? cur.status,
         patch.statusDetail === null ? null : (patch.statusDetail ?? cur.statusDetail ?? null),
         patch.model ?? cur.model ?? null,
+        patch.thinkingLevel ?? cur.thinkingLevel ?? null,
+        patch.sessionDir ?? cur.sessionDir ?? null,
         patch.costUsd ?? cur.costUsd,
         nowIso(),
         id,
       );
     return this.getSession(id);
+  }
+
+  reconcileStaleOnStartup(): void {
+    const ts = nowIso();
+    this.db
+      .query(
+        `UPDATE sessions SET status = 'stopped', status_detail = 'Server restarted — click Resume to continue', updated_at = ?
+         WHERE status IN ('starting', 'working', 'blocked')`,
+      )
+      .run(ts);
+    this.db
+      .query(
+        `UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'`,
+      )
+      .run(ts);
   }
 
   deleteSession(id: string): boolean {
@@ -1120,6 +1149,7 @@ export class RiftorStores {
       model: r.model ? String(r.model) : undefined,
       thinkingLevel: r.thinking_level ? String(r.thinking_level) : undefined,
       workdir: String(r.workdir),
+      sessionDir: r.session_dir ? String(r.session_dir) : undefined,
       status: String(r.status) as SessionStatus,
       statusDetail: r.status_detail ? String(r.status_detail) : undefined,
       parentSessionId: r.parent_session_id ? String(r.parent_session_id) : undefined,
@@ -1220,6 +1250,97 @@ export class RiftorStores {
       responseValue: r.response_value_json ? parseJson<unknown>(String(r.response_value_json), undefined) : undefined,
       createdAt: String(r.created_at),
       resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+    };
+  }
+
+  // ─── Scoped Access Tokens (Multi-User Tailscale Sharing) ───────────────────
+
+  listAccessTokens(): AccessTokenRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM access_tokens ORDER BY created_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAccessToken(r));
+  }
+
+  createAccessToken(input: {
+    label: string;
+    role: AccessRole;
+    engagementId?: string;
+    expiresInHours?: number;
+  }): { record: AccessTokenRecord; rawToken: string } {
+    const id = `tok_${randomUUID().slice(0, 8)}`;
+    const rawToken = `rft_${randomBytes(24).toString("hex")}`;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenPrefix = rawToken.slice(0, 12);
+    const createdAt = nowIso();
+    const expiresAt =
+      input.expiresInHours && input.expiresInHours > 0
+        ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
+        : null;
+
+    this.db
+      .query(
+        `INSERT INTO access_tokens (id, label, role, engagement_id, token_hash, token_prefix, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.label.trim() || "shared-user",
+        input.role,
+        input.engagementId ?? null,
+        tokenHash,
+        tokenPrefix,
+        createdAt,
+        expiresAt,
+      );
+
+    const row = this.db.query("SELECT * FROM access_tokens WHERE id = ?").get(id) as Record<string, unknown>;
+    return { record: this.mapAccessToken(row), rawToken };
+  }
+
+  verifyAccessToken(rawToken: string): AuthPrincipal | null {
+    if (!rawToken || !rawToken.startsWith("rft_")) return null;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const row = this.db
+      .query("SELECT * FROM access_tokens WHERE token_hash = ?")
+      .get(tokenHash) as Record<string, unknown> | null;
+    if (!row) return null;
+    if (row.revoked_at) return null;
+    if (row.expires_at && new Date(String(row.expires_at)).getTime() < Date.now()) {
+      return null;
+    }
+
+    this.db
+      .query("UPDATE access_tokens SET last_used_at = ? WHERE id = ?")
+      .run(nowIso(), String(row.id));
+
+    return {
+      isMaster: false,
+      role: String(row.role) as AccessRole,
+      label: String(row.label),
+      engagementId: row.engagement_id ? String(row.engagement_id) : undefined,
+      tokenId: String(row.id),
+    };
+  }
+
+  revokeAccessToken(id: string): boolean {
+    const res = this.db
+      .query("UPDATE access_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(nowIso(), id);
+    return res.changes > 0;
+  }
+
+  private mapAccessToken(r: Record<string, unknown>): AccessTokenRecord {
+    return {
+      id: String(r.id),
+      label: String(r.label),
+      role: String(r.role) as AccessRole,
+      engagementId: r.engagement_id ? String(r.engagement_id) : undefined,
+      tokenPrefix: String(r.token_prefix),
+      createdAt: String(r.created_at),
+      expiresAt: r.expires_at ? String(r.expires_at) : undefined,
+      lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
+      revokedAt: r.revoked_at ? String(r.revoked_at) : undefined,
     };
   }
 }

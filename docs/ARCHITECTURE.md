@@ -45,8 +45,8 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 +-------------------------------+   +---------------------------+
 ```
 
-1. **Isolated Extension Injection:** Every `omp` or `pi` session launches with `--mode rpc --no-session --no-extensions -e <riftor-extension.mjs>`. User-global extensions never interfere, and the extension bundle contains zero external npm dependencies so it executes identically under Bun (`omp`), Node (`pi`), and minimal remote Linux hosts.
-2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/delegate` verify engagement ownership; operator-level mutations (deleting machines, modifying other engagements, reading secrets metadata) require the master operator token.
+1. **Durable Extension Injection & Session Resume:** Every `omp` or `pi` session launches with `--mode rpc --session-dir <sessionDir> --no-extensions -e <riftor-extension.mjs>` (and appends `--continue` when resumed via `resumeSession`). User-global extensions never interfere, zero external npm dependencies are required in the bundle, and live sessions support dynamic model & thinking switching (`set_model` / `set_thinking_level`). Provider errors (`stopReason === "error"` / `errorMessage`) are persisted as `error` session messages and transition the session to `status: "error"`.
+2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/delegate` verify engagement ownership; operator-level mutations (deleting machines, modifying other engagements, reading secrets metadata) require an operator/admin token.
 3. **Encrypted SSH Reverse Tunnel (`-R`):** Remote SSH workers never require opening inbound firewall ports on the workstation. `buildSshRpcLaunch` attaches `-R 127.0.0.1:<remoteTunnelPort>:127.0.0.1:<localServerPort>` and sets `RIFTOR_API_URL=http://127.0.0.1:<remoteTunnelPort>`.
 
 ---
@@ -55,11 +55,11 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 
 Riftor stores two complementary structures in SQLite (`packages/server/src/db/database.ts`):
 
-1. **Asset Graph (`assets`):** Deduplicated per `(engagement_id, kind, normalized_value)` with optional `parent_asset_id` links and `coverage_status` (`untested`, `in_progress`, `tested`, `out_of_scope`). Recon tools automatically ingest discovered subdomains.
+1. **Asset Graph (`assets`):** Deduplicated per `(engagement_id, kind, normalized_value)` with optional `parent_asset_id` links and `coverage_status` (`untested`, `in_progress`, `tested`, `out_of_scope`). Recon tools automatically ingest discovered subdomains after normalizing leading `*.` wildcard prefixes.
 2. **Exploration Graph (`exploration_nodes`):** Tracks `goal`, `intent`, `fact`, `finding`, and `hint` nodes with status (`open`, `in_progress`, `completed`, `proven`, `blocked`), parent lineage, assigned session, and `anchor_asset_ids`.
 
 `EngagementOrchestrator` supports:
-- **Pipeline Scans (`quick`, `baseline`, `full`):** Spawns `recon`, chains `tester` on idle, and chains `analyst` to deduplicate findings and write reports.
+- **Pipeline Scans (`quick`, `baseline`, `full`):** Spawns `recon`, chains `tester` on idle, and chains `analyst` to deduplicate findings and write reports — halting downstream phases and marking the goal/intent node `blocked` whenever an upstream phase ends with an error (`result.ok === false`).
 - **Autonomous Goal Loop:** Spawns a `planner` session that inspects both graphs, creates `intent` nodes, and delegates parallel workers via `riftor_delegate` until `prove_goal`.
 
 ---
@@ -67,7 +67,7 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
 ## Trust Boundaries & Guardrails
 
 1. **Boundary-Anchored Scope Matching (`scopeMatcher.ts`):**
-   - Strips scheme, userinfo, path, query, fragment, ports, and trailing dots (`normalizeHost`).
+   - Strips scheme, userinfo, path, query, fragment, ports, and trailing dots (`normalizeHost`), plus leading `*.` wildcard prefixes (`stripWildcardPrefix`) before passing domains to recon CLIs.
    - Validates IPv4 octets (`0..255`) and CIDR prefix masks (`0..32`), and evaluates `outOfScope` rules **before** `inScope`.
    - Exempts well-known OSINT infrastructure (`crt.sh`, `api.shodan.io`, `web.archive.org`, etc.) and ignores shell variables (`$HOST`) and local filenames (e.g. `scope.md`, `report.json`) in command extraction.
 2. **Interactive Approval Bridge (`tool_call` -> `extension_ui_request`):**
@@ -79,3 +79,6 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
    - Every record inserted into `evidence` computes `sha256(JSON([prev_hash, id, engagementId, ..., createdAt]))` starting from `GENESIS`. `verifyEvidenceChain` recomputes every link to detect post-hoc edits.
 5. **Secret Isolation:**
    - Operator tokens live in `<dataDir>/config.json` (`0600`) and external tokens (`CAIDO_TOKEN`, `SHODAN_API_KEY`, `GITHUB_TOKEN`) live in `<dataDir>/secrets.json` (`0600`) or environment variables — never hardcoded in source or exposed over REST.
+6. **Tailscale Access Guard & Scoped RBAC:**
+   - `--tailscale` sets `bindMode: "tailscale"` (`0.0.0.0`), enforcing `isTailscaleOrLoopbackIp` (`127.0.0.0/8`, `::1`, Tailscale CGNAT `100.64.0.0/10`, and ULA `fd7a:115c:a1e0::/48`) on every HTTP and WebSocket request, with optional `tailscale serve` HTTPS termination (`--serve` / `/api/tailscale/serve`).
+   - Multi-user `access_tokens` store only SHA-256 token digests (`token_hash`) with `role` (`admin` / `operator` / `viewer`), optional `engagement_id` pinning, `expires_at`, and `revoked_at`. REST routes, WebSocket snapshots, and WS broadcasts filter by `principal.engagementId`, viewers are restricted to read-only requests, engagement-scoped tokens cannot call global `/mcp`, and token/machine/secret management requires `admin`.

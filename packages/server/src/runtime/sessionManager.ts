@@ -1,10 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type {
   AgentRole,
   AgentSession,
   ApprovalKind,
   ApprovalRequest,
+  AvailableModel,
+  Engagement,
+  Machine,
   ProviderKind,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
@@ -13,7 +17,7 @@ import { loadSecrets } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { AcpClient } from "./acpClient.ts";
 import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
-import { buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
+import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
 
 export interface SessionTokenContext {
   sessionId: string;
@@ -33,8 +37,12 @@ export interface CreateSessionInput {
   initialPrompt?: string;
   parentSessionId?: string;
   intentNodeId?: string;
-  // Optional test override for spawning mock RPC binaries
   customCommand?: { command: string; args: string[] };
+}
+
+export interface SessionTurnResult {
+  ok: boolean;
+  error?: string;
 }
 
 interface LiveRuntime {
@@ -42,7 +50,11 @@ interface LiveRuntime {
   piClient?: PiRpcClient;
   acpClient?: AcpClient;
   sessionToken: string;
-  idleListeners: Array<() => void>;
+  stopped?: boolean;
+  lastTurnError: string | null;
+  completedTurns: number;
+  lastCompletedResult: SessionTurnResult | null;
+  idleListeners: Array<(res: SessionTurnResult) => void>;
 }
 
 function extractTextFromAgentMessage(msg: unknown): { text: string; thinking: string; role: string } {
@@ -84,7 +96,9 @@ export class SessionManager {
   private readonly runtimes = new Map<string, LiveRuntime>();
   private readonly sessionTokens = new Map<string, SessionTokenContext>();
   private readonly pendingUiToApproval = new Map<string, string>();
+  private readonly modelCache = new Map<string, { fetchedAt: number; models: AvailableModel[] }>();
   private actualServerPort: number;
+  private shuttingDown = false;
 
   constructor(
     private readonly stores: RiftorStores,
@@ -105,7 +119,7 @@ export class SessionManager {
   private resolveMachineAndBinary(
     machineId: string | undefined,
     provider: ProviderKind,
-  ): { machineId: string; binary: string } {
+  ): { machine: Machine; binary: string } {
     const machines = this.stores.listMachines();
     const chosen =
       (machineId ? machines.find((m) => m.id === machineId) : undefined) ??
@@ -121,7 +135,7 @@ export class SessionManager {
           ? providers.pi || "pi"
           : providers.omp || providers.pi || "omp";
 
-    return { machineId: chosen.id, binary };
+    return { machine: chosen, binary };
   }
 
   async createSession(input: CreateSessionInput): Promise<AgentSession> {
@@ -130,31 +144,76 @@ export class SessionManager {
 
     const provider: ProviderKind = input.provider ?? "omp";
     const role: AgentRole = input.role ?? "operator";
-    const { machineId, binary } = this.resolveMachineAndBinary(input.machineId, provider);
-    const machine = this.stores.getMachine(machineId)!;
+    const { machine, binary } = this.resolveMachineAndBinary(input.machineId, provider);
     const workdir =
       input.workdir ||
       (machine.kind === "ssh" ? machine.remoteWorkdir || `/tmp/riftor/${engagement.slug}` : engagement.workdir);
 
+    const sessionId = `ses_${randomUUID().slice(0, 8)}`;
+    const sessionDir =
+      machine.kind === "ssh"
+        ? `~/.riftor/sessions/${sessionId}`
+        : join(this.config.dataDir, "sessions", sessionId);
+
     const session = this.stores.createSessionRecord({
+      id: sessionId,
       engagementId: engagement.id,
-      machineId,
+      machineId: machine.id,
       provider,
       role,
       title: input.title || `${role} (${machine.name})`,
       model: input.model,
       thinkingLevel: input.thinkingLevel,
       workdir,
+      sessionDir,
       parentSessionId: input.parentSessionId,
       intentNodeId: input.intentNodeId,
     });
     this.wsHub.broadcast({ type: "session.updated", session });
 
+    return await this.launchRuntime(session, engagement, machine, binary, {
+      continueSession: false,
+      initialPrompt: input.initialPrompt,
+      customCommand: input.customCommand,
+    });
+  }
+
+  async resumeSession(sessionId: string): Promise<AgentSession> {
+    const session = this.stores.getSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (this.runtimes.has(sessionId)) return session;
+
+    const engagement = this.stores.getEngagement(session.engagementId);
+    if (!engagement) throw new Error(`Engagement not found: ${session.engagementId}`);
+    const { machine, binary } = this.resolveMachineAndBinary(session.machineId, session.provider);
+
+    const updated = this.stores.updateSessionState(session.id, {
+      status: "starting",
+      statusDetail: "Resuming session...",
+    })!;
+    this.wsHub.broadcast({ type: "session.updated", session: updated });
+
+    return await this.launchRuntime(updated, engagement, machine, binary, {
+      continueSession: true,
+    });
+  }
+
+  private async launchRuntime(
+    session: AgentSession,
+    engagement: Engagement,
+    machine: Machine,
+    binary: string,
+    opts: {
+      continueSession: boolean;
+      initialPrompt?: string;
+      customCommand?: { command: string; args: string[] };
+    },
+  ): Promise<AgentSession> {
     const sessionToken = randomBytes(24).toString("hex");
     this.sessionTokens.set(sessionToken, {
       sessionId: session.id,
       engagementId: engagement.id,
-      machineId,
+      machineId: machine.id,
     });
 
     const secrets = loadSecrets(this.config.dataDir);
@@ -170,7 +229,7 @@ export class SessionManager {
       RIFTOR_SESSION_TOKEN: sessionToken,
       RIFTOR_ENGAGEMENT_ID: engagement.id,
       RIFTOR_SESSION_ID: session.id,
-      RIFTOR_ROLE: role,
+      RIFTOR_ROLE: session.role,
       RIFTOR_NOISE_PROFILE: engagement.noiseProfile,
       RIFTOR_NONCE: nonce,
       ...(secrets.shodanApiKey ? { SHODAN_API_KEY: secrets.shodanApiKey } : {}),
@@ -179,18 +238,20 @@ export class SessionManager {
 
     let spawnCommand = binary;
     let spawnArgs: string[] = [];
-    let spawnCwd: string | undefined = workdir;
+    let spawnCwd: string | undefined = session.workdir;
 
-    if (input.customCommand) {
-      spawnCommand = input.customCommand.command;
-      spawnArgs = input.customCommand.args;
+    if (opts.customCommand) {
+      spawnCommand = opts.customCommand.command;
+      spawnArgs = opts.customCommand.args;
     } else if (machine.kind === "ssh") {
       await stageExtensionToSshMachine(machine, this.config.extensionBundlePath);
       const launch = buildSshRpcLaunch({
         machine,
         remoteBinary: binary,
-        provider,
-        workdir,
+        provider: session.provider,
+        workdir: session.workdir,
+        sessionId: session.id,
+        continueSession: opts.continueSession,
         localServerPort: this.actualServerPort,
         remoteTunnelPort,
         env: injectedEnv,
@@ -199,21 +260,33 @@ export class SessionManager {
       spawnArgs = launch.args;
       spawnCwd = undefined;
     } else {
-      mkdirSync(workdir, { recursive: true });
+      mkdirSync(session.workdir, { recursive: true });
+      const localSessionDir = session.sessionDir || join(this.config.dataDir, "sessions", session.id);
+      mkdirSync(localSessionDir, { recursive: true });
       const extArgs = existsSync(this.config.extensionBundlePath)
         ? ["--no-extensions", "-e", this.config.extensionBundlePath]
         : ["--no-extensions"];
       spawnArgs = [
         "--mode",
-        provider === "acp" ? "acp" : "rpc",
-        "--no-session",
+        session.provider === "acp" ? "acp" : "rpc",
+        "--session-dir",
+        localSessionDir,
+        ...(opts.continueSession ? ["--continue"] : []),
         ...extArgs,
       ];
-      if (input.model) spawnArgs.push("--model", input.model);
-      if (input.thinkingLevel) spawnArgs.push("--thinking", input.thinkingLevel);
+      if (session.model) spawnArgs.push("--model", session.model);
+      if (session.thinkingLevel) spawnArgs.push("--thinking", session.thinkingLevel);
     }
 
-    if (provider === "acp" && !input.customCommand) {
+    if (session.provider === "acp" && !opts.customCommand) {
+      const acpRt: LiveRuntime = {
+        kind: "acp",
+        sessionToken,
+        lastTurnError: null,
+        completedTurns: 0,
+        lastCompletedResult: null,
+        idleListeners: [],
+      };
       const acpClient = new AcpClient({
         command: spawnCommand,
         args: spawnArgs,
@@ -225,20 +298,29 @@ export class SessionManager {
             this.wsHub.broadcast({ type: "session.delta", sessionId: session.id, kind: "text", delta: text });
           },
           onStderr: (chunk) => this.recordDiagnostic(session.id, chunk),
-          onExit: (code) => this.handleProcessExit(session.id, code),
+          onExit: (code) => this.handleProcessExit(session.id, acpRt, code),
         },
       });
+      acpRt.acpClient = acpClient;
       acpClient.start();
-      await acpClient.initialize(workdir);
-      this.runtimes.set(session.id, { kind: "acp", acpClient, sessionToken, idleListeners: [] });
-      const idleSession = this.stores.updateSessionState(session.id, { status: "idle" })!;
+      await acpClient.initialize(session.workdir);
+      this.runtimes.set(session.id, acpRt);
+      const idleSession = this.stores.updateSessionState(session.id, { status: "idle", statusDetail: null })!;
       this.wsHub.broadcast({ type: "session.updated", session: idleSession });
-      if (input.initialPrompt) {
-        void this.sendPrompt(session.id, input.initialPrompt);
+      if (opts.initialPrompt) {
+        void this.sendPrompt(session.id, opts.initialPrompt);
       }
       return idleSession;
     }
 
+    const piRt: LiveRuntime = {
+      kind: "pi_rpc",
+      sessionToken,
+      lastTurnError: null,
+      completedTurns: 0,
+      lastCompletedResult: null,
+      idleListeners: [],
+    };
     const piClient = new PiRpcClient({
       command: spawnCommand,
       args: spawnArgs,
@@ -248,28 +330,34 @@ export class SessionManager {
         onFrame: (frame) => this.handlePiFrame(session.id, frame),
         onUiRequest: (req) => this.handleUiRequest(session.id, req),
         onStderr: (chunk) => this.recordDiagnostic(session.id, chunk),
-        onExit: (code) => this.handleProcessExit(session.id, code),
+        onExit: (code) => this.handleProcessExit(session.id, piRt, code),
       },
     });
+    piRt.piClient = piClient;
 
     piClient.start();
-    this.runtimes.set(session.id, { kind: "pi_rpc", piClient, sessionToken, idleListeners: [] });
+    this.runtimes.set(session.id, piRt);
 
     try {
-      const state = await piClient.getState(10_000);
+      const state = await piClient.getState(12_000);
       const modelObj = state?.model as Record<string, unknown> | undefined;
       const modelName =
         modelObj && typeof modelObj.provider === "string" && typeof modelObj.id === "string"
           ? `${modelObj.provider}/${modelObj.id}`
-          : input.model;
+          : session.model;
+      const thinkingLevel =
+        typeof state?.thinkingLevel === "string" ? state.thinkingLevel : session.thinkingLevel;
+
       const ready = this.stores.updateSessionState(session.id, {
         status: "idle",
+        statusDetail: null,
         ...(modelName ? { model: modelName } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       })!;
       this.wsHub.broadcast({ type: "session.updated", session: ready });
 
-      if (input.initialPrompt) {
-        await this.sendPrompt(session.id, input.initialPrompt);
+      if (opts.initialPrompt) {
+        await this.sendPrompt(session.id, opts.initialPrompt);
       }
       return this.stores.getSession(session.id)!;
     } catch (err) {
@@ -284,10 +372,20 @@ export class SessionManager {
     }
   }
 
-  onSessionIdle(sessionId: string, cb: () => void): void {
+  onSessionIdle(sessionId: string, cb: (result: SessionTurnResult) => void): void {
     const rt = this.runtimes.get(sessionId);
+    const ses = this.stores.getSession(sessionId);
     if (!rt) {
-      cb();
+      cb(
+        ses?.status === "error"
+          ? { ok: false, error: ses.statusDetail || "Session failed" }
+          : { ok: true },
+      );
+      return;
+    }
+    if (rt.completedTurns > 0 && rt.lastCompletedResult && ses && (ses.status === "idle" || ses.status === "error")) {
+      const res = rt.lastCompletedResult;
+      queueMicrotask(() => cb(res));
       return;
     }
     rt.idleListeners.push(cb);
@@ -296,6 +394,8 @@ export class SessionManager {
   private handlePiFrame(sessionId: string, frame: Record<string, unknown>): void {
     const type = String(frame.type || "");
     if (type === "agent_start") {
+      const rt = this.runtimes.get(sessionId);
+      if (rt) rt.lastTurnError = null;
       const updated = this.stores.updateSessionState(sessionId, { status: "working", statusDetail: null });
       if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
       return;
@@ -303,8 +403,15 @@ export class SessionManager {
 
     if (type === "agent_end") {
       const rt = this.runtimes.get(sessionId);
-      const updated = this.stores.updateSessionState(sessionId, { status: "idle", statusDetail: null });
+      const turnError = rt?.lastTurnError ?? null;
+      if (rt) rt.lastTurnError = null;
+
+      const updated = this.stores.updateSessionState(sessionId, {
+        status: turnError ? "error" : "idle",
+        statusDetail: turnError,
+      });
       if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+
       if (rt?.piClient) {
         void rt.piClient
           .request({ type: "get_session_stats" }, 2_000)
@@ -317,9 +424,13 @@ export class SessionManager {
           })
           .catch(() => {});
       }
+
       if (rt) {
+        const result: SessionTurnResult = turnError ? { ok: false, error: turnError } : { ok: true };
+        rt.completedTurns += 1;
+        rt.lastCompletedResult = result;
         const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
-        for (const fn of listeners) fn();
+        for (const fn of listeners) fn(result);
       }
       return;
     }
@@ -335,7 +446,28 @@ export class SessionManager {
     }
 
     if (type === "message_end") {
-      const extracted = extractTextFromAgentMessage(frame.message);
+      const msgObj = (frame.message ?? {}) as Record<string, unknown>;
+      const stopReason = typeof msgObj.stopReason === "string" ? msgObj.stopReason : undefined;
+      const errorMessage = typeof msgObj.errorMessage === "string" ? msgObj.errorMessage : undefined;
+      const errorStatus = msgObj.errorStatus !== undefined ? String(msgObj.errorStatus) : undefined;
+      const extracted = extractTextFromAgentMessage(msgObj);
+
+      if (stopReason === "error" || errorMessage) {
+        const modelTag = [msgObj.provider, msgObj.model].filter(Boolean).join("/");
+        const detail = errorMessage || (errorStatus ? `HTTP ${errorStatus}` : "Provider turn failed");
+        const content = modelTag ? `Provider error (${modelTag}): ${detail}` : `Provider error: ${detail}`;
+        const rt = this.runtimes.get(sessionId);
+        if (rt) rt.lastTurnError = content;
+        const errMsg = this.stores.appendSessionMessage({
+          sessionId,
+          role: "system",
+          kind: "error",
+          content,
+          isError: true,
+        });
+        this.wsHub.broadcast({ type: "session.message", message: errMsg });
+      }
+
       if (extracted.role === "assistant" && extracted.text.trim()) {
         const msg = this.stores.appendSessionMessage({
           sessionId,
@@ -479,22 +611,33 @@ export class SessionManager {
     this.wsHub.broadcast({ type: "session.message", message: msg });
   }
 
-  private handleProcessExit(sessionId: string, code: number | null): void {
-    const rt = this.runtimes.get(sessionId);
-    if (rt) {
-      this.sessionTokens.delete(rt.sessionToken);
-      const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
-      for (const fn of listeners) fn();
+  private handleProcessExit(sessionId: string, exitedRt: LiveRuntime, code: number | null): void {
+    // Ignore late process-exit callbacks from superseded or explicitly stopped runtimes
+    if (this.shuttingDown || exitedRt.stopped) return;
+    const activeRt = this.runtimes.get(sessionId);
+    if (activeRt && activeRt !== exitedRt) return;
+
+    if (activeRt === exitedRt) {
+      this.sessionTokens.delete(exitedRt.sessionToken);
+      const listeners = exitedRt.idleListeners.splice(0, exitedRt.idleListeners.length);
+      for (const fn of listeners) {
+        fn(code === 0 || code === null ? { ok: true } : { ok: false, error: `Exited with code ${code}` });
+      }
       this.runtimes.delete(sessionId);
     }
-    const existing = this.stores.getSession(sessionId);
-    if (existing && existing.status !== "stopped") {
-      const nextStatus = code === 0 || code === null ? "stopped" : "error";
-      const updated = this.stores.updateSessionState(sessionId, {
-        status: nextStatus,
-        statusDetail: code && code !== 0 ? `Exited with code ${code}` : null,
-      });
-      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+
+    try {
+      const existing = this.stores.getSession(sessionId);
+      if (existing && existing.status !== "stopped" && existing.status !== "error") {
+        const nextStatus = code === 0 || code === null ? "stopped" : "error";
+        const updated = this.stores.updateSessionState(sessionId, {
+          status: nextStatus,
+          statusDetail: code && code !== 0 ? `Exited with code ${code}` : null,
+        });
+        if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+      }
+    } catch {
+      // ignore if database closed concurrently during shutdown
     }
   }
 
@@ -502,7 +645,7 @@ export class SessionManager {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
-    if (!rt) throw new Error(`Session ${sessionId} has no live process`);
+    if (!rt) throw new Error(`Session ${sessionId} is not running — click Resume to restart it`);
 
     const userMsg = this.stores.appendSessionMessage({
       sessionId,
@@ -512,7 +655,7 @@ export class SessionManager {
     });
     this.wsHub.broadcast({ type: "session.message", message: userMsg });
 
-    const working = this.stores.updateSessionState(sessionId, { status: "working" });
+    const working = this.stores.updateSessionState(sessionId, { status: "working", statusDetail: null });
     if (working) this.wsHub.broadcast({ type: "session.updated", session: working });
 
     if (rt.kind === "acp" && rt.acpClient) {
@@ -531,11 +674,46 @@ export class SessionManager {
     }
 
     if (!rt.piClient) throw new Error("Missing RPC client");
-    if (steer) {
-      await rt.piClient.steer(message);
-    } else {
-      await rt.piClient.prompt(message);
+    try {
+      if (steer) {
+        await rt.piClient.steer(message);
+      } else {
+        await rt.piClient.prompt(message);
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      this.recordDiagnostic(sessionId, errMsg, true);
+      const errored = this.stores.updateSessionState(sessionId, { status: "error", statusDetail: errMsg });
+      if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
+      throw err;
     }
+  }
+
+  async setSessionModel(sessionId: string, provider: string, modelId: string): Promise<AgentSession> {
+    const rt = this.runtimes.get(sessionId);
+    const session = this.stores.getSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (!rt?.piClient) throw new Error(`Session ${sessionId} is not live — Resume first or select when creating`);
+
+    await rt.piClient.setModel(provider, modelId);
+    const fullModel = `${provider}/${modelId}`;
+    const updated = this.stores.updateSessionState(sessionId, { model: fullModel, statusDetail: null })!;
+    this.wsHub.broadcast({ type: "session.updated", session: updated });
+    this.recordDiagnostic(sessionId, `Switched model to ${fullModel}`);
+    return updated;
+  }
+
+  async setSessionThinkingLevel(sessionId: string, level: string): Promise<AgentSession> {
+    const rt = this.runtimes.get(sessionId);
+    const session = this.stores.getSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (!rt?.piClient) throw new Error(`Session ${sessionId} is not live`);
+
+    await rt.piClient.setThinkingLevel(level);
+    const updated = this.stores.updateSessionState(sessionId, { thinkingLevel: level })!;
+    this.wsHub.broadcast({ type: "session.updated", session: updated });
+    this.recordDiagnostic(sessionId, `Switched thinking level to ${level}`);
+    return updated;
   }
 
   async abortSession(sessionId: string): Promise<void> {
@@ -544,24 +722,49 @@ export class SessionManager {
     await rt.piClient.abort();
   }
 
-  async listModels(sessionId: string): Promise<Array<Record<string, unknown>>> {
+  async listModels(sessionId: string): Promise<AvailableModel[]> {
     const rt = this.runtimes.get(sessionId);
     if (!rt?.piClient) return [];
-    return await rt.piClient.getAvailableModels(8_000);
+    const raw = await rt.piClient.getAvailableModels(8_000);
+    return normalizeAvailableModels(raw);
   }
 
-  async listModelsForMachine(machineId: string, provider: ProviderKind = "omp"): Promise<Array<Record<string, unknown>>> {
+  async listModelsForMachine(
+    machineId: string,
+    provider: ProviderKind = "omp",
+    refresh = false,
+  ): Promise<AvailableModel[]> {
     const machine = this.stores.getMachine(machineId);
     if (!machine) throw new Error(`Machine not found: ${machineId}`);
-    if (machine.kind !== "local") return [];
-    const binary = provider === "pi" ? machine.capabilities.providers.pi || "pi" : machine.capabilities.providers.omp || "omp";
-    const client = new PiRpcClient({
-      command: binary,
-      args: ["--mode", "rpc", "--no-session", "--no-extensions"],
-    });
+
+    const cacheKey = `${machineId}:${provider}`;
+    const cached = this.modelCache.get(cacheKey);
+    if (!refresh && cached && Date.now() - cached.fetchedAt < 60_000) {
+      return cached.models;
+    }
+
+    const binary =
+      provider === "pi"
+        ? machine.capabilities.providers.pi || "pi"
+        : machine.capabilities.providers.omp || "omp";
+
+    let command = binary;
+    let args = ["--mode", "rpc", "--no-session", "--no-extensions"];
+    if (machine.kind === "ssh") {
+      const sshLaunch = buildSshBareRpcLaunch(machine, binary);
+      command = sshLaunch.command;
+      args = sshLaunch.args;
+    }
+
+    const client = new PiRpcClient({ command, args });
     client.start();
     try {
-      return await client.getAvailableModels(8_000);
+      const raw = await client.getAvailableModels(10_000);
+      const models = normalizeAvailableModels(raw);
+      this.modelCache.set(cacheKey, { fetchedAt: Date.now(), models });
+      return models;
+    } catch {
+      return cached?.models ?? [];
     } finally {
       client.stop();
     }
@@ -570,6 +773,7 @@ export class SessionManager {
   stopSession(sessionId: string): AgentSession | null {
     const rt = this.runtimes.get(sessionId);
     if (rt) {
+      rt.stopped = true;
       this.sessionTokens.delete(rt.sessionToken);
       rt.piClient?.stop();
       rt.acpClient?.stop();
@@ -581,8 +785,25 @@ export class SessionManager {
   }
 
   stopAll(): void {
+    this.shuttingDown = true;
     for (const id of [...this.runtimes.keys()]) {
       this.stopSession(id);
     }
   }
+}
+
+function normalizeAvailableModels(raw: Array<Record<string, unknown>>): AvailableModel[] {
+  const out: AvailableModel[] = [];
+  for (const m of raw) {
+    const provider = typeof m.provider === "string" ? m.provider : "";
+    const id = typeof m.id === "string" ? m.id : "";
+    if (!provider || !id) continue;
+    out.push({
+      provider,
+      id,
+      name: typeof m.name === "string" ? m.name : undefined,
+      reasoning: typeof m.reasoning === "boolean" ? m.reasoning : undefined,
+    });
+  }
+  return out;
 }

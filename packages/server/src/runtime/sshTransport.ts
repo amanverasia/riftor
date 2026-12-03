@@ -243,6 +243,8 @@ export function buildSshRpcLaunch(opts: {
   remoteBinary: string;
   provider: "omp" | "pi" | "acp";
   workdir: string;
+  sessionId?: string;
+  continueSession?: boolean;
   localServerPort: number;
   remoteTunnelPort: number;
   env: Record<string, string>;
@@ -252,11 +254,18 @@ export function buildSshRpcLaunch(opts: {
     .map(([k, v]) => `${k}='${shq(v)}'`)
     .join(" ");
 
+  const safeSessionId = opts.sessionId?.replace(/[^a-zA-Z0-9_-]/g, "");
+  const sessionDirExpr = safeSessionId ? `"$HOME/.riftor/sessions/${safeSessionId}"` : "";
+  const sessionFlags = safeSessionId
+    ? `--session-dir ${sessionDirExpr}${opts.continueSession ? " --continue" : ""}`
+    : "--no-session";
+  const prepSessionDir = safeSessionId ? `mkdir -p ${sessionDirExpr} && ` : "";
+
   const remoteCmd = [
     `export PATH="$HOME/.bun/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";`,
-    `mkdir -p '${shq(opts.workdir)}' && cd '${shq(opts.workdir)}' &&`,
+    `${prepSessionDir}mkdir -p '${shq(opts.workdir)}' && cd '${shq(opts.workdir)}' &&`,
     `${envExports}`,
-    `exec '${shq(opts.remoteBinary)}' --mode ${mode} --no-session --no-extensions -e "$HOME/.riftor/runtime/riftor-extension.mjs"`,
+    `exec '${shq(opts.remoteBinary)}' --mode ${mode} ${sessionFlags} --no-extensions -e "$HOME/.riftor/runtime/riftor-extension.mjs"`,
   ].join(" ");
 
   return {
@@ -273,5 +282,16 @@ export function buildSshRpcLaunch(opts: {
       "-lc",
       remoteCmd,
     ],
+  };
+}
+
+export function buildSshBareRpcLaunch(machine: Machine, remoteBinary: string): { command: string; args: string[] } {
+  const remoteCmd = [
+    `export PATH="$HOME/.bun/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";`,
+    `exec '${shq(remoteBinary)}' --mode rpc --no-session --no-extensions`,
+  ].join(" ");
+  return {
+    command: "ssh",
+    args: ["-T", ...baseSshArgs(machine), machine.sshTarget!, "sh", "-lc", remoteCmd],
   };
 }

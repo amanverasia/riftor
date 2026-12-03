@@ -2,14 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type {
   AgentSession,
   ApprovalRequest,
-  Asset,
+  AuthPrincipal,
   Engagement,
   EngagementSnapshot,
-  Evidence,
-  ExplorationNode,
-  Finding,
   Machine,
-  MethodologyItem,
   ServerWsEvent,
   SessionMessage,
 } from "@riftor/contracts";
@@ -22,11 +18,13 @@ import {
   Menu,
   Plus,
   Server,
+  Share2,
   ShieldAlert,
   Terminal,
   X,
 } from "lucide-react";
 import { apiFetch, bootstrapTokenFromUrl, buildWsUrl, clearAuthToken, saveAuthToken } from "./api.ts";
+import { AccessTailscaleView } from "./components/AccessTailscaleView.tsx";
 import { ApprovalDrawer } from "./components/ApprovalDrawer.tsx";
 import { CaidoView } from "./components/CaidoView.tsx";
 import { FindingsView } from "./components/FindingsView.tsx";
@@ -35,12 +33,13 @@ import { MethodologyView } from "./components/MethodologyView.tsx";
 import { OpsConsole } from "./components/OpsConsole.tsx";
 import { ScopeAssetsView } from "./components/ScopeAssetsView.tsx";
 
-type NavTab = "ops" | "scope" | "findings" | "methodology" | "machines" | "caido";
+type NavTab = "ops" | "scope" | "findings" | "methodology" | "machines" | "tailscale" | "caido";
 
 export function App() {
   const [tokenReady, setTokenReady] = useState<boolean>(() => Boolean(bootstrapTokenFromUrl()));
   const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
+  const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
 
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [machines, setMachines] = useState<Machine[]>([]);
@@ -67,12 +66,16 @@ export function App() {
 
   async function loadInitialState() {
     try {
-      const state = await apiFetch<{
-        engagements: Engagement[];
-        machines: Machine[];
-        sessions: AgentSession[];
-        approvals: ApprovalRequest[];
-      }>("/api/state");
+      const [meRes, state] = await Promise.all([
+        apiFetch<{ principal: AuthPrincipal }>("/api/auth/me").catch(() => null),
+        apiFetch<{
+          engagements: Engagement[];
+          machines: Machine[];
+          sessions: AgentSession[];
+          approvals: ApprovalRequest[];
+        }>("/api/state"),
+      ]);
+      if (meRes) setPrincipal(meRes.principal);
       setEngagements(state.engagements);
       setMachines(state.machines);
       setSessions(state.sessions);
@@ -340,8 +343,11 @@ export function App() {
     { id: "findings", label: "Findings", icon: ShieldAlert, badge: snapshot?.findings.length || undefined },
     { id: "methodology", label: "Methodology", icon: CheckSquare },
     { id: "machines", label: "Machines", icon: Server, badge: machines.filter((m) => m.status === "online").length || undefined },
+    { id: "tailscale", label: "Tailscale & Access", icon: Share2 },
     { id: "caido", label: "Caido Proxy", icon: Activity },
   ];
+  const isReadOnly = principal?.role === "viewer";
+  const isAdmin = principal?.role === "admin";
 
   return (
     <div className="flex h-screen flex-col bg-[#090c12] text-slate-100 lg:flex-row">
@@ -421,7 +427,15 @@ export function App() {
           })}
         </nav>
 
-        <div className="border-t border-slate-800 p-3">
+        <div className="border-t border-slate-800 p-3 space-y-2">
+          {principal && (
+            <div className="flex items-center justify-between rounded-lg bg-slate-900/70 px-2.5 py-1.5 text-[11px] text-slate-300">
+              <span className="truncate">{principal.label}</span>
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-sky-300">
+                {principal.role}
+              </span>
+            </div>
+          )}
           <button
             onClick={() => setDrawerOpen(true)}
             className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-semibold ${
@@ -498,6 +512,7 @@ export function App() {
                   activeSessionId={activeSessionId}
                   messages={sessionMessages}
                   liveDeltas={liveDeltas}
+                  readOnly={isReadOnly}
                   onSelectSession={setActiveSessionId}
                   onSessionCreated={(s) =>
                     setSessions((prev) => (prev.some((x) => x.id === s.id) ? prev : [s, ...prev]))
@@ -567,6 +582,7 @@ export function App() {
               {activeTab === "machines" && (
                 <MachinesView
                   machines={machines}
+                  isAdmin={isAdmin}
                   onMachineUpdated={(m) =>
                     setMachines((prev) =>
                       prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m],
@@ -574,6 +590,9 @@ export function App() {
                   }
                   onMachineDeleted={(id) => setMachines((prev) => prev.filter((m) => m.id !== id))}
                 />
+              )}
+              {activeTab === "tailscale" && (
+                <AccessTailscaleView engagements={engagements} principal={principal} />
               )}
               {activeTab === "caido" && snapshot && (
                 <CaidoView key={activeEngagement.id} engagement={activeEngagement} findings={snapshot.findings} />

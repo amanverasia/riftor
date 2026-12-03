@@ -326,3 +326,43 @@ export function extractCaidoHosts(toolName: string, input: unknown): string[] {
 
   return [...out].filter(Boolean);
 }
+
+/**
+ * Strip wildcard prefix (and scheme/path if given) for recon CLI invocations
+ * such as subfinder, nmap, dig, and curl.
+ */
+export function stripWildcardPrefix(target: string): string {
+  const cleaned = normalizeHost(target);
+  return cleaned.replace(/^\*\./, "");
+}
+
+/**
+ * Verify whether a remote client IP belongs to loopback or Tailscale CGNAT/ULA space
+ * (127.0.0.0/8, ::1, 100.64.0.0/10, fd7a:115c:a1e0::/48).
+ */
+export function isTailscaleOrLoopbackIp(rawIp: string): boolean {
+  let ip = (rawIp || "").trim().toLowerCase();
+  if (!ip) return false;
+  if (ip.startsWith("[") && ip.endsWith("]")) {
+    ip = ip.slice(1, -1);
+  }
+  const zoneIdx = ip.indexOf("%");
+  if (zoneIdx > 0) ip = ip.slice(0, zoneIdx);
+  if (ip.startsWith("::ffff:")) {
+    ip = ip.slice(7);
+  }
+
+  if (ip === "::1") return true;
+  if (ip.startsWith("fd7a:115c:a1e0:")) return true;
+
+  if (isIp(ip)) {
+    const parts = ip.split(".").map(Number);
+    const o0 = parts[0] ?? -1;
+    const o1 = parts[1] ?? -1;
+    if (o0 === 127) return true;
+    // Tailscale CGNAT 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
+    if (o0 === 100 && o1 >= 64 && o1 <= 127) return true;
+  }
+
+  return false;
+}

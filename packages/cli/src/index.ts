@@ -1,19 +1,24 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline";
 import type {
+  AccessRole,
+  AccessTokenRecord,
   AgentSession,
   ApprovalRequest,
   Engagement,
   Machine,
   ServerWsEvent,
   SessionMessage,
+  TailscaleStatus,
 } from "@riftor/contracts";
-import { loadConfig, startRiftorServer } from "@riftor/server";
+import { configureTailscaleServe, getTailscaleStatus, loadConfig, startRiftorServer } from "@riftor/server";
 
 interface ParsedFlags {
   positional: string[];
   flags: Record<string, string | boolean>;
 }
+
+const BOOLEAN_FLAGS = new Set(["tailscale", "serve", "no-open"]);
 
 function parseCliArgs(argv: string[]): ParsedFlags {
   const positional: string[] = [];
@@ -30,6 +35,10 @@ function parseCliArgs(argv: string[]): ParsedFlags {
       continue;
     }
     const key = arg.slice(2);
+    if (BOOLEAN_FLAGS.has(key)) {
+      flags[key] = true;
+      continue;
+    }
     const next = argv[i + 1];
     if (next && !next.startsWith("--")) {
       flags[key] = next;
@@ -81,8 +90,12 @@ function printHelp() {
   console.log(`Riftor — Multi-Machine Red-Team Harness & Mission Control
 
 Usage:
-  riftor start [--port 4777] [--host 127.0.0.1] [--data-dir ~/.riftor] [--no-open]
+  riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
   riftor status
+  riftor tailscale
+  riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
+  riftor share list
+  riftor share revoke <tokenId>
   riftor engagements list
   riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
   riftor machines list
@@ -97,20 +110,43 @@ async function cmdStart(flags: Record<string, string | boolean>) {
   const host = flagStr(flags, "host");
   const dataDir = flagStr(flags, "data-dir");
   const noOpen = Boolean(flags["no-open"]);
+  const tailscale = Boolean(flags.tailscale);
+  const serve = Boolean(flags.serve);
 
-  const srv = await startRiftorServer({ port, host, dataDir });
+  const srv = await startRiftorServer({ port, host, dataDir, tailscale: tailscale || serve });
   const localMachine = srv.stores.listMachines().find((m) => m.kind === "local");
 
-  console.log(`\n  Riftor Control Plane online`);
-  console.log(`  Mission Control: ${srv.url}/#token=${srv.config.authToken}`);
+  console.log(`\n  Riftor Control Plane online (${srv.config.bindMode})`);
+  console.log(`  Local URL:       ${srv.url}/#token=${srv.config.authToken}`);
+
+  if (srv.config.bindMode !== "loopback") {
+    let tsStatus = await getTailscaleStatus(srv.port, srv.config.bindMode);
+    if (serve) {
+      const res = await configureTailscaleServe(srv.port, true, srv.config.bindMode);
+      tsStatus = res.status;
+      if (!res.ok && res.error) {
+        console.log(`  Tailscale Serve: warning — ${res.error}`);
+      }
+    }
+    if (tsStatus.reachableUrls.tailscaleIp) {
+      console.log(`  Tailscale IP:    ${tsStatus.reachableUrls.tailscaleIp}/#token=${srv.config.authToken}`);
+    }
+    if (tsStatus.reachableUrls.tailscaleDns) {
+      console.log(`  Tailscale DNS:   ${tsStatus.reachableUrls.tailscaleDns}/#token=${srv.config.authToken}`);
+    }
+    if (tsStatus.reachableUrls.serve) {
+      console.log(`  Tailscale HTTPS: ${tsStatus.reachableUrls.serve}/#token=${srv.config.authToken}`);
+    }
+    if (srv.config.bindMode === "tailscale") {
+      console.log(`  Source Guard:    Loopback + Tailscale CGNAT/ULA IPs only`);
+    }
+  }
+
   console.log(`  Data Directory:  ${srv.config.dataDir}`);
   if (localMachine) {
     console.log(
       `  Local Host:      ${localMachine.capabilities.hostname} (omp=${localMachine.capabilities.providers.omp ? "yes" : "no"}, pi=${localMachine.capabilities.providers.pi ? "yes" : "no"}, tools=${localMachine.capabilities.tools.length})`,
     );
-  }
-  if (srv.config.host === "0.0.0.0") {
-    console.log(`  Remote Access:   Listening on 0.0.0.0:${srv.port} (use Tailscale/VPN IP + #token=...)`);
   }
   console.log("");
 
@@ -282,6 +318,71 @@ async function cmdAttach(args: string[], flags: Record<string, string | boolean>
   rl.close();
 }
 
+async function cmdTailscale(flags: Record<string, string | boolean>) {
+  const conn = resolveClientConn(flags);
+  const ts = await apiReq<TailscaleStatus>(conn, "GET", "/api/tailscale/status");
+  console.log(`Tailscale installed=${ts.installed} running=${ts.running} state=${ts.backendState} bindMode=${ts.bindMode}`);
+  if (ts.self) {
+    console.log(`  Self: ${ts.self.hostName} (${ts.self.dnsName}) IPs: ${ts.self.ips.join(", ")}`);
+  }
+  if (ts.reachableUrls.tailscaleIp) console.log(`  URL (IP):  ${ts.reachableUrls.tailscaleIp}`);
+  if (ts.reachableUrls.tailscaleDns) console.log(`  URL (DNS): ${ts.reachableUrls.tailscaleDns}`);
+  if (ts.reachableUrls.serve) console.log(`  Serve HTTPS: ${ts.reachableUrls.serve}`);
+  console.log(`  Peers (${ts.peers.length}):`);
+  for (const p of ts.peers) {
+    console.log(`    ${p.online ? "●" : "○"} ${p.hostName} (${p.dnsName}) [${p.os}] ${p.ips[0] || ""}`);
+  }
+}
+
+async function cmdShare(args: string[], flags: Record<string, string | boolean>) {
+  const conn = resolveClientConn(flags);
+  const sub = args[0] || "list";
+  if (sub === "list") {
+    const { tokens } = await apiReq<{ tokens: AccessTokenRecord[] }>(conn, "GET", "/api/access/tokens");
+    for (const t of tokens) {
+      const status = t.revokedAt ? "REVOKED" : t.expiresAt ? `exp=${t.expiresAt}` : "active";
+      console.log(`${t.id}  ${t.tokenPrefix}…  [${t.role}]  ${t.label}  eng=${t.engagementId || "*"}  ${status}`);
+    }
+    return;
+  }
+  if (sub === "create") {
+    const label = args[1] || "tailscale-user";
+    const roleRaw = flagStr(flags, "role") || "operator";
+    const role: AccessRole = roleRaw === "admin" || roleRaw === "viewer" ? roleRaw : "operator";
+    const engagementId = flagStr(flags, "engagement");
+    const expiresInHours = flagStr(flags, "expires-hours") ? Number(flagStr(flags, "expires-hours")) : undefined;
+
+    const { record, rawToken } = await apiReq<{ record: AccessTokenRecord; rawToken: string }>(
+      conn,
+      "POST",
+      "/api/access/tokens",
+      { label, role, engagementId, expiresInHours },
+    );
+    const ts = await apiReq<TailscaleStatus>(conn, "GET", "/api/tailscale/status").catch(() => null);
+    console.log(`Created access token ${record.id} (${record.label}, role=${record.role})`);
+    console.log(`  Token:         ${rawToken}`);
+    if (ts?.reachableUrls.tailscaleDns) {
+      console.log(`  Tailscale DNS: ${ts.reachableUrls.tailscaleDns}/#token=${rawToken}`);
+    }
+    if (ts?.reachableUrls.tailscaleIp) {
+      console.log(`  Tailscale IP:  ${ts.reachableUrls.tailscaleIp}/#token=${rawToken}`);
+    }
+    if (ts?.reachableUrls.serve) {
+      console.log(`  Tailscale TLS: ${ts.reachableUrls.serve}/#token=${rawToken}`);
+    }
+    console.log(`  Local URL:     ${conn.baseUrl}/#token=${rawToken}`);
+    return;
+  }
+  if (sub === "revoke") {
+    const id = args[1];
+    if (!id) throw new Error("Usage: riftor share revoke <tokenId>");
+    await apiReq(conn, "DELETE", `/api/access/tokens/${encodeURIComponent(id)}`);
+    console.log(`Revoked token ${id}`);
+    return;
+  }
+  throw new Error(`Unknown share subcommand: ${sub}`);
+}
+
 async function main() {
   const { positional, flags } = parseCliArgs(process.argv.slice(2));
   const cmd = positional[0];
@@ -294,6 +395,8 @@ async function main() {
 
   if (cmd === "start") return await cmdStart(flags);
   if (cmd === "status") return await cmdStatus(flags);
+  if (cmd === "tailscale") return await cmdTailscale(flags);
+  if (cmd === "share") return await cmdShare(rest, flags);
   if (cmd === "engagements") return await cmdEngagements(rest, flags);
   if (cmd === "machines") return await cmdMachines(rest, flags);
   if (cmd === "approvals") return await cmdApprovals(rest, flags);
