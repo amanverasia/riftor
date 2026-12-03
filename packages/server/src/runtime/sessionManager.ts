@@ -1152,30 +1152,48 @@ export class SessionManager {
     provider: ProviderKind = "omp",
     refresh = false,
   ): Promise<AvailableModel[]> {
+    return (await this.probeProviderModels(machineId, provider, refresh)).models;
+  }
+
+  /**
+   * Like `listModelsForMachine`, but reports whether the list came from a failed
+   * check (`error` set, models possibly from a stale cache) versus a provider that
+   * genuinely answered — so readiness diagnostics can tell "no credentials" apart
+   * from "could not ask". Successful answers are cached for 60s.
+   */
+  async probeProviderModels(
+    machineId: string,
+    provider: ProviderKind = "omp",
+    refresh = false,
+  ): Promise<{ models: AvailableModel[]; error?: string }> {
     const machine = this.stores.getMachine(machineId);
     if (!machine) throw new Error(`Machine not found: ${machineId}`);
 
     const cacheKey = `${machineId}:${provider}`;
     const cached = this.modelCache.get(cacheKey);
     if (!refresh && cached && Date.now() - cached.fetchedAt < 60_000) {
-      return cached.models;
+      return { models: cached.models };
     }
 
     const binary =
       provider === "pi"
         ? machine.capabilities.providers.pi || "pi"
         : machine.capabilities.providers.omp || "omp";
+    const failed = (err: unknown) => ({
+      models: cached?.models ?? [],
+      error: err instanceof Error ? err.message : String(err),
+    });
 
     if (machine.kind === "remote_daemon") {
       if (!this.nodeHub || !this.nodeHub.isConnected(machine.id)) {
-        return cached?.models ?? [];
+        return failed("Node daemon is offline");
       }
       try {
         const models = await this.nodeHub.listRemoteModels(machine.id, provider, binary);
         this.modelCache.set(cacheKey, { fetchedAt: Date.now(), models });
-        return models;
-      } catch {
-        return cached?.models ?? [];
+        return { models };
+      } catch (err) {
+        return failed(err);
       }
     }
 
@@ -1193,9 +1211,9 @@ export class SessionManager {
       const raw = await client.getAvailableModels(10_000);
       const models = normalizeAvailableModels(raw);
       this.modelCache.set(cacheKey, { fetchedAt: Date.now(), models });
-      return models;
-    } catch {
-      return cached?.models ?? [];
+      return { models };
+    } catch (err) {
+      return failed(err);
     } finally {
       client.stop();
     }
