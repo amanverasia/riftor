@@ -109,6 +109,7 @@ Usage:
   riftor node token revoke <tokenId>
   riftor engagements list
   riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
+  riftor engagements seed-sample
   riftor machines list
   riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor]
   riftor machines probe <machineId>
@@ -221,6 +222,16 @@ async function cmdEngagements(args: string[], flags: Record<string, string | boo
       scope: { target, inScope, outOfScope, mode },
     });
     console.log(`Created engagement ${engagement.id} (${engagement.name})`);
+    return;
+  }
+  if (sub === "seed-sample") {
+    const { engagement, created } = await apiReq<{ engagement: Engagement; created: boolean }>(
+      conn,
+      "POST",
+      "/api/engagements/sample",
+    );
+    console.log(`${created ? "Created" : "Reusing"} synthetic sample engagement ${engagement.id} (${engagement.name})`);
+    console.log("All targets, captures, and credentials are invented .test fixtures; no testing was performed.");
     return;
   }
   throw new Error(`Unknown engagements subcommand: ${sub}`);

@@ -22,6 +22,7 @@ import {
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { seedSampleEngagement } from "../db/sampleEngagement.ts";
 import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
 import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscale.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
@@ -281,6 +282,11 @@ export function createHttpHandler(deps: RouteDeps) {
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
         return json({ engagements });
+      }
+      if (path === "/api/engagements/sample" && method === "POST") {
+        const result = seedSampleEngagement(stores);
+        wsHub.broadcast({ type: "engagement.updated", engagement: result.engagement });
+        return json({ engagement: result.engagement, created: result.created }, result.created ? 201 : 200);
       }
       if (path === "/api/engagements" && method === "POST") {
         const body = await readJsonBody<{
