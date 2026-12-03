@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AgentSession, Asset, AuthPrincipal, Engagement, Evidence, Finding, FindingSeverity, Machine } from "@riftor/contracts";
 import { Download, FileCheck2, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
@@ -6,6 +6,7 @@ import type { FindingsFilter } from "../lib/attentionQueue.ts";
 import { EvidenceComparePanel } from "./EvidenceComparePanel.tsx";
 import { FINDING_STATUSES, FindingReviewPanel, REVIEW_LABELS } from "./FindingReviewPanel.tsx";
 import { ReportPreviewModal } from "./ReportPreviewModal.tsx";
+import { useModalFocus } from "../lib/useModalFocus.ts";
 
 interface Props {
   engagement: Engagement;
@@ -111,6 +112,8 @@ export function FindingsView({
     for (const id of finding.assetIds) if (!assetChoices.has(id)) assetChoices.set(id, finding.endpoint || id);
   }
   const [showAdd, setShowAdd] = useState(false);
+  const addFindingRef = useRef<HTMLFormElement>(null);
+  useModalFocus(showAdd && !readOnly, addFindingRef);
   const [showReport, setShowReport] = useState(false);
   const [title, setTitle] = useState("");
   const [severity, setSeverity] = useState<FindingSeverity>("medium");
@@ -204,7 +207,7 @@ export function FindingsView({
       <div className={`min-w-0 flex-wrap gap-2 rounded-xl border border-border bg-surface p-3 ${selected ? "hidden lg:flex" : "flex"}`}>
         <input aria-label="Search findings" placeholder="Search findings" value={search}
           onChange={(event) => setSearch(event.target.value)}
-          className="min-w-0 flex-1 rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs text-ink" />
+          className="w-full min-w-0 rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs text-ink sm:w-auto sm:min-w-48 sm:flex-1" />
         <FindingFilter label="Review state" value={reviewFilter} change={setReviewFilter} options={Object.entries(REVIEW_LABELS)} />
         <FindingFilter label="Severity" value={severityFilter} change={setSeverityFilter} options={[["high_risk", "Critical and high"], ...Object.keys(SEV_COLOR).map((value): [string, string] => [value, value])]} />
         <FindingFilter label="Status" value={statusFilter} change={setStatusFilter} options={FINDING_STATUSES.map((value) => [value, value])} />
@@ -320,6 +323,7 @@ export function FindingsView({
       {showAdd && !readOnly && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
+            ref={addFindingRef}
             role="dialog"
             aria-modal="true"
             aria-label="Add security finding"

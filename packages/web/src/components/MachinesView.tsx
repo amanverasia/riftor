@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   Machine,
   NodeJoinTokenRecord,
@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import { formatMachineStatusLabel } from "../lib/attentionQueue.ts";
+import { useModalFocus } from "../lib/useModalFocus.ts";
 
 interface Props {
   machines: Machine[];
@@ -56,6 +57,8 @@ export function MachinesView({
   // Agentless SSH Fallback modal + collapse
   const [showSshFallback, setShowSshFallback] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const addMachineRef = useRef<HTMLFormElement>(null);
+  useModalFocus(showAdd, addMachineRef);
   const [name, setName] = useState("");
   const [sshTarget, setSshTarget] = useState("");
   const [sshPort, setSshPort] = useState("22");
@@ -469,10 +472,14 @@ export function MachinesView({
       {showAdd && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
+            ref={addMachineRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-machine-title"
             onSubmit={addMachine}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
-            <h3 className="text-sm font-bold text-ink">Add Remote SSH Machine</h3>
+            <h3 id="add-machine-title" className="text-sm font-bold text-ink">Add Remote SSH Machine</h3>
             <label className="block text-xs font-medium text-ink-2">
               Label
               <input

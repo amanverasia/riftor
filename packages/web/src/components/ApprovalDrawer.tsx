@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApprovalRequest } from "@riftor/contracts";
 import { AlertTriangle, Check, Clock, Globe, ShieldAlert, X } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import { formatElapsed } from "../lib/attentionQueue.ts";
+import { useModalFocus } from "../lib/useModalFocus.ts";
 
 interface Props {
   approvals: ApprovalRequest[];
@@ -25,6 +26,8 @@ export function ApprovalDrawer({
 }: Props) {
   const [inputValues, setInputValues] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useModalFocus(open, panelRef);
 
   useEffect(() => {
     if (!open) return;
@@ -72,12 +75,23 @@ export function ApprovalDrawer({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs">
-      <div className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-2xl">
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="approval-drawer-title"
+        className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-warn" />
-            <h2 className="text-sm font-bold text-ink">Pending Approvals ({pending.length})</h2>
+            <h2 id="approval-drawer-title" className="text-sm font-bold text-ink">Pending Approvals ({pending.length})</h2>
             {readOnly && (
               <span className="rounded-full border border-border bg-canvas px-2 py-0.5 text-[10px] font-semibold text-ink-2">
                 Viewer · read-only

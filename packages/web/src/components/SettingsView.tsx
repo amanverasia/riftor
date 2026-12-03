@@ -9,9 +9,11 @@ interface Props {
   engagement: Engagement | null;
   findings: Finding[];
   isAdmin: boolean;
+  /** Viewer tokens: hide controls that change integration settings or evidence. */
+  readOnly?: boolean;
 }
 
-export function SettingsView({ engagement, findings, isAdmin }: Props) {
+export function SettingsView({ engagement, findings, isAdmin, readOnly = false }: Props) {
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedTheme());
   const [shodanKey, setShodanKey] = useState("");
   const [githubToken, setGithubToken] = useState("");
@@ -218,7 +220,7 @@ export function SettingsView({ engagement, findings, isAdmin }: Props) {
 
         {caidoExpanded && engagement && (
           <div className="border-t border-border p-4 bg-canvas">
-            <CaidoView key={engagement.id} engagement={engagement} findings={findings} />
+            <CaidoView key={engagement.id} engagement={engagement} findings={findings} readOnly={readOnly} />
           </div>
         )}
       </section>
