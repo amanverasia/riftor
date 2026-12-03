@@ -1,0 +1,75 @@
+import type { ApprovalRequest } from "./approval.ts";
+import type {
+  Asset,
+  Engagement,
+  EngagementNote,
+  Evidence,
+  ExplorationNode,
+  Finding,
+  MethodologyItem,
+} from "./engagement.ts";
+import type { Machine } from "./machine.ts";
+import type { AgentSession, SessionMessage } from "./session.ts";
+
+export interface EngagementSnapshot {
+  engagement: Engagement;
+  assets: Asset[];
+  exploration: ExplorationNode[];
+  findings: Finding[];
+  evidence: Evidence[];
+  methodology: MethodologyItem[];
+  notes: EngagementNote[];
+}
+
+export interface CaidoStatus {
+  configured: boolean;
+  connected: boolean;
+  url?: string;
+  activeProjectId?: string;
+  activeProjectName?: string;
+  error?: string;
+}
+
+export interface CaidoRequestSummary {
+  id: string;
+  method: string;
+  host: string;
+  port: number;
+  path: string;
+  query?: string;
+  isTls: boolean;
+  statusCode?: number;
+  length?: number;
+  rawRequest?: string;
+  rawResponse?: string;
+  createdAt?: string;
+}
+
+export type ServerWsEvent =
+  | {
+      type: "snapshot";
+      engagements: Engagement[];
+      machines: Machine[];
+      sessions: AgentSession[];
+      approvals: ApprovalRequest[];
+    }
+  | { type: "engagement.updated"; engagement: Engagement }
+  | { type: "machine.updated"; machine: Machine }
+  | { type: "session.updated"; session: AgentSession }
+  | { type: "session.message"; message: SessionMessage }
+  | {
+      type: "session.delta";
+      sessionId: string;
+      kind: "text" | "thinking";
+      delta: string;
+    }
+  | { type: "approval.created"; approval: ApprovalRequest }
+  | { type: "approval.resolved"; approval: ApprovalRequest }
+  | { type: "finding.upserted"; finding: Finding }
+  | { type: "finding.deleted"; engagementId: string; findingId: string }
+  | { type: "asset.upserted"; asset: Asset }
+  | { type: "exploration.upserted"; node: ExplorationNode }
+  | { type: "methodology.updated"; item: MethodologyItem }
+  | { type: "evidence.created"; evidence: Evidence }
+  | { type: "note.created"; note: EngagementNote }
+  | { type: "note.deleted"; engagementId: string; noteId: string };

@@ -1,0 +1,282 @@
+import type {
+  AgentRole,
+  AssetKind,
+  EngagementSnapshot,
+  EvidenceKind,
+  ExplorationNodeKind,
+  ExplorationNodeStatus,
+  FindingConfidence,
+  FindingSeverity,
+  FindingStatus,
+  Scope,
+} from "@riftor/contracts";
+
+export interface RiftorClientConfig {
+  apiUrl?: string;
+  sessionToken?: string;
+  engagementId?: string;
+  sessionId?: string;
+}
+
+export class RiftorApiClient {
+  private readonly apiUrl?: string;
+  private readonly token?: string;
+  public readonly engagementId?: string;
+  public readonly sessionId?: string;
+
+  constructor(cfg: RiftorClientConfig) {
+    this.apiUrl = cfg.apiUrl?.replace(/\/+$/, "");
+    this.token = cfg.sessionToken;
+    this.engagementId = cfg.engagementId;
+    this.sessionId = cfg.sessionId;
+  }
+
+  get isConnected(): boolean {
+    return Boolean(this.apiUrl && this.token && this.engagementId);
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    if (!this.apiUrl || !this.token) {
+      throw new Error("Riftor Control Plane not configured in environment.");
+    }
+    const res = await fetch(`${this.apiUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        "Content-Type": "application/json",
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      parsed = text;
+    }
+    if (!res.ok) {
+      const msg =
+        parsed && typeof parsed === "object" && "error" in parsed
+          ? String((parsed as Record<string, unknown>).error)
+          : `HTTP ${res.status}: ${text.slice(0, 200)}`;
+      throw new Error(msg);
+    }
+    return parsed as T;
+  }
+
+  async getSnapshot(): Promise<EngagementSnapshot | null> {
+    if (!this.isConnected) return null;
+    return await this.request<EngagementSnapshot>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/snapshot`,
+    );
+  }
+
+  async updateScope(scope: Partial<Scope>): Promise<Scope> {
+    const res = await this.request<{ engagement: { scope: Scope } }>(
+      "PUT",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/scope`,
+      scope,
+    );
+    return res.engagement.scope;
+  }
+
+  async bulkAddAssets(
+    items: Array<{
+      kind: AssetKind;
+      value: string;
+      parentValue?: string;
+      tags?: string[];
+      metadata?: Record<string, unknown>;
+    }>,
+  ) {
+    return await this.request<{ assets: unknown[]; createdCount: number }>(
+      "POST",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/assets/bulk`,
+      { items, sessionId: this.sessionId },
+    );
+  }
+
+  async listAssets() {
+    return await this.request<{ assets: Array<Record<string, unknown>> }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/assets`,
+    );
+  }
+
+  async updateAssetCoverage(assetId: string, coverageStatus: string) {
+    return await this.request(
+      "PATCH",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/assets/${encodeURIComponent(assetId)}`,
+      { coverageStatus },
+    );
+  }
+
+  async addFinding(input: {
+    title: string;
+    severity?: FindingSeverity;
+    confidence?: FindingConfidence;
+    description?: string;
+    endpoint?: string;
+    steps?: string[];
+    impact?: string;
+    remediation?: string;
+    cvss?: string;
+    cwe?: string;
+    references?: string[];
+    tags?: string[];
+    assetIds?: string[];
+    status?: FindingStatus;
+  }) {
+    return await this.request<{
+      finding: Record<string, unknown>;
+      possibleDuplicates: Array<Record<string, unknown>>;
+    }>(
+      "POST",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/findings`,
+      { ...input, createdBySessionId: this.sessionId },
+    );
+  }
+
+  async listFindings() {
+    return await this.request<{ findings: Array<Record<string, unknown>> }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/findings`,
+    );
+  }
+
+  async updateFinding(findingId: string, patch: Record<string, unknown>) {
+    return await this.request<{ finding: Record<string, unknown> }>(
+      "PATCH",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/findings/${encodeURIComponent(findingId)}`,
+      patch,
+    );
+  }
+
+  async deleteFinding(findingId: string) {
+    return await this.request(
+      "DELETE",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/findings/${encodeURIComponent(findingId)}`,
+    );
+  }
+
+  async addEvidence(input: {
+    findingId?: string;
+    assetId?: string;
+    kind: EvidenceKind;
+    title: string;
+    filename?: string;
+    filePath?: string;
+    caidoRequestId?: string;
+    rawRequest?: string;
+    rawResponse?: string;
+    curlCommand?: string;
+    content?: string;
+  }) {
+    return await this.request<{ evidence: Record<string, unknown> }>(
+      "POST",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/evidence`,
+      input,
+    );
+  }
+
+  async listEvidence(findingId?: string) {
+    const q = findingId ? `?findingId=${encodeURIComponent(findingId)}` : "";
+    return await this.request<{ evidence: Array<Record<string, unknown>>; chainValid: boolean }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/evidence${q}`,
+    );
+  }
+
+  async listMethodology() {
+    return await this.request<{ items: Array<Record<string, unknown>> }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/methodology`,
+    );
+  }
+
+  async updateMethodology(itemNameOrId: string, checked?: boolean, notes?: string) {
+    return await this.request<{ item: Record<string, unknown> }>(
+      "POST",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/methodology/toggle`,
+      { item: itemNameOrId, checked, notes },
+    );
+  }
+
+  async addNote(text: string) {
+    return await this.request<{ note: Record<string, unknown> }>(
+      "POST",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/notes`,
+      { text, author: this.sessionId || "agent" },
+    );
+  }
+
+  async listNotes() {
+    return await this.request<{ notes: Array<Record<string, unknown>> }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/notes`,
+    );
+  }
+
+  async deleteNote(noteId: string) {
+    return await this.request(
+      "DELETE",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/notes/${encodeURIComponent(noteId)}`,
+    );
+  }
+
+  async addExplorationNode(input: {
+    kind: ExplorationNodeKind;
+    title: string;
+    detail?: string;
+    status?: ExplorationNodeStatus;
+    parentId?: string;
+    anchorAssetIds?: string[];
+  }) {
+    return await this.request<{ node: Record<string, unknown> }>(
+      "POST",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/exploration`,
+      { ...input, assignedSessionId: this.sessionId },
+    );
+  }
+
+  async updateExplorationNode(nodeId: string, patch: Record<string, unknown>) {
+    return await this.request<{ node: Record<string, unknown> }>(
+      "PATCH",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/exploration/${encodeURIComponent(nodeId)}`,
+      patch,
+    );
+  }
+
+  async listExploration() {
+    return await this.request<{ nodes: Array<Record<string, unknown>> }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/exploration`,
+    );
+  }
+
+  async exportReport(format: "markdown" | "hackerone" | "json" | "sarif") {
+    return await this.request<{ format: string; content: string }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/report?format=${format}`,
+    );
+  }
+
+  async delegateTask(input: {
+    role: AgentRole;
+    task: string;
+    machineId?: string;
+    title?: string;
+    assetIds?: string[];
+  }) {
+    return await this.request<{ session: Record<string, unknown> }>(
+      "POST",
+      `/api/agent/delegate`,
+      {
+        engagementId: this.engagementId,
+        parentSessionId: this.sessionId,
+        ...input,
+      },
+    );
+  }
+}

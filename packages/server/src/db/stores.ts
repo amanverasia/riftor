@@ -1,0 +1,1225 @@
+import type { Database } from "bun:sqlite";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  DEFAULT_METHODOLOGY_ITEMS,
+  normalizeHost,
+  type AgentRole,
+  type AgentSession,
+  type ApprovalKind,
+  type ApprovalRequest,
+  type ApprovalStatus,
+  type Asset,
+  type AssetCoverageStatus,
+  type AssetKind,
+  type Engagement,
+  type EngagementNote,
+  type EngagementSnapshot,
+  type Evidence,
+  type EvidenceKind,
+  type ExplorationNode,
+  type ExplorationNodeKind,
+  type ExplorationNodeStatus,
+  type Finding,
+  type FindingConfidence,
+  type FindingSeverity,
+  type FindingStatus,
+  type Machine,
+  type MachineCapabilities,
+  type MachineKind,
+  type MachineStatus,
+  type MethodologyItem,
+  type NoiseProfile,
+  type ProviderKind,
+  type Scope,
+  type SessionMessage,
+  type SessionMessageKind,
+  type SessionMessageRole,
+  type SessionStatus,
+} from "@riftor/contracts";
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function slugify(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "engagement"
+  );
+}
+
+function parseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function computeEvidenceSha256(
+  prevHash: string,
+  ev: {
+    id: string;
+    engagementId: string;
+    findingId?: string;
+    assetId?: string;
+    kind: string;
+    title: string;
+    filename?: string;
+    filePath?: string;
+    caidoRequestId?: string;
+    rawRequest?: string;
+    rawResponse?: string;
+    curlCommand?: string;
+    createdAt: string;
+  },
+): string {
+  const canonical = JSON.stringify([
+    prevHash,
+    ev.id,
+    ev.engagementId,
+    ev.findingId ?? "",
+    ev.assetId ?? "",
+    ev.kind,
+    ev.title,
+    ev.filename ?? "",
+    ev.filePath ?? "",
+    ev.caidoRequestId ?? "",
+    ev.rawRequest ?? "",
+    ev.rawResponse ?? "",
+    ev.curlCommand ?? "",
+    ev.createdAt,
+  ]);
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+const WORKSPACE_DIRS = [
+  "recon",
+  "poc",
+  "artifacts",
+  "notes",
+  "reports",
+  "loot",
+  "requests",
+  "wordlists",
+];
+
+export async function scaffoldEngagementWorkdir(
+  workdir: string,
+  scope: Scope,
+): Promise<void> {
+  if (!workdir) return;
+  try {
+    for (const dir of WORKSPACE_DIRS) {
+      await mkdir(join(workdir, dir), { recursive: true });
+    }
+    const scopeMd = [
+      `# Scope — ${scope.target}`,
+      "",
+      `- **Platform:** ${scope.platform || "N/A"}`,
+      `- **Mode:** ${scope.mode}`,
+      "",
+      "## In-Scope",
+      ...(scope.inScope.length ? scope.inScope.map((s) => `- \`${s}\``) : ["_(none)_"]),
+      "",
+      "## Out-of-Scope",
+      ...(scope.outOfScope.length ? scope.outOfScope.map((s) => `- \`${s}\``) : ["_(none)_"]),
+      ...(scope.notes ? ["", "## Notes", scope.notes] : []),
+      "",
+    ].join("\n");
+    await writeFile(join(workdir, "scope.md"), scopeMd, "utf8");
+
+    const giPath = join(workdir, ".gitignore");
+    const marker = "loot/\nrequests/\nartifacts/\n*.key\n*.pem\n*.token\n";
+    const existing = await readFile(giPath, "utf8").catch(() => "");
+    if (!existing.includes("loot/")) {
+      await writeFile(giPath, existing ? `${existing}\n${marker}` : marker, "utf8");
+    }
+  } catch {
+    // Non-fatal if workspace directory isn't locally writable
+  }
+}
+
+export class RiftorStores {
+  constructor(
+    public readonly db: Database,
+    private readonly defaultWorkdirRoot: string,
+  ) {}
+
+  // ─── Engagements ──────────────────────────────────────────────────────────
+
+  listEngagements(): Engagement[] {
+    const rows = this.db
+      .query("SELECT * FROM engagements ORDER BY updated_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEngagement(r));
+  }
+
+  getEngagement(id: string): Engagement | null {
+    const row = this.db
+      .query("SELECT * FROM engagements WHERE id = ?")
+      .get(id) as Record<string, unknown> | null;
+    return row ? this.mapEngagement(row) : null;
+  }
+
+  createEngagement(input: {
+    name: string;
+    workdir?: string;
+    scope: Scope;
+    noiseProfile?: NoiseProfile;
+    budgetUsd?: number;
+  }): Engagement {
+    const id = `eng_${randomUUID().slice(0, 8)}`;
+    const baseSlug = slugify(input.name);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (this.db.query("SELECT 1 FROM engagements WHERE slug = ?").get(slug)) {
+      slug = `${baseSlug}-${suffix++}`;
+    }
+    const workdir = input.workdir || join(this.defaultWorkdirRoot, "engagements", slug);
+    const ts = nowIso();
+    const noiseProfile = input.noiseProfile ?? "balanced";
+    const scope: Scope = {
+      target: input.scope.target,
+      platform: input.scope.platform,
+      bountyRange: input.scope.bountyRange,
+      inScope: input.scope.inScope ?? [],
+      outOfScope: input.scope.outOfScope ?? [],
+      mode: input.scope.mode ?? "strict",
+      notes: input.scope.notes,
+    };
+
+    this.db
+      .query(
+        `INSERT INTO engagements (id, name, slug, workdir, scope_json, noise_profile, budget_usd, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+      )
+      .run(
+        id,
+        input.name,
+        slug,
+        workdir,
+        JSON.stringify(scope),
+        noiseProfile,
+        input.budgetUsd ?? null,
+        ts,
+        ts,
+      );
+
+    // Seed OWASP methodology checklist
+    const insertMeth = this.db.query(
+      `INSERT INTO methodology_items (id, engagement_id, category, name, checked, notes, updated_at)
+       VALUES (?, ?, ?, ?, 0, '', ?)`,
+    );
+    for (const item of DEFAULT_METHODOLOGY_ITEMS) {
+      insertMeth.run(`meth_${randomUUID().slice(0, 8)}`, id, item.category, item.name, ts);
+    }
+
+    // Seed initial in-scope assets into Asset Graph
+    const seedAssets = scope.inScope.map((entry) => ({
+      kind: (entry.includes("/") ? "cidr" : entry.startsWith("*.") ? "root_domain" : "subdomain") as AssetKind,
+      value: entry.replace(/^\*\./, ""),
+    }));
+    if (seedAssets.length > 0) {
+      this.bulkAddAssets(id, seedAssets);
+    }
+
+    const eng = this.getEngagement(id)!;
+    void scaffoldEngagementWorkdir(workdir, scope);
+    return eng;
+  }
+
+  updateEngagement(
+    id: string,
+    patch: Partial<{
+      name: string;
+      scope: Scope;
+      noiseProfile: NoiseProfile;
+      budgetUsd: number | null;
+      status: Engagement["status"];
+    }>,
+  ): Engagement | null {
+    const existing = this.getEngagement(id);
+    if (!existing) return null;
+    const nextScope = patch.scope ?? existing.scope;
+    const ts = nowIso();
+    this.db
+      .query(
+        `UPDATE engagements
+         SET name = ?, scope_json = ?, noise_profile = ?, budget_usd = ?, status = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.name ?? existing.name,
+        JSON.stringify(nextScope),
+        patch.noiseProfile ?? existing.noiseProfile,
+        patch.budgetUsd === null ? null : (patch.budgetUsd ?? existing.budgetUsd ?? null),
+        patch.status ?? existing.status,
+        ts,
+        id,
+      );
+    if (patch.scope) {
+      void scaffoldEngagementWorkdir(existing.workdir, nextScope);
+    }
+    return this.getEngagement(id);
+  }
+
+  getSnapshot(engagementId: string): EngagementSnapshot | null {
+    const engagement = this.getEngagement(engagementId);
+    if (!engagement) return null;
+    return {
+      engagement,
+      assets: this.listAssets(engagementId),
+      exploration: this.listExploration(engagementId),
+      findings: this.listFindings(engagementId),
+      evidence: this.listEvidence(engagementId),
+      methodology: this.listMethodology(engagementId),
+      notes: this.listNotes(engagementId),
+    };
+  }
+
+  private mapEngagement(r: Record<string, unknown>): Engagement {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      slug: String(r.slug),
+      workdir: String(r.workdir),
+      scope: parseJson<Scope>(String(r.scope_json), {
+        target: "",
+        inScope: [],
+        outOfScope: [],
+        mode: "strict",
+      }),
+      noiseProfile: String(r.noise_profile) as NoiseProfile,
+      budgetUsd: r.budget_usd !== null && r.budget_usd !== undefined ? Number(r.budget_usd) : undefined,
+      status: String(r.status) as Engagement["status"],
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ─── Assets ───────────────────────────────────────────────────────────────
+
+  listAssets(engagementId: string): Asset[] {
+    const rows = this.db
+      .query("SELECT * FROM assets WHERE engagement_id = ? ORDER BY created_at ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAsset(r));
+  }
+
+  bulkAddAssets(
+    engagementId: string,
+    items: Array<{
+      kind: AssetKind;
+      value: string;
+      parentValue?: string;
+      tags?: string[];
+      metadata?: Record<string, unknown>;
+      discoveredBySessionId?: string;
+      machineId?: string;
+    }>,
+  ): { assets: Asset[]; createdCount: number } {
+    const ts = nowIso();
+    let createdCount = 0;
+    const out: Asset[] = [];
+
+    for (const item of items) {
+      const value = item.value.trim();
+      if (!value) continue;
+      const normalized = item.kind === "endpoint" || item.kind === "parameter" ? value : normalizeHost(value) || value.toLowerCase();
+
+      const existing = this.db
+        .query("SELECT * FROM assets WHERE engagement_id = ? AND kind = ? AND normalized_value = ?")
+        .get(engagementId, item.kind, normalized) as Record<string, unknown> | null;
+
+      if (existing) {
+        out.push(this.mapAsset(existing));
+        continue;
+      }
+
+      let parentAssetId: string | null = null;
+      if (item.parentValue) {
+        const parentNorm = normalizeHost(item.parentValue) || item.parentValue.toLowerCase();
+        const pRow = this.db
+          .query("SELECT id FROM assets WHERE engagement_id = ? AND normalized_value = ? LIMIT 1")
+          .get(engagementId, parentNorm) as { id: string } | null;
+        parentAssetId = pRow?.id ?? null;
+      }
+
+      const id = `ast_${randomUUID().slice(0, 8)}`;
+      this.db
+        .query(
+          `INSERT INTO assets (id, engagement_id, kind, value, normalized_value, parent_asset_id, coverage_status, tags_json, metadata_json, discovered_by_session_id, machine_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'untested', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          engagementId,
+          item.kind,
+          value,
+          normalized,
+          parentAssetId,
+          JSON.stringify(item.tags ?? []),
+          JSON.stringify(item.metadata ?? {}),
+          item.discoveredBySessionId ?? null,
+          item.machineId ?? null,
+          ts,
+          ts,
+        );
+      createdCount += 1;
+      const inserted = this.db.query("SELECT * FROM assets WHERE id = ?").get(id) as Record<string, unknown>;
+      out.push(this.mapAsset(inserted));
+    }
+
+    return { assets: out, createdCount };
+  }
+
+  updateAssetCoverage(assetId: string, coverageStatus: AssetCoverageStatus): Asset | null {
+    this.db
+      .query("UPDATE assets SET coverage_status = ?, updated_at = ? WHERE id = ?")
+      .run(coverageStatus, nowIso(), assetId);
+    const row = this.db.query("SELECT * FROM assets WHERE id = ?").get(assetId) as Record<string, unknown> | null;
+    return row ? this.mapAsset(row) : null;
+  }
+
+  private mapAsset(r: Record<string, unknown>): Asset {
+    return {
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      kind: String(r.kind) as AssetKind,
+      value: String(r.value),
+      normalizedValue: String(r.normalized_value),
+      parentAssetId: r.parent_asset_id ? String(r.parent_asset_id) : undefined,
+      coverageStatus: String(r.coverage_status) as AssetCoverageStatus,
+      tags: parseJson<string[]>(String(r.tags_json), []),
+      metadata: parseJson<Record<string, unknown>>(String(r.metadata_json), {}),
+      discoveredBySessionId: r.discovered_by_session_id ? String(r.discovered_by_session_id) : undefined,
+      machineId: r.machine_id ? String(r.machine_id) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ─── Exploration Graph ────────────────────────────────────────────────────
+
+  listExploration(engagementId: string): ExplorationNode[] {
+    const rows = this.db
+      .query("SELECT * FROM exploration_nodes WHERE engagement_id = ? ORDER BY created_at ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapExploration(r));
+  }
+
+  addExplorationNode(
+    engagementId: string,
+    input: {
+      kind: ExplorationNodeKind;
+      title: string;
+      detail?: string;
+      status?: ExplorationNodeStatus;
+      parentId?: string;
+      assignedSessionId?: string;
+      anchorAssetIds?: string[];
+    },
+  ): ExplorationNode {
+    const id = `exp_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+    this.db
+      .query(
+        `INSERT INTO exploration_nodes (id, engagement_id, kind, title, detail, status, parent_id, assigned_session_id, anchor_asset_ids_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        engagementId,
+        input.kind,
+        input.title,
+        input.detail ?? "",
+        input.status ?? "open",
+        input.parentId ?? null,
+        input.assignedSessionId ?? null,
+        JSON.stringify(input.anchorAssetIds ?? []),
+        ts,
+        ts,
+      );
+    const row = this.db.query("SELECT * FROM exploration_nodes WHERE id = ?").get(id) as Record<string, unknown>;
+    return this.mapExploration(row);
+  }
+
+  updateExplorationNode(
+    nodeId: string,
+    patch: Partial<{ status: ExplorationNodeStatus; detail: string; assignedSessionId: string }>,
+  ): ExplorationNode | null {
+    const row = this.db.query("SELECT * FROM exploration_nodes WHERE id = ?").get(nodeId) as Record<string, unknown> | null;
+    if (!row) return null;
+    const current = this.mapExploration(row);
+    this.db
+      .query(
+        `UPDATE exploration_nodes SET status = ?, detail = ?, assigned_session_id = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(
+        patch.status ?? current.status,
+        patch.detail ?? current.detail,
+        patch.assignedSessionId ?? current.assignedSessionId ?? null,
+        nowIso(),
+        nodeId,
+      );
+    const updated = this.db.query("SELECT * FROM exploration_nodes WHERE id = ?").get(nodeId) as Record<string, unknown>;
+    return this.mapExploration(updated);
+  }
+
+  private mapExploration(r: Record<string, unknown>): ExplorationNode {
+    return {
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      kind: String(r.kind) as ExplorationNodeKind,
+      title: String(r.title),
+      detail: String(r.detail),
+      status: String(r.status) as ExplorationNodeStatus,
+      parentId: r.parent_id ? String(r.parent_id) : undefined,
+      assignedSessionId: r.assigned_session_id ? String(r.assigned_session_id) : undefined,
+      anchorAssetIds: parseJson<string[]>(String(r.anchor_asset_ids_json), []),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ─── Findings ─────────────────────────────────────────────────────────────
+
+  listFindings(engagementId: string): Finding[] {
+    const rows = this.db
+      .query("SELECT * FROM findings WHERE engagement_id = ? ORDER BY number ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapFinding(r));
+  }
+
+  addFinding(
+    engagementId: string,
+    input: {
+      title: string;
+      severity?: FindingSeverity;
+      confidence?: FindingConfidence;
+      status?: FindingStatus;
+      description?: string;
+      endpoint?: string;
+      steps?: string[];
+      impact?: string;
+      remediation?: string;
+      cvss?: string;
+      cwe?: string;
+      references?: string[];
+      tags?: string[];
+      assetIds?: string[];
+      evidenceIds?: string[];
+      createdBySessionId?: string;
+    },
+  ): { finding: Finding; possibleDuplicates: Finding[] } {
+    const existing = this.listFindings(engagementId);
+    const titleNorm = input.title.trim().toLowerCase();
+    const epNorm = input.endpoint?.trim().toLowerCase();
+    const possibleDuplicates = existing.filter(
+      (f) =>
+        f.title.trim().toLowerCase() === titleNorm ||
+        (epNorm && f.endpoint?.trim().toLowerCase() === epNorm && f.title.toLowerCase().includes(titleNorm.split(" ")[0] ?? "")),
+    );
+
+    const maxRow = this.db
+      .query("SELECT COALESCE(MAX(number), 0) AS m FROM findings WHERE engagement_id = ?")
+      .get(engagementId) as { m: number };
+    const number = (maxRow?.m ?? 0) + 1;
+    const id = `fnd_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+
+    this.db
+      .query(
+        `INSERT INTO findings (id, engagement_id, number, title, severity, confidence, status, description, endpoint, steps_json, impact, remediation, cvss, cwe, references_json, tags_json, asset_ids_json, evidence_ids_json, created_by_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        engagementId,
+        number,
+        input.title,
+        input.severity ?? "info",
+        input.confidence ?? "medium",
+        input.status ?? "open",
+        input.description ?? "",
+        input.endpoint ?? null,
+        JSON.stringify(input.steps ?? []),
+        input.impact ?? "",
+        input.remediation ?? null,
+        input.cvss ?? null,
+        input.cwe ?? null,
+        JSON.stringify(input.references ?? []),
+        JSON.stringify(input.tags ?? []),
+        JSON.stringify(input.assetIds ?? []),
+        JSON.stringify(input.evidenceIds ?? []),
+        input.createdBySessionId ?? null,
+        ts,
+        ts,
+      );
+
+    const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(id) as Record<string, unknown>;
+    return { finding: this.mapFinding(row), possibleDuplicates };
+  }
+
+  updateFinding(
+    findingId: string,
+    patch: Partial<{
+      title: string;
+      severity: FindingSeverity;
+      confidence: FindingConfidence;
+      status: FindingStatus;
+      description: string;
+      endpoint: string;
+      steps: string[];
+      impact: string;
+      remediation: string;
+      cvss: string;
+      cwe: string;
+      references: string[];
+      tags: string[];
+      assetIds: string[];
+      evidenceIds: string[];
+    }>,
+  ): Finding | null {
+    const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown> | null;
+    if (!row) return null;
+    const cur = this.mapFinding(row);
+    this.db
+      .query(
+        `UPDATE findings SET title = ?, severity = ?, confidence = ?, status = ?, description = ?, endpoint = ?, steps_json = ?, impact = ?, remediation = ?, cvss = ?, cwe = ?, references_json = ?, tags_json = ?, asset_ids_json = ?, evidence_ids_json = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.title ?? cur.title,
+        patch.severity ?? cur.severity,
+        patch.confidence ?? cur.confidence,
+        patch.status ?? cur.status,
+        patch.description ?? cur.description,
+        patch.endpoint ?? cur.endpoint ?? null,
+        JSON.stringify(patch.steps ?? cur.steps),
+        patch.impact ?? cur.impact,
+        patch.remediation ?? cur.remediation ?? null,
+        patch.cvss ?? cur.cvss ?? null,
+        patch.cwe ?? cur.cwe ?? null,
+        JSON.stringify(patch.references ?? cur.references),
+        JSON.stringify(patch.tags ?? cur.tags),
+        JSON.stringify(patch.assetIds ?? cur.assetIds),
+        JSON.stringify(patch.evidenceIds ?? cur.evidenceIds),
+        nowIso(),
+        findingId,
+      );
+    const updated = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown>;
+    return this.mapFinding(updated);
+  }
+
+  deleteFinding(findingId: string): boolean {
+    const res = this.db.query("DELETE FROM findings WHERE id = ?").run(findingId);
+    return res.changes > 0;
+  }
+
+  private mapFinding(r: Record<string, unknown>): Finding {
+    return {
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      number: Number(r.number),
+      title: String(r.title),
+      severity: String(r.severity) as FindingSeverity,
+      confidence: String(r.confidence) as FindingConfidence,
+      status: String(r.status) as FindingStatus,
+      description: String(r.description),
+      endpoint: r.endpoint ? String(r.endpoint) : undefined,
+      steps: parseJson<string[]>(String(r.steps_json), []),
+      impact: String(r.impact),
+      remediation: r.remediation ? String(r.remediation) : undefined,
+      cvss: r.cvss ? String(r.cvss) : undefined,
+      cwe: r.cwe ? String(r.cwe) : undefined,
+      references: parseJson<string[]>(String(r.references_json), []),
+      tags: parseJson<string[]>(String(r.tags_json), []),
+      assetIds: parseJson<string[]>(String(r.asset_ids_json), []),
+      evidenceIds: parseJson<string[]>(String(r.evidence_ids_json), []),
+      createdBySessionId: r.created_by_session_id ? String(r.created_by_session_id) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ─── Evidence (SHA-256 hash chain) ────────────────────────────────────────
+
+  listEvidence(engagementId: string, findingId?: string): Evidence[] {
+    const rows = findingId
+      ? (this.db
+          .query("SELECT * FROM evidence WHERE engagement_id = ? AND finding_id = ? ORDER BY rowid ASC")
+          .all(engagementId, findingId) as Array<Record<string, unknown>>)
+      : (this.db
+          .query("SELECT * FROM evidence WHERE engagement_id = ? ORDER BY rowid ASC")
+          .all(engagementId) as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapEvidence(r));
+  }
+
+  addEvidence(
+    engagementId: string,
+    input: {
+      findingId?: string;
+      assetId?: string;
+      kind: EvidenceKind;
+      title: string;
+      filename?: string;
+      filePath?: string;
+      caidoRequestId?: string;
+      rawRequest?: string;
+      rawResponse?: string;
+      curlCommand?: string;
+      content?: string;
+    },
+  ): Evidence {
+    const last = this.db
+      .query("SELECT sha256 FROM evidence WHERE engagement_id = ? ORDER BY rowid DESC LIMIT 1")
+      .get(engagementId) as { sha256: string } | null;
+    const prevHash = last?.sha256 ?? "GENESIS";
+    const id = `ev_${randomUUID().slice(0, 8)}`;
+    const createdAt = nowIso();
+    const rawResponse = input.rawResponse ?? input.content;
+    const payload = {
+      id,
+      engagementId,
+      findingId: input.findingId,
+      assetId: input.assetId,
+      kind: input.kind,
+      title: input.title,
+      filename: input.filename,
+      filePath: input.filePath,
+      caidoRequestId: input.caidoRequestId,
+      rawRequest: input.rawRequest,
+      rawResponse,
+      curlCommand: input.curlCommand,
+      createdAt,
+    };
+    const sha256 = computeEvidenceSha256(prevHash, payload);
+
+    this.db
+      .query(
+        `INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, raw_request, raw_response, curl_command, sha256, prev_hash, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        engagementId,
+        input.findingId ?? null,
+        input.assetId ?? null,
+        input.kind,
+        input.title,
+        input.filename ?? null,
+        input.filePath ?? null,
+        input.caidoRequestId ?? null,
+        input.rawRequest ?? null,
+        rawResponse ?? null,
+        input.curlCommand ?? null,
+        sha256,
+        prevHash,
+        createdAt,
+      );
+
+    if (input.findingId) {
+      const fRow = this.db.query("SELECT evidence_ids_json FROM findings WHERE id = ?").get(input.findingId) as {
+        evidence_ids_json: string;
+      } | null;
+      if (fRow) {
+        const list = parseJson<string[]>(fRow.evidence_ids_json, []);
+        if (!list.includes(id)) {
+          list.push(id);
+          this.db
+            .query("UPDATE findings SET evidence_ids_json = ?, updated_at = ? WHERE id = ?")
+            .run(JSON.stringify(list), nowIso(), input.findingId);
+        }
+      }
+    }
+
+    const row = this.db.query("SELECT * FROM evidence WHERE id = ?").get(id) as Record<string, unknown>;
+    return this.mapEvidence(row);
+  }
+
+  verifyEvidenceChain(engagementId: string): { valid: boolean; count: number; brokenAtId?: string } {
+    const list = this.listEvidence(engagementId);
+    let expectedPrev = "GENESIS";
+    for (const ev of list) {
+      if (ev.prevHash !== expectedPrev) {
+        return { valid: false, count: list.length, brokenAtId: ev.id };
+      }
+      const recomputed = computeEvidenceSha256(ev.prevHash, ev);
+      if (recomputed !== ev.sha256) {
+        return { valid: false, count: list.length, brokenAtId: ev.id };
+      }
+      expectedPrev = ev.sha256;
+    }
+    return { valid: true, count: list.length };
+  }
+
+  private mapEvidence(r: Record<string, unknown>): Evidence {
+    return {
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      findingId: r.finding_id ? String(r.finding_id) : undefined,
+      assetId: r.asset_id ? String(r.asset_id) : undefined,
+      kind: String(r.kind) as EvidenceKind,
+      title: String(r.title),
+      filename: r.filename ? String(r.filename) : undefined,
+      filePath: r.file_path ? String(r.file_path) : undefined,
+      caidoRequestId: r.caido_request_id ? String(r.caido_request_id) : undefined,
+      rawRequest: r.raw_request ? String(r.raw_request) : undefined,
+      rawResponse: r.raw_response ? String(r.raw_response) : undefined,
+      curlCommand: r.curl_command ? String(r.curl_command) : undefined,
+      sha256: String(r.sha256),
+      prevHash: String(r.prev_hash),
+      createdAt: String(r.created_at),
+    };
+  }
+
+  // ─── Methodology & Notes ──────────────────────────────────────────────────
+
+  listMethodology(engagementId: string): MethodologyItem[] {
+    const rows = this.db
+      .query("SELECT * FROM methodology_items WHERE engagement_id = ? ORDER BY rowid ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      category: String(r.category),
+      name: String(r.name),
+      checked: Number(r.checked) === 1,
+      notes: r.notes ? String(r.notes) : undefined,
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  toggleMethodology(
+    engagementId: string,
+    idOrName: string,
+    checked?: boolean,
+    notes?: string,
+  ): MethodologyItem | null {
+    const items = this.listMethodology(engagementId);
+    const needle = idOrName.toLowerCase();
+    const target =
+      items.find((i) => i.id === idOrName) ??
+      items.find((i) => i.name.toLowerCase() === needle) ??
+      items.find((i) => i.name.toLowerCase().includes(needle));
+    if (!target) return null;
+
+    const nextChecked = checked !== undefined ? checked : !target.checked;
+    const nextNotes = notes !== undefined ? notes : target.notes ?? "";
+    const ts = nowIso();
+    this.db
+      .query("UPDATE methodology_items SET checked = ?, notes = ?, updated_at = ? WHERE id = ?")
+      .run(nextChecked ? 1 : 0, nextNotes, ts, target.id);
+    return { ...target, checked: nextChecked, notes: nextNotes || undefined, updatedAt: ts };
+  }
+
+  listNotes(engagementId: string): EngagementNote[] {
+    const rows = this.db
+      .query("SELECT * FROM notes WHERE engagement_id = ? ORDER BY created_at ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      text: String(r.text),
+      author: String(r.author),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  addNote(engagementId: string, text: string, author = "operator"): EngagementNote {
+    const id = `note_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+    this.db
+      .query("INSERT INTO notes (id, engagement_id, text, author, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, engagementId, text, author, ts);
+    return { id, engagementId, text, author, createdAt: ts };
+  }
+
+  deleteNote(noteId: string): boolean {
+    return this.db.query("DELETE FROM notes WHERE id = ?").run(noteId).changes > 0;
+  }
+
+  // ─── Machines ─────────────────────────────────────────────────────────────
+
+  listMachines(): Machine[] {
+    const rows = this.db
+      .query("SELECT * FROM machines ORDER BY kind ASC, created_at ASC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapMachine(r));
+  }
+
+  getMachine(id: string): Machine | null {
+    const row = this.db.query("SELECT * FROM machines WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? this.mapMachine(row) : null;
+  }
+
+  upsertLocalMachine(capabilities: MachineCapabilities): Machine {
+    const existing = this.db.query("SELECT * FROM machines WHERE kind = 'local' LIMIT 1").get() as Record<string, unknown> | null;
+    const ts = nowIso();
+    if (existing) {
+      const id = String(existing.id);
+      this.db
+        .query("UPDATE machines SET status = 'online', capabilities_json = ?, last_probed_at = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(capabilities), ts, ts, id);
+      return this.getMachine(id)!;
+    }
+    const id = "mch_local";
+    this.db
+      .query(
+        `INSERT INTO machines (id, name, kind, status, capabilities_json, last_probed_at, created_at, updated_at)
+         VALUES (?, ?, 'local', 'online', ?, ?, ?, ?)`,
+      )
+      .run(id, `local (${capabilities.hostname})`, JSON.stringify(capabilities), ts, ts, ts);
+    return this.getMachine(id)!;
+  }
+
+  addMachine(input: {
+    name: string;
+    kind: MachineKind;
+    sshTarget?: string;
+    sshPort?: number;
+    sshIdentityFile?: string;
+    remoteWorkdir?: string;
+    daemonUrl?: string;
+  }): Machine {
+    const id = `mch_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+    const emptyCaps: MachineCapabilities = {
+      hostname: input.sshTarget || input.name,
+      os: "unknown",
+      isKali: false,
+      providers: {},
+      tools: [],
+      wordlists: [],
+      caidoDetected: false,
+    };
+    this.db
+      .query(
+        `INSERT INTO machines (id, name, kind, ssh_target, ssh_port, ssh_identity_file, remote_workdir, daemon_url, status, capabilities_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.name,
+        input.kind,
+        input.sshTarget ?? null,
+        input.sshPort ?? 22,
+        input.sshIdentityFile ?? null,
+        input.remoteWorkdir ?? null,
+        input.daemonUrl ?? null,
+        JSON.stringify(emptyCaps),
+        ts,
+        ts,
+      );
+    return this.getMachine(id)!;
+  }
+
+  updateMachineProbe(id: string, status: MachineStatus, capabilities: MachineCapabilities): Machine | null {
+    const ts = nowIso();
+    this.db
+      .query("UPDATE machines SET status = ?, capabilities_json = ?, last_probed_at = ?, updated_at = ? WHERE id = ?")
+      .run(status, JSON.stringify(capabilities), ts, ts, id);
+    return this.getMachine(id);
+  }
+
+  deleteMachine(id: string): boolean {
+    return this.db.query("DELETE FROM machines WHERE id = ? AND kind != 'local'").run(id).changes > 0;
+  }
+
+  private mapMachine(r: Record<string, unknown>): Machine {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      kind: String(r.kind) as MachineKind,
+      sshTarget: r.ssh_target ? String(r.ssh_target) : undefined,
+      sshPort: r.ssh_port ? Number(r.ssh_port) : undefined,
+      sshIdentityFile: r.ssh_identity_file ? String(r.ssh_identity_file) : undefined,
+      remoteWorkdir: r.remote_workdir ? String(r.remote_workdir) : undefined,
+      daemonUrl: r.daemon_url ? String(r.daemon_url) : undefined,
+      status: String(r.status) as MachineStatus,
+      capabilities: parseJson<MachineCapabilities>(String(r.capabilities_json), {
+        hostname: "unknown",
+        os: "unknown",
+        isKali: false,
+        providers: {},
+        tools: [],
+        wordlists: [],
+        caidoDetected: false,
+      }),
+      lastProbedAt: r.last_probed_at ? String(r.last_probed_at) : undefined,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ─── Sessions & Messages ──────────────────────────────────────────────────
+
+  listSessions(engagementId?: string): AgentSession[] {
+    const rows = engagementId
+      ? (this.db
+          .query("SELECT * FROM sessions WHERE engagement_id = ? ORDER BY updated_at DESC")
+          .all(engagementId) as Array<Record<string, unknown>>)
+      : (this.db
+          .query("SELECT * FROM sessions ORDER BY updated_at DESC")
+          .all() as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapSession(r));
+  }
+
+  getSession(id: string): AgentSession | null {
+    const row = this.db.query("SELECT * FROM sessions WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? this.mapSession(row) : null;
+  }
+
+  createSessionRecord(input: {
+    id?: string;
+    engagementId: string;
+    machineId: string;
+    provider: ProviderKind;
+    role: AgentRole;
+    title: string;
+    model?: string;
+    thinkingLevel?: string;
+    workdir: string;
+    parentSessionId?: string;
+    intentNodeId?: string;
+  }): AgentSession {
+    const id = input.id || `ses_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+    this.db
+      .query(
+        `INSERT INTO sessions (id, engagement_id, machine_id, provider, role, title, model, thinking_level, workdir, status, parent_session_id, intent_node_id, cost_usd, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'starting', ?, ?, 0, ?, ?)`,
+      )
+      .run(
+        id,
+        input.engagementId,
+        input.machineId,
+        input.provider,
+        input.role,
+        input.title,
+        input.model ?? null,
+        input.thinkingLevel ?? null,
+        input.workdir,
+        input.parentSessionId ?? null,
+        input.intentNodeId ?? null,
+        ts,
+        ts,
+      );
+    return this.getSession(id)!;
+  }
+
+  updateSessionState(
+    id: string,
+    patch: Partial<{ status: SessionStatus; statusDetail: string | null; model: string; costUsd: number }>,
+  ): AgentSession | null {
+    const cur = this.getSession(id);
+    if (!cur) return null;
+    this.db
+      .query(
+        `UPDATE sessions SET status = ?, status_detail = ?, model = ?, cost_usd = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(
+        patch.status ?? cur.status,
+        patch.statusDetail === null ? null : (patch.statusDetail ?? cur.statusDetail ?? null),
+        patch.model ?? cur.model ?? null,
+        patch.costUsd ?? cur.costUsd,
+        nowIso(),
+        id,
+      );
+    return this.getSession(id);
+  }
+
+  deleteSession(id: string): boolean {
+    return this.db.query("DELETE FROM sessions WHERE id = ?").run(id).changes > 0;
+  }
+
+  listSessionMessages(sessionId: string): SessionMessage[] {
+    const rows = this.db
+      .query("SELECT * FROM session_messages WHERE session_id = ? ORDER BY seq ASC")
+      .all(sessionId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      sessionId: String(r.session_id),
+      seq: Number(r.seq),
+      role: String(r.role) as SessionMessageRole,
+      kind: String(r.kind) as SessionMessageKind,
+      content: String(r.content),
+      toolName: r.tool_name ? String(r.tool_name) : undefined,
+      toolCallId: r.tool_call_id ? String(r.tool_call_id) : undefined,
+      toolInput: r.tool_input_json ? parseJson<Record<string, unknown>>(String(r.tool_input_json), {}) : undefined,
+      isError: Number(r.is_error) === 1,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  appendSessionMessage(input: {
+    sessionId: string;
+    role: SessionMessageRole;
+    kind: SessionMessageKind;
+    content: string;
+    toolName?: string;
+    toolCallId?: string;
+    toolInput?: Record<string, unknown>;
+    isError?: boolean;
+  }): SessionMessage {
+    const maxSeq = this.db
+      .query("SELECT COALESCE(MAX(seq), 0) AS m FROM session_messages WHERE session_id = ?")
+      .get(input.sessionId) as { m: number };
+    const seq = (maxSeq?.m ?? 0) + 1;
+    const id = `msg_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+    this.db
+      .query(
+        `INSERT INTO session_messages (id, session_id, seq, role, kind, content, tool_name, tool_call_id, tool_input_json, is_error, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.sessionId,
+        seq,
+        input.role,
+        input.kind,
+        input.content,
+        input.toolName ?? null,
+        input.toolCallId ?? null,
+        input.toolInput ? JSON.stringify(input.toolInput) : null,
+        input.isError ? 1 : 0,
+        ts,
+      );
+    return {
+      id,
+      sessionId: input.sessionId,
+      seq,
+      role: input.role,
+      kind: input.kind,
+      content: input.content,
+      toolName: input.toolName,
+      toolCallId: input.toolCallId,
+      toolInput: input.toolInput,
+      isError: input.isError,
+      createdAt: ts,
+    };
+  }
+
+  private mapSession(r: Record<string, unknown>): AgentSession {
+    return {
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      machineId: String(r.machine_id),
+      provider: String(r.provider) as ProviderKind,
+      role: String(r.role) as AgentRole,
+      title: String(r.title),
+      model: r.model ? String(r.model) : undefined,
+      thinkingLevel: r.thinking_level ? String(r.thinking_level) : undefined,
+      workdir: String(r.workdir),
+      status: String(r.status) as SessionStatus,
+      statusDetail: r.status_detail ? String(r.status_detail) : undefined,
+      parentSessionId: r.parent_session_id ? String(r.parent_session_id) : undefined,
+      intentNodeId: r.intent_node_id ? String(r.intent_node_id) : undefined,
+      costUsd: Number(r.cost_usd ?? 0),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ─── Approvals ────────────────────────────────────────────────────────────
+
+  listApprovals(status?: ApprovalStatus): ApprovalRequest[] {
+    const rows = status
+      ? (this.db
+          .query("SELECT * FROM approvals WHERE status = ? ORDER BY created_at DESC")
+          .all(status) as Array<Record<string, unknown>>)
+      : (this.db
+          .query("SELECT * FROM approvals ORDER BY created_at DESC LIMIT 100")
+          .all() as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapApproval(r));
+  }
+
+  getApproval(id: string): ApprovalRequest | null {
+    const row = this.db.query("SELECT * FROM approvals WHERE id = ?").get(id) as Record<string, unknown> | null;
+    return row ? this.mapApproval(row) : null;
+  }
+
+  createApproval(input: {
+    engagementId: string;
+    sessionId: string;
+    machineId: string;
+    kind: ApprovalKind;
+    title: string;
+    message: string;
+    details?: Record<string, unknown>;
+    options?: string[];
+    rpcRequestId?: string;
+  }): ApprovalRequest {
+    const id = `apr_${randomUUID().slice(0, 8)}`;
+    const ts = nowIso();
+    this.db
+      .query(
+        `INSERT INTO approvals (id, engagement_id, session_id, machine_id, kind, title, message, details_json, options_json, rpc_request_id, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      )
+      .run(
+        id,
+        input.engagementId,
+        input.sessionId,
+        input.machineId,
+        input.kind,
+        input.title,
+        input.message,
+        JSON.stringify(input.details ?? {}),
+        input.options ? JSON.stringify(input.options) : null,
+        input.rpcRequestId ?? null,
+        ts,
+      );
+    return this.getApproval(id)!;
+  }
+
+  resolveApproval(
+    id: string,
+    status: "approved" | "denied" | "expired",
+    decisionNote?: string,
+    responseValue?: unknown,
+  ): ApprovalRequest | null {
+    const ts = nowIso();
+    this.db
+      .query(
+        `UPDATE approvals SET status = ?, decision_note = ?, response_value_json = ?, resolved_at = ? WHERE id = ?`,
+      )
+      .run(
+        status,
+        decisionNote ?? null,
+        responseValue !== undefined ? JSON.stringify(responseValue) : null,
+        ts,
+        id,
+      );
+    return this.getApproval(id);
+  }
+
+  private mapApproval(r: Record<string, unknown>): ApprovalRequest {
+    return {
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      sessionId: String(r.session_id),
+      machineId: String(r.machine_id),
+      kind: String(r.kind) as ApprovalKind,
+      title: String(r.title),
+      message: String(r.message),
+      details: parseJson<Record<string, unknown>>(String(r.details_json), {}),
+      options: r.options_json ? parseJson<string[]>(String(r.options_json), []) : undefined,
+      rpcRequestId: r.rpc_request_id ? String(r.rpc_request_id) : undefined,
+      status: String(r.status) as ApprovalStatus,
+      decisionNote: r.decision_note ? String(r.decision_note) : undefined,
+      responseValue: r.response_value_json ? parseJson<unknown>(String(r.response_value_json), undefined) : undefined,
+      createdAt: String(r.created_at),
+      resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+    };
+  }
+}

@@ -1,0 +1,184 @@
+import { Database } from "bun:sqlite";
+
+export function openDatabase(dbPath: string): Database {
+  const db = new Database(dbPath, { create: true });
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("PRAGMA foreign_keys = ON;");
+  migrateSchema(db);
+  return db;
+}
+
+export function migrateSchema(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS engagements (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      workdir TEXT NOT NULL,
+      scope_json TEXT NOT NULL,
+      noise_profile TEXT NOT NULL DEFAULT 'balanced',
+      budget_usd REAL,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS machines (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      ssh_target TEXT,
+      ssh_port INTEGER,
+      ssh_identity_file TEXT,
+      remote_workdir TEXT,
+      daemon_url TEXT,
+      status TEXT NOT NULL DEFAULT 'unknown',
+      capabilities_json TEXT NOT NULL,
+      last_probed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS assets (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      value TEXT NOT NULL,
+      normalized_value TEXT NOT NULL,
+      parent_asset_id TEXT,
+      coverage_status TEXT NOT NULL DEFAULT 'untested',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      discovered_by_session_id TEXT,
+      machine_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(engagement_id, kind, normalized_value)
+    );
+
+    CREATE TABLE IF NOT EXISTS exploration_nodes (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      parent_id TEXT,
+      assigned_session_id TEXT,
+      anchor_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS findings (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      confidence TEXT NOT NULL DEFAULT 'medium',
+      status TEXT NOT NULL DEFAULT 'open',
+      description TEXT NOT NULL DEFAULT '',
+      endpoint TEXT,
+      steps_json TEXT NOT NULL DEFAULT '[]',
+      impact TEXT NOT NULL DEFAULT '',
+      remediation TEXT,
+      cvss TEXT,
+      cwe TEXT,
+      references_json TEXT NOT NULL DEFAULT '[]',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      asset_ids_json TEXT NOT NULL DEFAULT '[]',
+      evidence_ids_json TEXT NOT NULL DEFAULT '[]',
+      created_by_session_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS evidence (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      finding_id TEXT,
+      asset_id TEXT,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      filename TEXT,
+      file_path TEXT,
+      caido_request_id TEXT,
+      raw_request TEXT,
+      raw_response TEXT,
+      curl_command TEXT,
+      sha256 TEXT NOT NULL,
+      prev_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS methodology_items (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      category TEXT NOT NULL,
+      name TEXT NOT NULL,
+      checked INTEGER NOT NULL DEFAULT 0,
+      notes TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notes (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      text TEXT NOT NULL,
+      author TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      machine_id TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      role TEXT NOT NULL,
+      title TEXT NOT NULL,
+      model TEXT,
+      thinking_level TEXT,
+      workdir TEXT NOT NULL,
+      status TEXT NOT NULL,
+      status_detail TEXT,
+      parent_session_id TEXT,
+      intent_node_id TEXT,
+      cost_usd REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS session_messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      role TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      content TEXT NOT NULL,
+      tool_name TEXT,
+      tool_call_id TEXT,
+      tool_input_json TEXT,
+      is_error INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS approvals (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL,
+      machine_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      options_json TEXT,
+      rpc_request_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      decision_note TEXT,
+      response_value_json TEXT,
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+  `);
+}

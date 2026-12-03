@@ -1,0 +1,17 @@
+{
+  "name": "@riftor/cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "riftor": "./src/index.ts"
+  },
+  "dependencies": {
+    "@riftor/contracts": "workspace:*",
+    "@riftor/server": "workspace:*"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "start": "bun src/index.ts"
+  }
+}

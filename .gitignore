@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.riftor/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+loot/
+requests/
+artifacts/
+*.pem
+*.key
+.DS_Store

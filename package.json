@@ -1,0 +1,24 @@
+{
+  "name": "riftor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Multi-machine red-team agent harness and mission control",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "bin": {
+    "riftor": "./packages/cli/src/index.ts"
+  },
+  "scripts": {
+    "dev": "bun run --cwd packages/server dev & bun run --cwd packages/web dev & wait",
+    "build": "bun run --cwd packages/extension build && bun run --cwd packages/server build && bun run --cwd packages/web build",
+    "typecheck": "bun run --cwd packages/contracts typecheck && bun run --cwd packages/extension typecheck && bun run --cwd packages/server typecheck && bun run --cwd packages/cli typecheck && bun run --cwd packages/web typecheck",
+    "test": "bun test",
+    "riftor": "bun packages/cli/src/index.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}

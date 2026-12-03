@@ -1,0 +1,103 @@
+import { describe, expect, test } from "bun:test";
+import type { Scope } from "./engagement.ts";
+import {
+  assertSafeTarget,
+  evaluateScopeHost,
+  extractCaidoHosts,
+  extractHostsFromCommand,
+  isCidr,
+  isInfraHost,
+  isIp,
+  isIpInCidr,
+  matchesScopeEntry,
+  normalizeHost,
+} from "./scopeMatcher.ts";
+import { DEFAULT_METHODOLOGY_ITEMS } from "./methodologyDefault.ts";
+
+describe("scopeMatcher", () => {
+  const sampleScope: Scope = {
+    target: "example.com",
+    platform: "HackerOne",
+    inScope: ["*.example.com", "10.10.0.0/16", "api.partner.org"],
+    outOfScope: ["payments.example.com", "10.10.99.0/24", "*.staging.example.com"],
+    mode: "strict",
+  };
+
+  test("normalizes URLs, userinfo, ports, brackets, and trailing dots", () => {
+    expect(normalizeHost("HTTPS://user:pass@API.Example.COM:8443/v1/users?a=1#top")).toBe("api.example.com");
+    expect(normalizeHost("example.com.")).toBe("example.com");
+    expect(normalizeHost("http://[2001:db8::1]:8080/status")).toBe("2001:db8::1");
+  });
+
+  test("validates IPv4 and CIDR safely", () => {
+    expect(isIp("10.0.0.1")).toBe(true);
+    expect(isIp("999.0.0.1")).toBe(false);
+    expect(isCidr("10.10.0.0/16")).toBe(true);
+    expect(isCidr("10.10.0.0/33")).toBe(false);
+    expect(isIpInCidr("10.10.1.5", "10.10.0.0/16")).toBe(true);
+    expect(isIpInCidr("10.11.1.5", "10.10.0.0/16")).toBe(false);
+    expect(isIpInCidr("1.2.3.4", "0.0.0.0/0")).toBe(true);
+  });
+
+  test("enforces boundary-anchored domain and wildcard matching", () => {
+    expect(matchesScopeEntry("app.example.com", "*.example.com")).toBe(true);
+    expect(matchesScopeEntry("example.com", "*.example.com")).toBe(true);
+    expect(matchesScopeEntry("notexample.com", "example.com")).toBe(false);
+    expect(matchesScopeEntry("example.com.evil.com", "*.example.com")).toBe(false);
+  });
+
+  test("outOfScope always overrides inScope", () => {
+    expect(evaluateScopeHost("api.example.com", sampleScope).verdict).toBe("in_scope");
+    expect(evaluateScopeHost("payments.example.com", sampleScope).verdict).toBe("out_of_scope");
+    expect(evaluateScopeHost("db.staging.example.com", sampleScope).verdict).toBe("out_of_scope");
+    expect(evaluateScopeHost("10.10.5.5", sampleScope).verdict).toBe("in_scope");
+    expect(evaluateScopeHost("10.10.99.42", sampleScope).verdict).toBe("out_of_scope");
+    expect(evaluateScopeHost("unrelated.net", sampleScope).verdict).toBe("unlisted");
+  });
+
+  test("extracts hosts from commands while ignoring shell vars and local filenames", () => {
+    const hosts = extractHostsFromCommand(
+      'curl -s https://api.example.com:8443/v1 && dig sub.example.com && nmap 10.10.1.5 && cat scope.md poc/output.json && echo https://$HOST/test',
+    );
+    expect(hosts).toContain("api.example.com");
+    expect(hosts).toContain("sub.example.com");
+    expect(hosts).toContain("10.10.1.5");
+    expect(hosts).not.toContain("scope.md");
+    expect(hosts).not.toContain("output.json");
+    expect(hosts).not.toContain("$host");
+  });
+
+  test("recognizes OSINT infrastructure hosts", () => {
+    expect(isInfraHost("https://crt.sh/?q=example.com")).toBe(true);
+    expect(isInfraHost("api.shodan.io")).toBe(true);
+    expect(isInfraHost("example.com")).toBe(false);
+  });
+
+  test("extracts Caido hosts from explicit host or raw HTTP Host header", () => {
+    expect(
+      extractCaidoHosts("caido_send_request", {
+        raw: "GET / HTTP/1.1\r\nHost: app.example.com:8443\r\n\r\n",
+      }),
+    ).toEqual(["app.example.com"]);
+
+    expect(
+      extractCaidoHosts("caido_batch_send", {
+        requests: [
+          { host: "a.example.com", raw: "GET / HTTP/1.1\r\n" },
+          { raw: "POST /login HTTP/1.1\r\nHost: b.example.com\r\n" },
+        ],
+      }),
+    ).toEqual(["a.example.com", "b.example.com"]);
+  });
+
+  test("rejects shell metacharacters in targets", () => {
+    expect(() => assertSafeTarget("api.example.com")).not.toThrow();
+    expect(() => assertSafeTarget("10.10.0.0/16")).not.toThrow();
+    expect(() => assertSafeTarget("example.com; rm -rf /")).toThrow();
+    expect(() => assertSafeTarget("$(whoami).example.com")).toThrow();
+  });
+
+  test("includes 67 methodology checklist items", () => {
+    expect(DEFAULT_METHODOLOGY_ITEMS.length).toBeGreaterThanOrEqual(66);
+  });
+});

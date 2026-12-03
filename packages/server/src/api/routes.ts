@@ -1,0 +1,694 @@
+import { existsSync } from "node:fs";
+import { join, normalize, resolve } from "node:path";
+import {
+  evaluateScopeHost,
+  type AgentRole,
+  type AssetCoverageStatus,
+  type AssetKind,
+  type EvidenceKind,
+  type ExplorationNodeKind,
+  type ExplorationNodeStatus,
+  type FindingConfidence,
+  type FindingSeverity,
+  type FindingStatus,
+  type MachineKind,
+  type NoiseProfile,
+  type ProviderKind,
+  type Scope,
+} from "@riftor/contracts";
+import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
+import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
+import type { RiftorStores } from "../db/stores.ts";
+import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
+import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
+import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
+import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
+import {
+  generateHackerOneReport,
+  generateJsonReport,
+  generateMarkdownReport,
+  generateSarifReport,
+} from "../security/reports.ts";
+import { parseScopeText } from "../security/scopeParser.ts";
+import type { WsHub } from "./wsHub.ts";
+
+export interface RouteDeps {
+  config: RiftorConfig;
+  stores: RiftorStores;
+  wsHub: WsHub;
+  sessionManager: SessionManager;
+  orchestrator: EngagementOrchestrator;
+  mcpServer: RiftorMcpServer;
+  caido: CaidoClient;
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+function errJson(message: string, status = 400): Response {
+  return json({ error: message }, status);
+}
+
+async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
+  try {
+    return (await req.json()) as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+export function extractBearerToken(req: Request, url: URL): string | null {
+  const auth = req.headers.get("authorization");
+  if (auth?.toLowerCase().startsWith("bearer ")) {
+    return auth.slice(7).trim();
+  }
+  const qToken = url.searchParams.get("token");
+  return qToken ? qToken.trim() : null;
+}
+
+function serveStaticFile(webDistPath: string, pathname: string): Response {
+  if (!existsSync(webDistPath)) {
+    return new Response(
+      `<!doctype html><html><body style="font-family:sans-serif;background:#090d14;color:#e2e8f0;padding:2rem"><h1>Riftor Control Plane</h1><p>API is running. Build web UI with <code>bun run build</code> to serve Mission Control at <code>/</code>.</p></body></html>`,
+      { headers: { "Content-Type": "text/html; charset=utf-8" } },
+    );
+  }
+  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const root = resolve(webDistPath);
+  let target = resolve(root, normalize(rel));
+  if (!target.startsWith(root)) {
+    return errJson("Forbidden", 403);
+  }
+  if (!existsSync(target)) {
+    target = join(root, "index.html");
+  }
+  return new Response(Bun.file(target));
+}
+
+export function createHttpHandler(deps: RouteDeps) {
+  const { config, stores, wsHub, sessionManager, orchestrator, mcpServer, caido } = deps;
+
+  return async function handleRequest(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const path = url.pathname;
+    const method = req.method.toUpperCase();
+
+    if (path === "/api/health" && method === "GET") {
+      return json({ ok: true, service: "riftor", version: "1.0.0" });
+    }
+
+    const isApi = path.startsWith("/api/") || path === "/mcp";
+    if (!isApi) {
+      return serveStaticFile(config.webDistPath, path);
+    }
+
+    const token = extractBearerToken(req, url);
+    const isMaster = Boolean(token && token === config.authToken);
+    const sessionCtx: SessionTokenContext | null = !isMaster && token ? sessionManager.verifySessionToken(token) : null;
+
+    if (!isMaster && !sessionCtx) {
+      return errJson("Unauthorized", 401);
+    }
+
+    // Session-scoped tokens can only touch their own engagement or /api/agent/* or /mcp
+    if (sessionCtx && !isMaster) {
+      const engMatch = path.match(/^\/api\/engagements\/([^/]+)/);
+      if (engMatch && engMatch[1] !== sessionCtx.engagementId) {
+        return errJson("Forbidden: token scoped to another engagement", 403);
+      }
+      if (!engMatch && !path.startsWith("/api/agent/") && path !== "/mcp") {
+        return errJson("Forbidden: operator token required", 403);
+      }
+    }
+
+    try {
+      // ── MCP Endpoint ──
+      if (path === "/mcp" && method === "POST") {
+        const body = await readJsonBody(req);
+        const rpcRes = await mcpServer.handleJsonRpc(body);
+        if (!rpcRes) return new Response(null, { status: 204 });
+        return json(rpcRes);
+      }
+
+      // ── Snapshot / State ──
+      if (path === "/api/state" && method === "GET") {
+        return json({
+          engagements: stores.listEngagements(),
+          machines: stores.listMachines(),
+          sessions: stores.listSessions(),
+          approvals: stores.listApprovals(),
+        });
+      }
+
+      // ── Scope Text Parser ──
+      if (path === "/api/scope/parse" && method === "POST") {
+        const body = await readJsonBody<{ text?: string }>(req);
+        return json(parseScopeText(String(body.text ?? "")));
+      }
+
+      // ── Engagements ──
+      if (path === "/api/engagements" && method === "GET") {
+        return json({ engagements: stores.listEngagements() });
+      }
+      if (path === "/api/engagements" && method === "POST") {
+        const body = await readJsonBody<{
+          name?: string;
+          workdir?: string;
+          scope?: Partial<Scope>;
+          noiseProfile?: NoiseProfile;
+          budgetUsd?: number;
+        }>(req);
+        if (!body.name) return errJson("name is required");
+        const scope: Scope = {
+          target: body.scope?.target || body.name,
+          platform: body.scope?.platform,
+          bountyRange: body.scope?.bountyRange,
+          inScope: body.scope?.inScope ?? (body.scope?.target ? [body.scope.target] : []),
+          outOfScope: body.scope?.outOfScope ?? [],
+          mode: body.scope?.mode ?? "strict",
+          notes: body.scope?.notes,
+        };
+        const engagement = stores.createEngagement({
+          name: body.name,
+          workdir: body.workdir,
+          scope,
+          noiseProfile: body.noiseProfile,
+          budgetUsd: body.budgetUsd,
+        });
+        wsHub.broadcast({ type: "engagement.updated", engagement });
+        return json({ engagement }, 201);
+      }
+
+      const engMatch = path.match(/^\/api\/engagements\/([^/]+)(?:\/(.*))?$/);
+      if (engMatch) {
+        const engId = decodeURIComponent(engMatch[1]!);
+        const sub = engMatch[2] || "";
+        const eng = stores.getEngagement(engId);
+        if (!eng) return errJson("Engagement not found", 404);
+
+        if (sub === "" && method === "PATCH") {
+          const body = await readJsonBody<{
+            name?: string;
+            noiseProfile?: NoiseProfile;
+            budgetUsd?: number | null;
+            status?: "active" | "paused" | "archived";
+            scope?: Scope;
+          }>(req);
+          const updated = stores.updateEngagement(engId, body)!;
+          wsHub.broadcast({ type: "engagement.updated", engagement: updated });
+          return json({ engagement: updated });
+        }
+
+        if (sub === "snapshot" && method === "GET") {
+          return json(stores.getSnapshot(engId));
+        }
+
+        if (sub === "scope" && method === "PUT") {
+          const body = await readJsonBody<Partial<Scope>>(req);
+          const nextScope: Scope = {
+            ...eng.scope,
+            ...body,
+            inScope: body.inScope ?? eng.scope.inScope,
+            outOfScope: body.outOfScope ?? eng.scope.outOfScope,
+          };
+          const updated = stores.updateEngagement(engId, { scope: nextScope })!;
+          wsHub.broadcast({ type: "engagement.updated", engagement: updated });
+          return json({ engagement: updated });
+        }
+
+        if (sub === "scope/check" && method === "POST") {
+          const body = await readJsonBody<{ host?: string }>(req);
+          if (!body.host) return errJson("host is required");
+          return json(evaluateScopeHost(body.host, eng.scope));
+        }
+
+        if (sub === "assets" && method === "GET") {
+          return json({ assets: stores.listAssets(engId) });
+        }
+
+        if (sub === "assets/bulk" && method === "POST") {
+          const body = await readJsonBody<{
+            items?: Array<{ kind: AssetKind; value: string; parentValue?: string; tags?: string[] }>;
+            sessionId?: string;
+          }>(req);
+          const res = stores.bulkAddAssets(
+            engId,
+            (body.items ?? []).map((item) => ({
+              ...item,
+              discoveredBySessionId: body.sessionId ?? sessionCtx?.sessionId,
+              machineId: sessionCtx?.machineId,
+            })),
+          );
+          for (const asset of res.assets) {
+            wsHub.broadcast({ type: "asset.upserted", asset });
+          }
+          return json(res, 201);
+        }
+
+        const assetIdMatch = sub.match(/^assets\/([^/]+)$/);
+        if (assetIdMatch && method === "PATCH") {
+          const body = await readJsonBody<{ coverageStatus?: AssetCoverageStatus }>(req);
+          if (!body.coverageStatus) return errJson("coverageStatus required");
+          const asset = stores.updateAssetCoverage(decodeURIComponent(assetIdMatch[1]!), body.coverageStatus);
+          if (!asset) return errJson("Asset not found", 404);
+          wsHub.broadcast({ type: "asset.upserted", asset });
+          return json({ asset });
+        }
+
+        if (sub === "exploration" && method === "GET") {
+          return json({ nodes: stores.listExploration(engId) });
+        }
+
+        if (sub === "exploration" && method === "POST") {
+          const body = await readJsonBody<{
+            kind?: ExplorationNodeKind;
+            title?: string;
+            detail?: string;
+            status?: ExplorationNodeStatus;
+            parentId?: string;
+            assignedSessionId?: string;
+            anchorAssetIds?: string[];
+          }>(req);
+          if (!body.kind || !body.title) return errJson("kind and title are required");
+          const node = stores.addExplorationNode(engId, {
+            kind: body.kind,
+            title: body.title,
+            detail: body.detail,
+            status: body.status,
+            parentId: body.parentId,
+            assignedSessionId: body.assignedSessionId ?? sessionCtx?.sessionId,
+            anchorAssetIds: body.anchorAssetIds,
+          });
+          wsHub.broadcast({ type: "exploration.upserted", node });
+          return json({ node }, 201);
+        }
+
+        const expIdMatch = sub.match(/^exploration\/([^/]+)$/);
+        if (expIdMatch && method === "PATCH") {
+          const body = await readJsonBody<{ status?: ExplorationNodeStatus; detail?: string }>(req);
+          const node = stores.updateExplorationNode(decodeURIComponent(expIdMatch[1]!), body);
+          if (!node) return errJson("Exploration node not found", 404);
+          wsHub.broadcast({ type: "exploration.upserted", node });
+          return json({ node });
+        }
+
+        if (sub === "findings" && method === "GET") {
+          return json({ findings: stores.listFindings(engId) });
+        }
+
+        if (sub === "findings" && method === "POST") {
+          const body = await readJsonBody<{
+            title?: string;
+            severity?: FindingSeverity;
+            confidence?: FindingConfidence;
+            status?: FindingStatus;
+            description?: string;
+            endpoint?: string;
+            steps?: string[];
+            impact?: string;
+            remediation?: string;
+            cvss?: string;
+            cwe?: string;
+            references?: string[];
+            tags?: string[];
+            assetIds?: string[];
+            evidenceIds?: string[];
+            createdBySessionId?: string;
+          }>(req);
+          if (!body.title) return errJson("title is required");
+          const res = stores.addFinding(engId, {
+            ...body,
+            title: body.title,
+            createdBySessionId: body.createdBySessionId ?? sessionCtx?.sessionId,
+          });
+          wsHub.broadcast({ type: "finding.upserted", finding: res.finding });
+          return json(res, 201);
+        }
+
+        const findingIdMatch = sub.match(/^findings\/([^/]+)$/);
+        if (findingIdMatch) {
+          const fId = decodeURIComponent(findingIdMatch[1]!);
+          if (method === "PATCH") {
+            const body = await readJsonBody<Record<string, unknown>>(req);
+            const finding = stores.updateFinding(fId, body);
+            if (!finding) return errJson("Finding not found", 404);
+            wsHub.broadcast({ type: "finding.upserted", finding });
+            return json({ finding });
+          }
+          if (method === "DELETE") {
+            const deleted = stores.deleteFinding(fId);
+            if (!deleted) return errJson("Finding not found", 404);
+            wsHub.broadcast({ type: "finding.deleted", engagementId: engId, findingId: fId });
+            return json({ ok: true });
+          }
+        }
+
+        if (sub === "evidence" && method === "GET") {
+          const findingId = url.searchParams.get("findingId") || undefined;
+          const evidence = stores.listEvidence(engId, findingId);
+          const verify = stores.verifyEvidenceChain(engId);
+          return json({ evidence, chainValid: verify.valid, brokenAtId: verify.brokenAtId });
+        }
+
+        if (sub === "evidence" && method === "POST") {
+          const body = await readJsonBody<{
+            findingId?: string;
+            assetId?: string;
+            kind?: EvidenceKind;
+            title?: string;
+            filename?: string;
+            filePath?: string;
+            caidoRequestId?: string;
+            rawRequest?: string;
+            rawResponse?: string;
+            curlCommand?: string;
+            content?: string;
+          }>(req);
+          if (!body.title || !body.kind) return errJson("kind and title are required");
+          const evidence = stores.addEvidence(engId, { ...body, kind: body.kind, title: body.title });
+          wsHub.broadcast({ type: "evidence.created", evidence });
+          if (body.findingId) {
+            const updatedFinding = stores.listFindings(engId).find((f) => f.id === body.findingId);
+            if (updatedFinding) wsHub.broadcast({ type: "finding.upserted", finding: updatedFinding });
+          }
+          return json({ evidence }, 201);
+        }
+
+        if (sub === "methodology" && method === "GET") {
+          return json({ items: stores.listMethodology(engId) });
+        }
+
+        if (sub === "methodology/toggle" && method === "POST") {
+          const body = await readJsonBody<{ item?: string; checked?: boolean; notes?: string }>(req);
+          if (!body.item) return errJson("item is required");
+          const item = stores.toggleMethodology(engId, body.item, body.checked, body.notes);
+          if (!item) return errJson(`Methodology item not found: ${body.item}`, 404);
+          wsHub.broadcast({ type: "methodology.updated", item });
+          return json({ item });
+        }
+
+        if (sub === "notes" && method === "GET") {
+          return json({ notes: stores.listNotes(engId) });
+        }
+
+        if (sub === "notes" && method === "POST") {
+          const body = await readJsonBody<{ text?: string; author?: string }>(req);
+          if (!body.text) return errJson("text is required");
+          const note = stores.addNote(engId, body.text, body.author || sessionCtx?.sessionId || "operator");
+          wsHub.broadcast({ type: "note.created", note });
+          return json({ note }, 201);
+        }
+
+        const noteIdMatch = sub.match(/^notes\/([^/]+)$/);
+        if (noteIdMatch && method === "DELETE") {
+          const noteId = decodeURIComponent(noteIdMatch[1]!);
+          if (!stores.deleteNote(noteId)) return errJson("Note not found", 404);
+          wsHub.broadcast({ type: "note.deleted", engagementId: engId, noteId });
+          return json({ ok: true });
+        }
+
+        if (sub === "report" && method === "GET") {
+          const format = (url.searchParams.get("format") || "markdown").toLowerCase();
+          const findings = stores.listFindings(engId);
+          const evidence = stores.listEvidence(engId);
+          let content = "";
+          if (format === "hackerone") content = generateHackerOneReport(eng, findings);
+          else if (format === "json") content = generateJsonReport(eng, findings, evidence);
+          else if (format === "sarif") content = generateSarifReport(eng, findings);
+          else content = generateMarkdownReport(eng, findings, evidence);
+          return json({ format, content });
+        }
+
+        if (sub === "scans" && method === "POST") {
+          const body = await readJsonBody<{
+            target?: string;
+            scanType?: "quick" | "baseline" | "full";
+            goal?: string;
+            autonomous?: boolean;
+            machineId?: string;
+            provider?: ProviderKind;
+            customInstructions?: string;
+          }>(req);
+          if (body.autonomous && body.goal) {
+            const res = await orchestrator.startAutonomousGoal({
+              engagementId: engId,
+              goal: body.goal,
+              machineId: body.machineId,
+              provider: body.provider,
+            });
+            return json(res, 201);
+          }
+          const res = await orchestrator.startScanPipeline({
+            engagementId: engId,
+            target: body.target || eng.scope.target,
+            scanType: body.scanType ?? "baseline",
+            machineId: body.machineId,
+            provider: body.provider,
+            customInstructions: body.customInstructions,
+          });
+          return json(res, 201);
+        }
+      }
+
+      // ── Agent Delegate Callback ──
+      if (path === "/api/agent/delegate" && method === "POST") {
+        const body = await readJsonBody<{
+          engagementId?: string;
+          parentSessionId?: string;
+          role?: AgentRole;
+          machineId?: string;
+          provider?: ProviderKind;
+          title?: string;
+          task?: string;
+        }>(req);
+        const engagementId = sessionCtx?.engagementId || body.engagementId;
+        if (!engagementId || !body.task) return errJson("engagementId and task are required");
+        const session = await sessionManager.createSession({
+          engagementId,
+          parentSessionId: sessionCtx?.sessionId || body.parentSessionId,
+          role: body.role ?? "recon",
+          machineId: body.machineId,
+          provider: body.provider ?? "omp",
+          title: body.title,
+          initialPrompt: body.task,
+        });
+        return json({ session }, 201);
+      }
+
+      // ── Machines ──
+      if (path === "/api/machines" && method === "GET") {
+        return json({ machines: stores.listMachines() });
+      }
+      if (path === "/api/machines" && method === "POST") {
+        const body = await readJsonBody<{
+          name?: string;
+          kind?: MachineKind;
+          sshTarget?: string;
+          sshPort?: number;
+          sshIdentityFile?: string;
+          remoteWorkdir?: string;
+        }>(req);
+        if (!body.name) return errJson("name is required");
+        const machine = stores.addMachine({
+          name: body.name,
+          kind: body.kind ?? "ssh",
+          sshTarget: body.sshTarget,
+          sshPort: body.sshPort,
+          sshIdentityFile: body.sshIdentityFile,
+          remoteWorkdir: body.remoteWorkdir,
+        });
+        wsHub.broadcast({ type: "machine.updated", machine });
+        return json({ machine }, 201);
+      }
+
+      const machineMatch = path.match(/^\/api\/machines\/([^/]+)(?:\/(.*))?$/);
+      if (machineMatch) {
+        const mId = decodeURIComponent(machineMatch[1]!);
+        const sub = machineMatch[2] || "";
+        const machine = stores.getMachine(mId);
+        if (!machine) return errJson("Machine not found", 404);
+
+        if (sub === "" && method === "DELETE") {
+          if (!stores.deleteMachine(mId)) return errJson("Cannot delete local machine", 400);
+          return json({ ok: true });
+        }
+
+        if (sub === "probe" && method === "POST") {
+          if (machine.kind === "local") {
+            const caps = await probeLocalMachine();
+            const updated = stores.updateMachineProbe(mId, "online", caps)!;
+            wsHub.broadcast({ type: "machine.updated", machine: updated });
+            return json({ machine: updated });
+          }
+          const probeRes = await probeSshMachine(machine);
+          const updated = stores.updateMachineProbe(
+            mId,
+            probeRes.online ? "online" : "offline",
+            probeRes.capabilities,
+          )!;
+          wsHub.broadcast({ type: "machine.updated", machine: updated });
+          return json({ machine: updated, error: probeRes.error });
+        }
+
+        if (sub === "models" && method === "GET") {
+          const provider = (url.searchParams.get("provider") || "omp") as ProviderKind;
+          const models = await sessionManager.listModelsForMachine(mId, provider);
+          return json({ models });
+        }
+      }
+
+      // ── Sessions ──
+      if (path === "/api/sessions" && method === "GET") {
+        const engId = url.searchParams.get("engagementId") || undefined;
+        return json({ sessions: stores.listSessions(engId) });
+      }
+      if (path === "/api/sessions" && method === "POST") {
+        const body = await readJsonBody<{
+          engagementId?: string;
+          machineId?: string;
+          provider?: ProviderKind;
+          role?: AgentRole;
+          title?: string;
+          model?: string;
+          thinkingLevel?: string;
+          workdir?: string;
+          initialPrompt?: string;
+        }>(req);
+        if (!body.engagementId) return errJson("engagementId is required");
+        const session = await sessionManager.createSession({
+          engagementId: body.engagementId,
+          machineId: body.machineId,
+          provider: body.provider,
+          role: body.role,
+          title: body.title,
+          model: body.model,
+          thinkingLevel: body.thinkingLevel,
+          workdir: body.workdir,
+          initialPrompt: body.initialPrompt,
+        });
+        return json({ session }, 201);
+      }
+
+      const sesMatch = path.match(/^\/api\/sessions\/([^/]+)(?:\/(.*))?$/);
+      if (sesMatch) {
+        const sId = decodeURIComponent(sesMatch[1]!);
+        const sub = sesMatch[2] || "";
+        const session = stores.getSession(sId);
+        if (!session) return errJson("Session not found", 404);
+
+        if (sub === "messages" && method === "GET") {
+          return json({ messages: stores.listSessionMessages(sId) });
+        }
+        if (sub === "prompt" && method === "POST") {
+          const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
+          if (!body.message) return errJson("message is required");
+          await sessionManager.sendPrompt(sId, body.message, Boolean(body.steer));
+          return json({ ok: true });
+        }
+        if (sub === "abort" && method === "POST") {
+          await sessionManager.abortSession(sId);
+          return json({ ok: true });
+        }
+        if (sub === "stop" && method === "POST") {
+          const updated = sessionManager.stopSession(sId);
+          return json({ session: updated });
+        }
+        if (sub === "" && method === "DELETE") {
+          sessionManager.stopSession(sId);
+          stores.deleteSession(sId);
+          return json({ ok: true });
+        }
+      }
+
+      // ── Approvals ──
+      if (path === "/api/approvals" && method === "GET") {
+        const status = url.searchParams.get("status") as "pending" | "approved" | "denied" | undefined;
+        return json({ approvals: stores.listApprovals(status) });
+      }
+      const aprMatch = path.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
+      if (aprMatch && method === "POST") {
+        const body = await readJsonBody<{ approved?: boolean; value?: string; note?: string }>(req);
+        const approval = sessionManager.resolveApproval(decodeURIComponent(aprMatch[1]!), {
+          approved: Boolean(body.approved),
+          value: body.value,
+          note: body.note,
+        });
+        return json({ approval });
+      }
+
+      // ── Caido Integration ──
+      if (path === "/api/caido/status" && method === "GET") {
+        return json(await caido.getStatus());
+      }
+      if (path === "/api/caido/config" && method === "PUT") {
+        const body = await readJsonBody<{ url?: string; token?: string }>(req);
+        const updated = saveSecrets(config.dataDir, {
+          ...(body.url !== undefined ? { caidoUrl: body.url } : {}),
+          ...(body.token !== undefined ? { caidoToken: body.token } : {}),
+        });
+        caido.setConfig({ url: updated.caidoUrl || "http://127.0.0.1:8080", token: updated.caidoToken });
+        return json({ status: await caido.getStatus() });
+      }
+      if (path === "/api/caido/requests" && method === "GET") {
+        const filter = url.searchParams.get("filter") || "";
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 30)));
+        const requests = await caido.listRequests(filter, limit);
+        return json({ requests });
+      }
+      const caidoReqMatch = path.match(/^\/api\/caido\/requests\/([^/]+)(?:\/(.*))?$/);
+      if (caidoReqMatch) {
+        const reqId = decodeURIComponent(caidoReqMatch[1]!);
+        const sub = caidoReqMatch[2] || "";
+        const detail = await caido.getRequest(reqId);
+        if (!detail) return errJson("Caido request not found", 404);
+        if (sub === "" && method === "GET") {
+          return json({ request: detail, curl: buildCurlFromCaido(detail) });
+        }
+        if (sub === "attach" && method === "POST") {
+          const body = await readJsonBody<{ engagementId?: string; findingId?: string; title?: string }>(req);
+          if (!body.engagementId) return errJson("engagementId required");
+          const evidence = stores.addEvidence(body.engagementId, {
+            findingId: body.findingId,
+            kind: "caido_request",
+            title: body.title || `${detail.method} ${detail.host}${detail.path}`,
+            caidoRequestId: detail.id,
+            rawRequest: detail.rawRequest,
+            rawResponse: detail.rawResponse,
+            curlCommand: buildCurlFromCaido(detail),
+          });
+          wsHub.broadcast({ type: "evidence.created", evidence });
+          return json({ evidence }, 201);
+        }
+      }
+
+      // ── Secrets metadata (never returns raw values) ──
+      if (path === "/api/secrets" && method === "GET") {
+        const s = loadSecrets(config.dataDir);
+        return json({
+          caidoUrl: s.caidoUrl,
+          caidoTokenConfigured: Boolean(s.caidoToken),
+          shodanConfigured: Boolean(s.shodanApiKey),
+          githubConfigured: Boolean(s.githubToken),
+        });
+      }
+      if (path === "/api/secrets" && method === "PUT") {
+        const body = await readJsonBody<{
+          caidoUrl?: string;
+          caidoToken?: string;
+          shodanApiKey?: string;
+          githubToken?: string;
+        }>(req);
+        saveSecrets(config.dataDir, body);
+        return json({ ok: true });
+      }
+
+      return errJson(`Not found: ${method} ${path}`, 404);
+    } catch (err) {
+      return errJson(err instanceof Error ? err.message : String(err), 500);
+    }
+  };
+}

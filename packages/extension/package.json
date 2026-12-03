@@ -1,0 +1,13 @@
+{
+  "name": "@riftor/extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@riftor/contracts": "workspace:*"
+  },
+  "scripts": {
+    "build": "bun run build.ts",
+    "typecheck": "tsc --noEmit"
+  }
+}

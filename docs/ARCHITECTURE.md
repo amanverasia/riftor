@@ -1,0 +1,81 @@
+# Riftor Architecture
+
+Riftor synthesizes three complementary patterns into a single TypeScript/Bun red-team control plane:
+
+| Inspiration | Pattern Adopted in Riftor |
+| --- | --- |
+| **T3 Code** | Control Plane ↔ Agent Runtime boundary (`@riftor/contracts`, typed WS protocol, RPC adapters for `omp`/`pi`/ACP, injected extension/MCP tools, mobile-friendly approval UI). |
+| **Herdr** | Multi-machine daemon mindset: local + SSH machine registry, capability probing, live `working`/`blocked`/`idle` session tracking, and terminal `riftor attach`. |
+| **ARTEX** | Offensive security domain model: dual **Asset Graph + Exploration Graph**, `PreToolUse` scope & dangerous-command gates, noise profiles, nonce-framed untrusted outputs, and evidence receipts tied to findings. |
+
+---
+
+## Workspace Package Map
+
+| Package | Path | Responsibility |
+| --- | --- | --- |
+| `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types, WebSocket event protocol, default 67-item OWASP checklist, and boundary-anchored scope engine (`scopeMatcher.ts`). |
+| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 12 `riftor_*` tools, role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
+| `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, SSH probe/stage/tunnel transport, `SessionManager`, `EngagementOrchestrator`, `CaidoClient`, and `/mcp` JSON-RPC 2.0 server. |
+| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `engagements`, `machines`, `attach`, `approvals`). |
+| `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA served statically from `/` in production. |
+
+---
+
+## Control Plane & Agent Runtime Boundary
+
+```text
++---------------------------------------------------------------+
+|                Web Mission Control / CLI / MCP                |
+|         REST + WebSocket (/ws) + Streamable HTTP (/mcp)       |
++-------------------------------+-------------------------------+
+                                |
++-------------------------------v-------------------------------+
+|                    Riftor Control Plane                       |
+|  - SQLite WAL (engagements, assets, exploration, findings,    |
+|    evidence SHA-256 chain, methodology, sessions, approvals)  |
+|  - SessionManager & EngagementOrchestrator                    |
+|  - Security Policy, Scope Parser, Reports, Caido Client       |
++---------------+-------------------------------+---------------+
+                | Local stdio (--mode rpc/acp)  | SSH + -R tunnel
++---------------v---------------+   +-----------v---------------+
+|   Local Host (`mch_local`)    |   |   Remote Kali (`ssh`)     |
+|   omp / pi --no-extensions    |   |   staged extension bundle |
+|   -e riftor-extension.mjs     |   |   callback -> 127.0.0.1   |
++-------------------------------+   +---------------------------+
+```
+
+1. **Isolated Extension Injection:** Every `omp` or `pi` session launches with `--mode rpc --no-session --no-extensions -e <riftor-extension.mjs>`. User-global extensions never interfere, and the extension bundle contains zero external npm dependencies so it executes identically under Bun (`omp`), Node (`pi`), and minimal remote Linux hosts.
+2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/delegate` verify engagement ownership; operator-level mutations (deleting machines, modifying other engagements, reading secrets metadata) require the master operator token.
+3. **Encrypted SSH Reverse Tunnel (`-R`):** Remote SSH workers never require opening inbound firewall ports on the workstation. `buildSshRpcLaunch` attaches `-R 127.0.0.1:<remoteTunnelPort>:127.0.0.1:<localServerPort>` and sets `RIFTOR_API_URL=http://127.0.0.1:<remoteTunnelPort>`.
+
+---
+
+## Dual-Graph Data Model & Orchestration
+
+Riftor stores two complementary structures in SQLite (`packages/server/src/db/database.ts`):
+
+1. **Asset Graph (`assets`):** Deduplicated per `(engagement_id, kind, normalized_value)` with optional `parent_asset_id` links and `coverage_status` (`untested`, `in_progress`, `tested`, `out_of_scope`). Recon tools automatically ingest discovered subdomains.
+2. **Exploration Graph (`exploration_nodes`):** Tracks `goal`, `intent`, `fact`, `finding`, and `hint` nodes with status (`open`, `in_progress`, `completed`, `proven`, `blocked`), parent lineage, assigned session, and `anchor_asset_ids`.
+
+`EngagementOrchestrator` supports:
+- **Pipeline Scans (`quick`, `baseline`, `full`):** Spawns `recon`, chains `tester` on idle, and chains `analyst` to deduplicate findings and write reports.
+- **Autonomous Goal Loop:** Spawns a `planner` session that inspects both graphs, creates `intent` nodes, and delegates parallel workers via `riftor_delegate` until `prove_goal`.
+
+---
+
+## Trust Boundaries & Guardrails
+
+1. **Boundary-Anchored Scope Matching (`scopeMatcher.ts`):**
+   - Strips scheme, userinfo, path, query, fragment, ports, and trailing dots (`normalizeHost`).
+   - Validates IPv4 octets (`0..255`) and CIDR prefix masks (`0..32`), and evaluates `outOfScope` rules **before** `inScope`.
+   - Exempts well-known OSINT infrastructure (`crt.sh`, `api.shodan.io`, `web.archive.org`, etc.) and ignores shell variables (`$HOST`) and local filenames (e.g. `scope.md`, `report.json`) in command extraction.
+2. **Interactive Approval Bridge (`tool_call` -> `extension_ui_request`):**
+   - When a `bash` command or `caido_*` sender hits an out-of-scope host, an unlisted host under `strict` scope, or matches dangerous command rules (`rm -rf`, `mkfs`/`dd`, `--flood`, `hping3`, high-rate `masscan`), the extension invokes `ctx.ui.confirm(...)`.
+   - `SessionManager` intercepts the RPC `extension_ui_request`, transitions the session to `blocked`, persists an `ApprovalRequest`, and broadcasts `approval.created` over WebSocket. Resolving the approval in the Web UI or CLI dispatches `extension_ui_response` back into the blocked agent's stdin.
+3. **Untrusted Output Nonce Framing:**
+   - Responses from `riftor_http` and `riftor_recon` are wrapped in `<<<RIFTOR_UNTRUSTED_<nonce> source="...">>> ... <<<END_RIFTOR_UNTRUSTED_<nonce>>>>` delimiters (with collision sanitization), instructing the model to treat target output strictly as data.
+4. **Tamper-Evident Evidence Chain:**
+   - Every record inserted into `evidence` computes `sha256(JSON([prev_hash, id, engagementId, ..., createdAt]))` starting from `GENESIS`. `verifyEvidenceChain` recomputes every link to detect post-hoc edits.
+5. **Secret Isolation:**
+   - Operator tokens live in `<dataDir>/config.json` (`0600`) and external tokens (`CAIDO_TOKEN`, `SHODAN_API_KEY`, `GITHUB_TOKEN`) live in `<dataDir>/secrets.json` (`0600`) or environment variables — never hardcoded in source or exposed over REST.

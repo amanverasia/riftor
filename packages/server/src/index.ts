@@ -1,0 +1,127 @@
+import { WsHub } from "./api/wsHub.ts";
+import { createHttpHandler, extractBearerToken } from "./api/routes.ts";
+import { CaidoClient } from "./caido/caidoClient.ts";
+import { loadConfig, loadSecrets, type RiftorConfig } from "./config.ts";
+import { openDatabase } from "./db/database.ts";
+import { RiftorStores } from "./db/stores.ts";
+import { RiftorMcpServer } from "./mcp/mcpServer.ts";
+import { EngagementOrchestrator } from "./runtime/orchestrator.ts";
+import { SessionManager } from "./runtime/sessionManager.ts";
+import { probeLocalMachine } from "./runtime/sshTransport.ts";
+
+export * from "./config.ts";
+export * from "./db/database.ts";
+export * from "./db/stores.ts";
+export * from "./security/policy.ts";
+export * from "./security/reports.ts";
+export * from "./security/scopeParser.ts";
+export * from "./runtime/piRpcClient.ts";
+export * from "./runtime/acpClient.ts";
+export * from "./runtime/sshTransport.ts";
+export * from "./runtime/sessionManager.ts";
+export * from "./runtime/orchestrator.ts";
+export * from "./caido/caidoClient.ts";
+export * from "./mcp/mcpServer.ts";
+
+export interface RiftorServerHandle {
+  config: RiftorConfig;
+  port: number;
+  url: string;
+  stores: RiftorStores;
+  wsHub: WsHub;
+  sessionManager: SessionManager;
+  orchestrator: EngagementOrchestrator;
+  caido: CaidoClient;
+  stop: () => void;
+}
+
+export async function startRiftorServer(
+  overrides: Partial<{ dataDir: string; host: string; port: number; authToken: string; dbPath: string }> = {},
+): Promise<RiftorServerHandle> {
+  const config = loadConfig(overrides);
+  const db = openDatabase(config.dbPath);
+  const stores = new RiftorStores(db, config.dataDir);
+  const wsHub = new WsHub();
+
+  const localCaps = await probeLocalMachine();
+  stores.upsertLocalMachine(localCaps);
+
+  const secrets = loadSecrets(config.dataDir);
+  const caido = new CaidoClient({
+    url: secrets.caidoUrl || "http://127.0.0.1:8080",
+    token: secrets.caidoToken,
+  });
+
+  const sessionManager = new SessionManager(stores, wsHub, config);
+  const orchestrator = new EngagementOrchestrator(stores, sessionManager, wsHub);
+  const mcpServer = new RiftorMcpServer(stores, sessionManager, wsHub);
+
+  const httpHandler = createHttpHandler({
+    config,
+    stores,
+    wsHub,
+    sessionManager,
+    orchestrator,
+    mcpServer,
+    caido,
+  });
+
+  const server = Bun.serve({
+    hostname: config.host,
+    port: config.port,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname === "/ws") {
+        const token = extractBearerToken(req, url);
+        if (!token || token !== config.authToken) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        const ok = srv.upgrade(req);
+        if (ok) return undefined;
+        return new Response("WebSocket upgrade failed", { status: 400 });
+      }
+      return await httpHandler(req);
+    },
+    websocket: {
+      open(ws) {
+        wsHub.add(ws);
+        ws.send(
+          JSON.stringify({
+            type: "snapshot",
+            engagements: stores.listEngagements(),
+            machines: stores.listMachines(),
+            sessions: stores.listSessions(),
+            approvals: stores.listApprovals(),
+          }),
+        );
+      },
+      close(ws) {
+        wsHub.remove(ws);
+      },
+      message() {
+        // Client commands travel over authenticated REST endpoints
+      },
+    },
+  });
+
+  const boundPort = server.port ?? config.port;
+  sessionManager.setServerPort(boundPort);
+
+  const stop = () => {
+    sessionManager.stopAll();
+    server.stop(true);
+    db.close();
+  };
+
+  return {
+    config,
+    port: boundPort,
+    url: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${boundPort}`,
+    stores,
+    wsHub,
+    sessionManager,
+    orchestrator,
+    caido,
+    stop,
+  };
+}

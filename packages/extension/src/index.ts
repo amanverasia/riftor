@@ -1,0 +1,914 @@
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  assertSafeTarget,
+  DEFAULT_METHODOLOGY_ITEMS,
+  evaluateScopeHost,
+  extractCaidoHosts,
+  extractHostsFromCommand,
+  isInfraHost,
+  RECON_TASK_CHECKS,
+  type AgentRole,
+  type AssetKind,
+  type EngagementSnapshot,
+  type NoiseProfile,
+  type Scope,
+} from "@riftor/contracts";
+import { RiftorApiClient } from "./apiClient.ts";
+import { getPayloads, PAYLOAD_CATEGORIES } from "./payloads.ts";
+import { buildRiftorSystemPrompt } from "./prompts.ts";
+import {
+  arrSchema,
+  boolSchema,
+  enumSchema,
+  numSchema,
+  objSchema,
+  strSchema,
+  type JsonSchema,
+} from "./schema.ts";
+
+interface ExtensionExecResult {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+}
+
+interface ExtensionUI {
+  confirm(title: string, message: string): Promise<boolean>;
+  notify(message: string, type?: "info" | "warning" | "error"): void;
+  setStatus?(key: string, text: string | undefined): void;
+}
+
+interface ExtensionCtx {
+  cwd?: string;
+  hasUI: boolean;
+  ui: ExtensionUI;
+}
+
+interface ExtensionApi {
+  on(event: string, handler: (event: any, ctx: ExtensionCtx) => Promise<any> | any): void;
+  registerTool(def: {
+    name: string;
+    label: string;
+    description: string;
+    promptGuidelines?: string[];
+    parameters: JsonSchema;
+    execute: (
+      toolCallId: string,
+      params: any,
+      signal: AbortSignal | undefined,
+      onUpdate: ((update: { content: Array<{ type: "text"; text: string }> }) => void) | undefined,
+      ctx: ExtensionCtx,
+    ) => Promise<{ content: Array<{ type: "text"; text: string }>; details?: unknown }>;
+  }): void;
+  registerCommand(
+    name: string,
+    opts: { description?: string; handler: (args: string, ctx: ExtensionCtx) => Promise<void> | void },
+  ): void;
+  exec(
+    cmd: string,
+    args: string[],
+    opts?: { signal?: AbortSignal; timeout?: number },
+  ): Promise<ExtensionExecResult>;
+}
+
+const DANGEROUS_COMMAND_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  { label: "destructive rm -rf root/home", re: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(\/|\*|~\/?\b)/i },
+  { label: "filesystem format/wipe (mkfs/dd)", re: /\b(mkfs\.[a-z0-9]+|dd\s+if=.*of=\/dev\/)/i },
+  { label: "network flood / DoS utility", re: /(--flood\b|\bhping3\b|\bslowloris\b)/i },
+  { label: "fork bomb", re: /:\(\)\s*\{.*:\|:&\s*\}/ },
+  { label: "high-rate masscan (>5000 pps)", re: /\bmasscan\b.*--rate[=\s]+([5-9]\d{3,}|\d{5,})/i },
+];
+
+const WORDLIST_RESOLVER =
+  'WL=""; for w in ' +
+  "/usr/share/wordlists/dirb/common.txt " +
+  "/usr/share/seclists/Discovery/Web-Content/common.txt " +
+  "/usr/share/seclists/Discovery/Web-Content/raft-small-directories.txt " +
+  "/usr/share/wordlists/dirbuster/directory-list-2.3-small.txt; do " +
+  '[ -f "$w" ] && WL="$w" && break; done; ' +
+  'if [ -z "$WL" ]; then WL=$(mktemp); ' +
+  'printf "%s\\n" admin login api robots.txt sitemap.xml .git .env config backup ' +
+  "test dev staging uploads images js css assets api/v1 api/v2 health status " +
+  '.well-known wp-admin wp-login.php phpinfo.php server-status > "$WL"; fi';
+
+function shq(value: string): string {
+  return String(value).replace(/'/g, "'\\''");
+}
+
+function wrapUntrusted(text: string, nonce: string, source: string): string {
+  const safeText = text.replaceAll(`END_RIFTOR_UNTRUSTED_${nonce}`, "END_RIFTOR_UNTRUSTED_REDACTED");
+  return `<<<RIFTOR_UNTRUSTED_${nonce} source="${source}">>>\n${safeText}\n<<<END_RIFTOR_UNTRUSTED_${nonce}>>>`;
+}
+
+function truncateText(text: string, maxChars = 24000): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`;
+}
+
+function noiseFlags(profile: NoiseProfile) {
+  switch (profile) {
+    case "quiet":
+      return { nmap: "-T2 --max-retries 1", ffufRate: "-rate 10 -t 5", nucleiRate: "-rl 10 -c 5", ferox: "-t 5 --rate-limit 10" };
+    case "aggressive":
+      return { nmap: "-T4", ffufRate: "-t 50", nucleiRate: "-rl 150 -c 35", ferox: "-t 50" };
+    default:
+      return { nmap: "-T3", ffufRate: "-rate 40 -t 20", nucleiRate: "-rl 50 -c 15", ferox: "-t 20 --rate-limit 40" };
+  }
+}
+
+const FINDING_TEMPLATES: Record<string, Record<string, unknown>> = {
+  xss: { title: "Cross-Site Scripting (XSS)", severity: "medium", cwe: "CWE-79", description: "Untrusted input is reflected or stored without context-aware output encoding.", impact: "Session hijacking, account takeover, arbitrary script execution.", remediation: "Apply context-aware encoding and enforce Content-Security-Policy." },
+  sqli: { title: "SQL Injection", severity: "high", cwe: "CWE-89", description: "User input is concatenated into a SQL query without parameterization.", impact: "Unauthorized data extraction, database modification, potential RCE.", remediation: "Use parameterized prepared statements." },
+  ssrf: { title: "Server-Side Request Forgery (SSRF)", severity: "high", cwe: "CWE-918", description: "Server makes outbound HTTP/network requests to user-supplied destinations.", impact: "Access to internal metadata/services and internal network pivoting.", remediation: "Enforce allowlists and block link-local/private IP ranges at dial time." },
+  idor: { title: "Insecure Direct Object Reference (IDOR)", severity: "medium", cwe: "CWE-639", description: "Direct object identifiers can be manipulated to read or mutate another principal's resource.", impact: "Unauthorized horizontal or vertical data access.", remediation: "Verify object-level ownership and role authorization on every request." },
+  rce: { title: "Remote Code Execution (RCE)", severity: "critical", cwe: "CWE-94", description: "Attacker-controlled input reaches code/command execution sinks.", impact: "Complete host compromise and lateral movement.", remediation: "Eliminate shell/eval execution of user input and validate strictly." },
+  auth_bypass: { title: "Authentication Bypass", severity: "critical", cwe: "CWE-287", description: "Authentication checks can be bypassed or spoofed.", impact: "Unauthorized administrative or account access.", remediation: "Fail closed on auth middleware and validate tokens server-side." },
+};
+
+export default function riftorExtension(pi: ExtensionApi) {
+  const role = ((process.env.RIFTOR_ROLE || "operator") as AgentRole);
+  const noiseProfile = ((process.env.RIFTOR_NOISE_PROFILE || "balanced") as NoiseProfile);
+  const nonce = process.env.RIFTOR_NONCE || randomBytes(8).toString("hex");
+  const client = new RiftorApiClient({
+    apiUrl: process.env.RIFTOR_API_URL,
+    sessionToken: process.env.RIFTOR_SESSION_TOKEN,
+    engagementId: process.env.RIFTOR_ENGAGEMENT_ID,
+    sessionId: process.env.RIFTOR_SESSION_ID,
+  });
+
+  // Fallback local state when run standalone without a Riftor server.
+  let localScope: Scope | null = null;
+  let cachedSnapshot: EngagementSnapshot | null = null;
+  const localFindings: Array<Record<string, unknown>> = [];
+  const localNotes: string[] = [];
+  const localMethodology = DEFAULT_METHODOLOGY_ITEMS.map((m, idx) => ({
+    id: `local-${idx}`,
+    engagementId: "local",
+    category: m.category,
+    name: m.name,
+    checked: false,
+    notes: "",
+    updatedAt: new Date().toISOString(),
+  }));
+
+  async function refreshSnapshot(): Promise<EngagementSnapshot | null> {
+    if (!client.isConnected) return null;
+    try {
+      cachedSnapshot = await client.getSnapshot();
+    } catch {
+      // Keep last cached snapshot on transient error
+    }
+    return cachedSnapshot;
+  }
+
+  function currentScope(): Scope | null {
+    return cachedSnapshot?.engagement.scope ?? localScope;
+  }
+
+  function assertScopeForHost(host: string) {
+    const scope = currentScope();
+    if (!scope) return;
+    const res = evaluateScopeHost(host, scope);
+    if (res.verdict === "out_of_scope") {
+      throw new Error(`BLOCKED: ${res.message}`);
+    }
+    if (res.verdict === "unlisted" && scope.mode === "strict") {
+      throw new Error(`BLOCKED (strict scope): ${res.message}`);
+    }
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    await refreshSnapshot();
+    ctx.ui?.setStatus?.("riftor", client.isConnected ? `RIFTOR:${role.toUpperCase()}` : "RIFTOR:LOCAL");
+  });
+
+  pi.on("before_agent_start", async (event) => {
+    const snap = await refreshSnapshot();
+    const block = buildRiftorSystemPrompt({
+      role,
+      noiseProfile: snap?.engagement.noiseProfile ?? noiseProfile,
+      nonce,
+      snapshot: snap,
+    });
+    if (Array.isArray(event.systemPrompt)) {
+      return { systemPrompt: [...event.systemPrompt, block] };
+    }
+    const base = typeof event.systemPrompt === "string" ? event.systemPrompt : "";
+    return { systemPrompt: base ? `${base}\n\n${block}` : block };
+  });
+
+  pi.on("tool_call", async (event, ctx) => {
+    await refreshSnapshot();
+    const scope = currentScope();
+    const input = (event.input ?? {}) as Record<string, unknown>;
+
+    const caidoSenders = new Set([
+      "caido_send_request",
+      "caido_batch_send",
+      "caido_edit_request",
+      "caido_race_window_send",
+    ]);
+
+    if (caidoSenders.has(event.toolName) && scope) {
+      const hosts = extractCaidoHosts(event.toolName, input);
+      for (const host of hosts) {
+        const verdict = evaluateScopeHost(host, scope);
+        if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+          const reason = `Blocked ${event.toolName}: ${verdict.message}`;
+          if (!ctx.hasUI) return { block: true, reason };
+          const ok = await ctx.ui.confirm(
+            verdict.verdict === "out_of_scope" ? "Out-of-Scope Target" : "Unlisted Host (Strict Scope)",
+            `${event.toolName} targets "${host}".\n${verdict.message}\n\nAllow anyway?`,
+          );
+          if (!ok) return { block: true, reason };
+        }
+      }
+    }
+
+    if (event.toolName === "bash" && typeof input.command === "string") {
+      const cmd = input.command;
+      for (const pat of DANGEROUS_COMMAND_PATTERNS) {
+        if (pat.re.test(cmd)) {
+          const reason = `Blocked dangerous command (${pat.label})`;
+          if (!ctx.hasUI) return { block: true, reason };
+          const ok = await ctx.ui.confirm(
+            "Dangerous Command Approval",
+            `Matched rule: ${pat.label}\n\nCommand:\n${cmd}\n\nAllow execution?`,
+          );
+          if (!ok) return { block: true, reason };
+        }
+      }
+
+      if (scope) {
+        const hosts = extractHostsFromCommand(cmd);
+        for (const host of hosts) {
+          if (isInfraHost(host)) continue;
+          const verdict = evaluateScopeHost(host, scope);
+          if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+            const reason = `Blocked bash command: ${verdict.message}`;
+            if (!ctx.hasUI) return { block: true, reason };
+            const ok = await ctx.ui.confirm(
+              verdict.verdict === "out_of_scope" ? "Out-of-Scope Bash Target" : "Unlisted Bash Target",
+              `${verdict.message}\n\nCommand:\n${cmd}\n\nAllow anyway?`,
+            );
+            if (!ok) return { block: true, reason };
+          }
+        }
+      }
+    }
+
+    return undefined;
+  });
+
+  pi.on("tool_result", async (event) => {
+    if (event.isError || !client.isConnected) return;
+    const input = (event.input ?? {}) as Record<string, unknown>;
+    const toTick: string[] = [];
+
+    if (event.toolName === "riftor_recon") {
+      const tasks =
+        input.task === "batch"
+          ? Array.isArray(input.batchTasks)
+            ? (input.batchTasks as string[])
+            : ["subdomains", "ports", "tech", "headers", "dns", "whois"]
+          : typeof input.task === "string"
+            ? [input.task]
+            : [];
+      for (const taskName of tasks) {
+        for (const itemName of RECON_TASK_CHECKS[taskName] ?? []) {
+          toTick.push(itemName);
+        }
+      }
+    } else if (event.toolName === "riftor_http") {
+      toTick.push("Security headers review");
+    }
+
+    for (const itemName of new Set(toTick)) {
+      try {
+        await client.updateMethodology(itemName, true, `auto: ${event.toolName}`);
+      } catch {
+        // best-effort auto tick
+      }
+    }
+  });
+
+  pi.registerCommand("riftor", {
+    description: "Show Riftor engagement and scope status",
+    handler: async (_args, ctx) => {
+      const snap = await refreshSnapshot();
+      const s = snap?.engagement.scope ?? localScope;
+      const summary = s
+        ? `Riftor (${role}) | Target: ${s.target} (${s.mode}) | Findings: ${snap?.findings.length ?? localFindings.length} | Assets: ${snap?.assets.length ?? 0}`
+        : "Riftor active (no scope set)";
+      ctx.ui.notify(summary, "info");
+    },
+  });
+
+  // 1. Scope tool
+  pi.registerTool({
+    name: "riftor_scope",
+    label: "Scope",
+    description: "Manage authorized engagement scope: view, set, add_inscope, add_outofscope, check.",
+    promptGuidelines: ["Always verify scope with riftor_scope before testing any new host."],
+    parameters: objSchema({
+      action: enumSchema(["view", "set", "add_inscope", "add_outofscope", "check"]),
+      target: strSchema("Primary target name or domain", true),
+      platform: strSchema("Program platform (HackerOne, Bugcrowd, Private)", true),
+      bountyRange: strSchema("Bounty range", true),
+      inScope: arrSchema(strSchema(), "In-scope hosts, wildcards, or CIDRs", true),
+      outOfScope: arrSchema(strSchema(), "Out-of-scope exclusions", true),
+      mode: enumSchema(["strict", "flexible"], "Scope enforcement mode", true),
+      host: strSchema("Host to check or add", true),
+      notes: strSchema("Rules of engagement notes", true),
+    }),
+    async execute(_id, params) {
+      await refreshSnapshot();
+      if (params.action === "view") {
+        const s = currentScope();
+        return { content: [{ type: "text", text: s ? JSON.stringify(s, null, 2) : "No scope configured." }] };
+      }
+      if (params.action === "check") {
+        if (!params.host) throw new Error("host is required for check");
+        const res = evaluateScopeHost(params.host, currentScope());
+        return { content: [{ type: "text", text: res.message }], details: res };
+      }
+      if (params.action === "set") {
+        const next: Scope = {
+          target: params.target || currentScope()?.target || "unknown",
+          platform: params.platform,
+          bountyRange: params.bountyRange,
+          inScope: params.inScope ?? (params.target ? [params.target] : []),
+          outOfScope: params.outOfScope ?? [],
+          mode: params.mode ?? currentScope()?.mode ?? "strict",
+          notes: params.notes,
+        };
+        if (client.isConnected) {
+          const updated = await client.updateScope(next);
+          await refreshSnapshot();
+          return { content: [{ type: "text", text: `Scope updated:\n${JSON.stringify(updated, null, 2)}` }] };
+        }
+        localScope = next;
+        return { content: [{ type: "text", text: `Local scope set:\n${JSON.stringify(next, null, 2)}` }] };
+      }
+      if ((params.action === "add_inscope" || params.action === "add_outofscope") && params.host) {
+        const existing = currentScope() ?? {
+          target: params.host,
+          inScope: [],
+          outOfScope: [],
+          mode: "strict",
+        };
+        const updatedScope: Scope = {
+          ...existing,
+          inScope: params.action === "add_inscope" ? [...new Set([...existing.inScope, params.host])] : existing.inScope,
+          outOfScope: params.action === "add_outofscope" ? [...new Set([...existing.outOfScope, params.host])] : existing.outOfScope,
+        };
+        if (client.isConnected) {
+          await client.updateScope(updatedScope);
+          await refreshSnapshot();
+        } else {
+          localScope = updatedScope;
+        }
+        return { content: [{ type: "text", text: `Added "${params.host}" (${params.action}).` }] };
+      }
+      throw new Error(`Invalid riftor_scope call for action=${params.action}`);
+    },
+  });
+
+  // 2. Asset graph tool
+  pi.registerTool({
+    name: "riftor_asset",
+    label: "Assets",
+    description: "Read or update the shared Asset Graph (root_domain, subdomain, ip, cidr, service, app, endpoint, parameter) and coverage status.",
+    parameters: objSchema({
+      action: enumSchema(["list", "add", "bulk_add", "update_coverage"]),
+      kind: enumSchema(["root_domain", "subdomain", "ip", "cidr", "service", "app", "endpoint", "parameter"], "Asset kind", true),
+      value: strSchema("Asset value (domain, URL, IP, port)", true),
+      parentValue: strSchema("Parent domain/service value", true),
+      items: arrSchema(
+        objSchema({
+          kind: enumSchema(["root_domain", "subdomain", "ip", "cidr", "service", "app", "endpoint", "parameter"]),
+          value: strSchema(),
+          parentValue: strSchema(undefined, true),
+        }),
+        "Bulk items",
+        true,
+      ),
+      assetId: strSchema("Asset ID for update_coverage", true),
+      coverageStatus: enumSchema(["untested", "in_progress", "tested", "out_of_scope"], "Coverage status", true),
+    }),
+    async execute(_id, params) {
+      if (!client.isConnected) {
+        return { content: [{ type: "text", text: "Asset Graph requires active Riftor Control Plane connection." }] };
+      }
+      if (params.action === "list") {
+        const { assets } = await client.listAssets();
+        return { content: [{ type: "text", text: JSON.stringify(assets, null, 2) }], details: { count: assets.length } };
+      }
+      if (params.action === "add") {
+        if (!params.kind || !params.value) throw new Error("kind and value are required");
+        const res = await client.bulkAddAssets([{ kind: params.kind as AssetKind, value: params.value, parentValue: params.parentValue }]);
+        return { content: [{ type: "text", text: `Added/merged asset "${params.value}" (${res.createdCount} new).` }] };
+      }
+      if (params.action === "bulk_add") {
+        const items = Array.isArray(params.items) ? params.items : [];
+        const res = await client.bulkAddAssets(items);
+        return { content: [{ type: "text", text: `Synced ${items.length} assets (${res.createdCount} newly created).` }] };
+      }
+      if (params.action === "update_coverage") {
+        if (!params.assetId || !params.coverageStatus) throw new Error("assetId and coverageStatus required");
+        await client.updateAssetCoverage(params.assetId, params.coverageStatus);
+        return { content: [{ type: "text", text: `Updated asset ${params.assetId} -> ${params.coverageStatus}.` }] };
+      }
+      throw new Error(`Unknown action: ${params.action}`);
+    },
+  });
+
+  // 3. Recon tool
+  pi.registerTool({
+    name: "riftor_recon",
+    label: "Recon",
+    description: "Run structured, scope-checked reconnaissance (subdomains, ports, tech, dirs, headers, whois, dns, nuclei, ssl, wayback, js_files, params, shodan, github_dorks, batch).",
+    promptGuidelines: ["Use batch for initial target discovery; it respects engagement scope and noise profile."],
+    parameters: objSchema({
+      task: enumSchema([
+        "subdomains", "ports", "ports_full", "tech", "dirs", "headers",
+        "whois", "dns", "nuclei", "ssl", "wayback", "js_files", "params",
+        "shodan", "github_dorks", "batch",
+      ]),
+      target: strSchema("Target hostname, domain, or IP"),
+      options: strSchema("Extra flags", true),
+      batchTasks: arrSchema(strSchema(), "Subset of batch tasks", true),
+    }),
+    async execute(_id, params, signal) {
+      await refreshSnapshot();
+      assertSafeTarget(params.target);
+      assertScopeForHost(params.target);
+
+      const profile = cachedSnapshot?.engagement.noiseProfile ?? noiseProfile;
+      const flags = noiseFlags(profile);
+      const shodanKey = process.env.SHODAN_API_KEY || "";
+      const githubToken = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || "";
+      const t = shq(params.target);
+
+      const commands: Record<string, string> = {
+        subdomains: `( subfinder -d '${t}' -silent 2>/dev/null & curl -s --max-time 10 "https://crt.sh/?q=%25.${t}&output=json" 2>/dev/null | jq -r ".[].name_value" 2>/dev/null & wait ) | sort -u`,
+        ports: `nmap -sV --top-ports 1000 ${flags.nmap} '${t}' 2>/dev/null || echo "nmap not installed"`,
+        ports_full: `nmap -sV -p- ${flags.nmap} '${t}' 2>/dev/null || echo "nmap not installed"`,
+        tech: `( httpx -u '${t}' -tech-detect -status-code -title -follow-redirects -silent 2>/dev/null; whatweb -q '${t}' 2>/dev/null ) || curl -sI "https://${t}"`,
+        dirs: `${WORDLIST_RESOLVER}; feroxbuster -u "https://${t}" -w "$WL" --silent ${flags.ferox} 2>/dev/null || ffuf -u "https://${t}/FUZZ" -w "$WL" -mc 200,301,302,403 ${flags.ffufRate} -s 2>/dev/null || gobuster dir -u "https://${t}" -w "$WL" -q 2>/dev/null || echo "No dir brute tool installed"`,
+        headers: `curl -sI -L --max-time 10 "https://${t}" && echo "---" && curl -sI -L --max-time 10 "http://${t}"`,
+        whois: `whois '${t}' 2>/dev/null || echo "whois not installed"`,
+        dns: `for rt in A AAAA NS MX TXT CNAME SOA; do echo "=== $rt ==="; dig "$rt" '${t}' +short 2>/dev/null; done`,
+        nuclei: `nuclei -u "https://${t}" -severity critical,high,medium ${flags.nucleiRate} -silent 2>/dev/null || echo "nuclei not installed"`,
+        ssl: `echo | openssl s_client -connect '${t}:443' -servername '${t}' 2>/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName 2>/dev/null || echo "SSL check failed"`,
+        wayback: `( curl -s --max-time 15 "https://web.archive.org/cdx/search/cdx?url=*.${t}/*&output=text&fl=original&collapse=urlkey" 2>/dev/null & gau '${t}' 2>/dev/null & wait ) | sort -u | head -300`,
+        js_files: `curl -s --max-time 10 "https://${t}" | grep -oE 'src="[^"]*\\.js[^"]*"' | sed 's/src="//;s/"//' | head -100`,
+        params: `curl -s --max-time 15 "https://web.archive.org/cdx/search/cdx?url=*.${t}/*&output=text&fl=original&collapse=urlkey" 2>/dev/null | grep "?" | sort -u | head -200`,
+        shodan: shodanKey
+          ? `curl -s --max-time 15 "https://api.shodan.io/dns/domain/${t}?key=${shq(shodanKey)}" 2>/dev/null | head -c 8000`
+          : `echo "SHODAN_API_KEY not configured in environment."`,
+        github_dorks: githubToken
+          ? `curl -s --max-time 15 -H "Authorization: token ${shq(githubToken)}" "https://api.github.com/search/code?q=${t}+password+OR+secret+OR+api_key&per_page=15" 2>/dev/null | head -c 8000`
+          : `echo "GITHUB_TOKEN not configured in environment."`,
+      };
+
+      let cmdToRun = "";
+      if (params.task === "batch") {
+        const tasks: string[] = Array.isArray(params.batchTasks) && params.batchTasks.length > 0
+          ? params.batchTasks
+          : ["subdomains", "ports", "tech", "headers", "dns", "whois"];
+        const parts = tasks
+          .filter((name) => commands[name])
+          .map((name) => `( echo "=== ${name.toUpperCase()} ===" && (${commands[name]}) 2>&1 ) &`);
+        if (parts.length === 0) throw new Error("No valid batchTasks provided.");
+        cmdToRun = `export PATH="$PATH:$HOME/go/bin"\n${parts.join("\n")}\nwait`;
+      } else {
+        const base = commands[params.task];
+        if (!base) throw new Error(`Unsupported recon task: ${params.task}`);
+        cmdToRun = `export PATH="$PATH:$HOME/go/bin"; ${base}`;
+      }
+
+      const res = await pi.exec("bash", ["-c", cmdToRun], { signal, timeout: 180_000 });
+      const raw = truncateText((res.stdout || "") + (res.stderr ? `\nSTDERR: ${res.stderr}` : ""));
+
+      // Best-effort asset ingestion on subdomain/url discoveries
+      if (client.isConnected) {
+        const baseHost = params.target.replace(/^\*\./, "").toLowerCase();
+        const discoveredSubs = [...new Set(raw.match(/[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [])]
+          .map((h) => h.toLowerCase())
+          .filter((h) => h === baseHost || h.endsWith(`.${baseHost}`))
+          .slice(0, 60);
+        if (discoveredSubs.length > 0) {
+          try {
+            await client.bulkAddAssets(
+              discoveredSubs.map((sub) => ({
+                kind: sub === baseHost ? "root_domain" : "subdomain",
+                value: sub,
+                parentValue: sub === baseHost ? undefined : baseHost,
+              })),
+            );
+          } catch {
+            // non-fatal
+          }
+        }
+      }
+
+      return {
+        content: [{ type: "text", text: wrapUntrusted(raw || "(no output)", nonce, `recon:${params.task}:${params.target}`) }],
+        details: { task: params.task, target: params.target, exitCode: res.code },
+      };
+    },
+  });
+
+  // 4. HTTP probe tool
+  pi.registerTool({
+    name: "riftor_http",
+    label: "HTTP",
+    description: "Send a scope-checked HTTP request via curl, optionally saving the exchange into the evidence chain.",
+    parameters: objSchema({
+      url: strSchema("Target URL"),
+      method: enumSchema(["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"], "HTTP method", true),
+      headers: arrSchema(strSchema(), "Headers as 'Key: Value'", true),
+      body: strSchema("Request body", true),
+      cookie: strSchema("Cookie header value", true),
+      followRedirects: boolSchema("Follow redirects (default true)", true),
+      insecure: boolSchema("Skip TLS verification", true),
+      saveEvidenceTitle: strSchema("If set, store this exchange in the Riftor evidence vault", true),
+      findingId: strSchema("Optional finding ID to link saved evidence", true),
+    }),
+    async execute(_id, params, signal) {
+      await refreshSnapshot();
+      let host: string;
+      try {
+        host = new URL(params.url).hostname;
+      } catch {
+        throw new Error(`Invalid URL: ${params.url}`);
+      }
+      assertScopeForHost(host);
+
+      const method = params.method || "GET";
+      let cmd = `curl -s -w '\\n---HTTP_CODE:%{http_code}---\\n---TIME_TOTAL:%{time_total}---' -D - -X '${shq(method)}'`;
+      if (params.followRedirects !== false) cmd += " -L";
+      if (params.insecure) cmd += " -k";
+      if (params.cookie) cmd += ` -b '${shq(params.cookie)}'`;
+      if (Array.isArray(params.headers)) {
+        for (const h of params.headers) cmd += ` -H '${shq(h)}'`;
+      }
+      if (params.body) cmd += ` -d '${shq(params.body)}'`;
+      cmd += ` '${shq(params.url)}'`;
+
+      const res = await pi.exec("bash", ["-c", cmd], { signal, timeout: 30_000 });
+      const rawOutput = truncateText(res.stdout || res.stderr || "(no response)");
+
+      if (params.saveEvidenceTitle && client.isConnected) {
+        try {
+          await client.addEvidence({
+            findingId: params.findingId,
+            kind: "http_exchange",
+            title: params.saveEvidenceTitle,
+            rawRequest: `${method} ${params.url}\n${(params.headers ?? []).join("\n")}${params.body ? `\n\n${params.body}` : ""}`,
+            rawResponse: rawOutput,
+            curlCommand: cmd,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+
+      return {
+        content: [{ type: "text", text: wrapUntrusted(rawOutput, nonce, `http:${method}:${params.url}`) }],
+        details: { url: params.url, method, exitCode: res.code },
+      };
+    },
+  });
+
+  // 5. Findings tool
+  pi.registerTool({
+    name: "riftor_finding",
+    label: "Finding",
+    description: "Log, update, list, delete, or fetch finding templates in the shared Riftor engagement database.",
+    parameters: objSchema({
+      action: enumSchema(["add", "list", "update", "remove", "template"]),
+      id: strSchema("Finding ID (for update/remove)", true),
+      title: strSchema("Finding title or template type (xss, sqli, ssrf, idor, rce, auth_bypass)", true),
+      severity: enumSchema(["critical", "high", "medium", "low", "info"], undefined, true),
+      confidence: enumSchema(["high", "medium", "low"], undefined, true),
+      status: enumSchema(["open", "confirmed", "duplicate", "wontfix", "fixed", "accepted"], undefined, true),
+      description: strSchema(undefined, true),
+      endpoint: strSchema(undefined, true),
+      steps: arrSchema(strSchema(), undefined, true),
+      impact: strSchema(undefined, true),
+      remediation: strSchema(undefined, true),
+      cvss: strSchema(undefined, true),
+      cwe: strSchema(undefined, true),
+      references: arrSchema(strSchema(), undefined, true),
+      tags: arrSchema(strSchema(), undefined, true),
+    }),
+    async execute(_id, params) {
+      if (params.action === "template") {
+        const key = String(params.title || "").toLowerCase().replace(/[^a-z_]/g, "");
+        const tpl = FINDING_TEMPLATES[key];
+        return {
+          content: [{ type: "text", text: tpl ? JSON.stringify(tpl, null, 2) : `Templates: ${Object.keys(FINDING_TEMPLATES).join(", ")}` }],
+        };
+      }
+
+      if (!client.isConnected) {
+        if (params.action === "add") {
+          const item = { id: `local-${localFindings.length + 1}`, ...params };
+          localFindings.push(item);
+          return { content: [{ type: "text", text: `Logged local finding: ${params.title}` }] };
+        }
+        return { content: [{ type: "text", text: JSON.stringify(localFindings, null, 2) }] };
+      }
+
+      if (params.action === "list") {
+        const { findings } = await client.listFindings();
+        return { content: [{ type: "text", text: JSON.stringify(findings, null, 2) }] };
+      }
+      if (params.action === "add") {
+        if (!params.title) throw new Error("title is required");
+        const res = await client.addFinding(params);
+        const dup = res.possibleDuplicates.length > 0 ? ` (warning: ${res.possibleDuplicates.length} possible duplicate(s))` : "";
+        return { content: [{ type: "text", text: `Finding #${res.finding.number} (${res.finding.id}) saved${dup}: ${res.finding.title}` }] };
+      }
+      if (params.action === "update") {
+        if (!params.id) throw new Error("id is required");
+        const { action: _a, id, ...patch } = params;
+        const res = await client.updateFinding(id, patch);
+        return { content: [{ type: "text", text: `Updated finding ${res.finding.id}` }] };
+      }
+      if (params.action === "remove") {
+        if (!params.id) throw new Error("id is required");
+        await client.deleteFinding(params.id);
+        return { content: [{ type: "text", text: `Deleted finding ${params.id}` }] };
+      }
+      throw new Error(`Unknown action: ${params.action}`);
+    },
+  });
+
+  // 6. Evidence tool
+  pi.registerTool({
+    name: "riftor_evidence",
+    label: "Evidence",
+    description: "Store hash-chained PoC scripts, raw HTTP dumps, Caido request references, or existing files as tamper-evident evidence.",
+    parameters: objSchema({
+      action: enumSchema(["save", "attach", "list", "from_caido"]),
+      findingId: strSchema("Finding ID to link evidence to", true),
+      title: strSchema("Short evidence title", true),
+      filename: strSchema("Filename (for save)", true),
+      content: strSchema("Text/PoC/HTTP content (for save)", true),
+      evidencePath: strSchema("Existing path on disk (for attach)", true),
+      caidoRequestId: strSchema("Caido request ID (for from_caido)", true),
+      rawRequest: strSchema(undefined, true),
+      rawResponse: strSchema(undefined, true),
+      curlCommand: strSchema(undefined, true),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      if (params.action === "list") {
+        if (!client.isConnected) return { content: [{ type: "text", text: "Requires active Riftor server." }] };
+        const res = await client.listEvidence(params.findingId);
+        return { content: [{ type: "text", text: `Chain valid: ${res.chainValid}\n${JSON.stringify(res.evidence, null, 2)}` }] };
+      }
+
+      if (params.action === "save") {
+        if (!params.filename || params.content === undefined) throw new Error("filename and content are required");
+        const cwd = ctx.cwd || process.cwd();
+        const safeName = String(params.filename).replace(/[^a-zA-Z0-9._-]/g, "_");
+        const relPath = `poc/${safeName}`;
+        await mkdir(join(cwd, "poc"), { recursive: true });
+        await writeFile(join(cwd, relPath), params.content, "utf8");
+
+        if (client.isConnected) {
+          const res = await client.addEvidence({
+            findingId: params.findingId,
+            kind: "poc_script",
+            title: params.title || safeName,
+            filename: safeName,
+            filePath: relPath,
+            content: params.content,
+          });
+          return { content: [{ type: "text", text: `Evidence saved (${res.evidence.id}, sha256=${String(res.evidence.sha256).slice(0, 12)}) at ${relPath}` }] };
+        }
+        return { content: [{ type: "text", text: `Saved local evidence file at ${relPath}` }] };
+      }
+
+      if (params.action === "attach") {
+        if (!params.evidencePath) throw new Error("evidencePath required");
+        const cwd = ctx.cwd || process.cwd();
+        const full = params.evidencePath.startsWith("/") ? params.evidencePath : join(cwd, params.evidencePath);
+        if (!existsSync(full)) throw new Error(`File not found: ${params.evidencePath}`);
+        const content = await readFile(full, "utf8").catch(() => "");
+        if (!client.isConnected) return { content: [{ type: "text", text: `Verified local file ${params.evidencePath}` }] };
+        const res = await client.addEvidence({
+          findingId: params.findingId,
+          kind: "file",
+          title: params.title || params.evidencePath,
+          filePath: params.evidencePath,
+          content,
+        });
+        return { content: [{ type: "text", text: `Attached evidence ${res.evidence.id}` }] };
+      }
+
+      if (params.action === "from_caido") {
+        if (!client.isConnected) throw new Error("Requires active Riftor server");
+        const res = await client.addEvidence({
+          findingId: params.findingId,
+          kind: "caido_request",
+          title: params.title || `Caido Request ${params.caidoRequestId ?? ""}`.trim(),
+          caidoRequestId: params.caidoRequestId,
+          rawRequest: params.rawRequest,
+          rawResponse: params.rawResponse,
+          curlCommand: params.curlCommand,
+        });
+        return { content: [{ type: "text", text: `Linked Caido evidence ${res.evidence.id}` }] };
+      }
+
+      throw new Error(`Unknown action: ${params.action}`);
+    },
+  });
+
+  // 7. Methodology tool
+  pi.registerTool({
+    name: "riftor_methodology",
+    label: "Methodology",
+    description: "View or toggle OWASP/PTES methodology checklist items.",
+    parameters: objSchema({
+      action: enumSchema(["view", "check", "uncheck", "add_notes"]),
+      item: strSchema("Item name or substring", true),
+      notes: strSchema("Optional notes", true),
+    }),
+    async execute(_id, params) {
+      if (!client.isConnected) {
+        if (params.action === "view") {
+          return { content: [{ type: "text", text: localMethodology.map((i) => `[${i.checked ? "x" : " "}] ${i.category}: ${i.name}`).join("\n") }] };
+        }
+        const match = localMethodology.find((m) => m.name.toLowerCase().includes(String(params.item || "").toLowerCase()));
+        if (!match) throw new Error(`Item not found: ${params.item}`);
+        if (params.action === "check") match.checked = true;
+        if (params.action === "uncheck") match.checked = false;
+        if (params.notes !== undefined) match.notes = params.notes;
+        return { content: [{ type: "text", text: `Updated ${match.name}` }] };
+      }
+
+      if (params.action === "view") {
+        const { items } = await client.listMethodology();
+        const text = items.map((m) => `[${m.checked ? "x" : " "}] ${m.category}: ${m.name}${m.notes ? ` — ${m.notes}` : ""}`).join("\n");
+        return { content: [{ type: "text", text }] };
+      }
+      if (!params.item) throw new Error("item is required");
+      const checked = params.action === "check" ? true : params.action === "uncheck" ? false : undefined;
+      const res = await client.updateMethodology(params.item, checked, params.notes);
+      return { content: [{ type: "text", text: `Methodology updated: ${res.item.name} (checked=${res.item.checked})` }] };
+    },
+  });
+
+  // 8. Payloads tool
+  pi.registerTool({
+    name: "riftor_payloads",
+    label: "Payloads",
+    description: "Retrieve security testing payloads for common vulnerability classes.",
+    parameters: objSchema({
+      category: enumSchema(PAYLOAD_CATEGORIES),
+      context: strSchema("Target context (e.g. JSON API, PHP, Node)", true),
+    }),
+    async execute(_id, params) {
+      const list = getPayloads(params.category, params.context);
+      return { content: [{ type: "text", text: `${String(params.category).toUpperCase()} Payloads:\n\n${list}` }] };
+    },
+  });
+
+  // 9. Notes tool
+  pi.registerTool({
+    name: "riftor_notes",
+    label: "Notes",
+    description: "Manage engagement notes (tech stack, auth details, observations).",
+    parameters: objSchema({
+      action: enumSchema(["add", "list", "remove"]),
+      text: strSchema("Note text", true),
+      id: strSchema("Note ID (for remove)", true),
+    }),
+    async execute(_id, params) {
+      if (!client.isConnected) {
+        if (params.action === "add" && params.text) {
+          localNotes.push(params.text);
+          return { content: [{ type: "text", text: `Added note #${localNotes.length}` }] };
+        }
+        return { content: [{ type: "text", text: localNotes.join("\n") || "(no notes)" }] };
+      }
+      if (params.action === "add") {
+        if (!params.text) throw new Error("text required");
+        const res = await client.addNote(params.text);
+        return { content: [{ type: "text", text: `Note added (${res.note.id}).` }] };
+      }
+      if (params.action === "list") {
+        const { notes } = await client.listNotes();
+        return { content: [{ type: "text", text: notes.map((n, i) => `${i + 1}. (${n.id}) ${n.text}`).join("\n") || "(no notes)" }] };
+      }
+      if (params.action === "remove") {
+        if (!params.id) throw new Error("id required");
+        await client.deleteNote(params.id);
+        return { content: [{ type: "text", text: `Removed note ${params.id}` }] };
+      }
+      throw new Error(`Unknown action: ${params.action}`);
+    },
+  });
+
+  // 10. Report tool
+  pi.registerTool({
+    name: "riftor_report",
+    label: "Report",
+    description: "Export engagement findings as Markdown, HackerOne template, JSON, or SARIF 2.1.0.",
+    parameters: objSchema({
+      format: enumSchema(["markdown", "hackerone", "json", "sarif"], "Report format", true),
+      outputPath: strSchema("Optional relative path inside workspace", true),
+      write: boolSchema("Write report to disk (default true)", true),
+    }),
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      if (!client.isConnected) throw new Error("riftor_report requires an active Riftor Control Plane connection.");
+      const format = (params.format ?? "markdown") as "markdown" | "hackerone" | "json" | "sarif";
+      const { content } = await client.exportReport(format);
+      if (params.write === false) {
+        return { content: [{ type: "text", text: content }] };
+      }
+      const ext = format === "json" ? "json" : format === "sarif" ? "sarif.json" : "md";
+      const rel = String(params.outputPath || `reports/report-${format}.${ext}`).replace(/^\/+/, "").replace(/\.\.(\/|$)/g, "");
+      const cwd = ctx.cwd || process.cwd();
+      const full = join(cwd, rel);
+      const dir = full.slice(0, full.lastIndexOf("/"));
+      if (dir) await mkdir(dir, { recursive: true });
+      await writeFile(full, content, "utf8");
+      return { content: [{ type: "text", text: `Report (${format}) written to ${rel} (${content.length} bytes).` }] };
+    },
+  });
+
+  // 11. Exploration graph tool
+  pi.registerTool({
+    name: "riftor_exploration",
+    label: "Exploration Graph",
+    description: "Read and update the ARTEX-style Exploration Graph (goal, intent, fact, finding, hint nodes anchored to assets).",
+    parameters: objSchema({
+      action: enumSchema(["overview", "add_intent", "add_fact", "add_hint", "prove_goal"]),
+      title: strSchema("Node title", true),
+      detail: strSchema("Node details or proof summary", true),
+      parentId: strSchema("Parent node ID", true),
+      goalId: strSchema("Goal node ID for prove_goal", true),
+      anchorAssetIds: arrSchema(strSchema(), "Linked asset IDs", true),
+    }),
+    async execute(_id, params) {
+      if (!client.isConnected) throw new Error("riftor_exploration requires an active Riftor Control Plane connection.");
+      if (params.action === "overview") {
+        const { nodes } = await client.listExploration();
+        return { content: [{ type: "text", text: JSON.stringify(nodes, null, 2) }] };
+      }
+      if (params.action === "prove_goal") {
+        if (!params.goalId) throw new Error("goalId required");
+        const res = await client.updateExplorationNode(params.goalId, {
+          status: "proven",
+          ...(params.detail ? { detail: params.detail } : {}),
+        });
+        return { content: [{ type: "text", text: `Goal marked proven: ${res.node.id}` }] };
+      }
+      const kindMap: Record<string, "intent" | "fact" | "hint"> = {
+        add_intent: "intent",
+        add_fact: "fact",
+        add_hint: "hint",
+      };
+      const kind = kindMap[params.action];
+      if (!kind || !params.title) throw new Error("title is required");
+      const res = await client.addExplorationNode({
+        kind,
+        title: params.title,
+        detail: params.detail || "",
+        parentId: params.parentId,
+        anchorAssetIds: params.anchorAssetIds,
+      });
+      return { content: [{ type: "text", text: `Recorded ${kind} node (${res.node.id}): ${res.node.title}` }] };
+    },
+  });
+
+  // 12. Multi-machine delegate tool
+  pi.registerTool({
+    name: "riftor_delegate",
+    label: "Delegate",
+    description: "Spawn a specialized Riftor worker session (recon, tester, analyst) on the local host or a remote SSH Kali machine.",
+    parameters: objSchema({
+      role: enumSchema(["recon", "tester", "analyst"]),
+      task: strSchema("Clear task prompt for the worker"),
+      machineId: strSchema("Optional target machine ID (auto-selects online Kali/local if omitted)", true),
+      title: strSchema("Short session title", true),
+      assetIds: arrSchema(strSchema(), "Optional asset IDs to assign", true),
+    }),
+    async execute(_id, params) {
+      if (!client.isConnected) throw new Error("riftor_delegate requires an active Riftor Control Plane connection.");
+      const res = await client.delegateTask(params);
+      return {
+        content: [{ type: "text", text: `Delegated ${params.role} session ${res.session.id} on machine ${res.session.machineId} (status=${res.session.status}).` }],
+        details: res.session,
+      };
+    },
+  });
+}
