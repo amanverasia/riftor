@@ -241,4 +241,63 @@ describe("transcriptGrouping", () => {
     expect(countTranscriptItems(callSearch)).toBe(1);
     expect((callSearch[0] as ToolRunGroup).items[0]?.toolName).toBe("sqlmap");
   });
+
+  test("strips '.' and '...' assistant filler between tool calls so tool runs collapse cleanly", () => {
+    const messages: SessionMessage[] = [
+      makeMsg({
+        id: "t1",
+        role: "tool",
+        kind: "tool_call",
+        toolName: "bash",
+        toolCallId: "tc1",
+        content: "Running bash",
+      }),
+      makeMsg({
+        id: "r1",
+        role: "tool",
+        kind: "tool_result",
+        toolName: "bash",
+        toolCallId: "tc1",
+        content: "ok",
+      }),
+      makeMsg({ id: "stub1", role: "assistant", kind: "text", content: "." }),
+      makeMsg({
+        id: "t2",
+        role: "tool",
+        kind: "tool_call",
+        toolName: "riftor_http",
+        toolCallId: "tc2",
+        content: "Running riftor_http",
+      }),
+      makeMsg({
+        id: "r2",
+        role: "tool",
+        kind: "tool_result",
+        toolName: "riftor_http",
+        toolCallId: "tc2",
+        content: "200 OK",
+      }),
+      makeMsg({ id: "stub2", role: "assistant", kind: "text", content: "..." }),
+      makeMsg({ id: "real1", role: "assistant", kind: "text", content: "Tested login endpoint." }),
+      makeMsg({
+        id: "t3",
+        role: "tool",
+        kind: "tool_call",
+        toolName: "nuclei",
+        toolCallId: "tc3",
+        content: "Running nuclei",
+      }),
+    ];
+
+    const grouped = groupTranscriptMessages(messages);
+    expect(grouped).toHaveLength(3);
+    expect(grouped[0]?.kind).toBe("tool_group");
+    expect((grouped[0] as ToolRunGroup).items.map((i) => i.toolName)).toEqual([
+      "bash",
+      "riftor_http",
+    ]);
+    expect(grouped[1]).toMatchObject({ kind: "message", message: { id: "real1" } });
+    expect(grouped[2]?.kind).toBe("tool_group");
+    expect((grouped[2] as ToolRunGroup).items.map((i) => i.toolName)).toEqual(["nuclei"]);
+  });
 });

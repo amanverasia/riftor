@@ -1,4 +1,9 @@
-import type { SessionMessage } from "@riftor/contracts";
+import {
+  isMeaninglessAssistantFiller,
+  type SessionMessage,
+} from "@riftor/contracts";
+
+export { isMeaninglessAssistantFiller };
 
 export type TranscriptFilter = "all" | "tools" | "errors" | "assistant";
 
@@ -132,6 +137,10 @@ export function groupTranscriptMessages(messages: SessionMessage[]): TranscriptE
           },
         });
       }
+      continue;
+    }
+
+    if (m.role === "assistant" && m.kind === "text" && isMeaninglessAssistantFiller(m.content)) {
       continue;
     }
 

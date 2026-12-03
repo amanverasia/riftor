@@ -19,6 +19,7 @@ import {
 } from "@riftor/contracts";
 import { RiftorApiClient } from "./apiClient.ts";
 import { getPayloads, PAYLOAD_CATEGORIES } from "./payloads.ts";
+import { isSubagentPollingCommand } from "./pollingGuard.ts";
 import { buildRiftorSystemPrompt } from "./prompts.ts";
 import {
   arrSchema,
@@ -231,6 +232,13 @@ export default function riftorExtension(pi: ExtensionApi) {
 
     if (event.toolName === "bash" && typeof input.command === "string") {
       const cmd = input.command;
+      if (isSubagentPollingCommand(cmd)) {
+        return {
+          block: true,
+          reason:
+            "Blocked busy-wait polling loop for subagent status. Riftor automatically delivers [SUBAGENT REPORT] into a new turn when child subagents finish — end your turn instead of polling with bash, sleep, or wait.",
+        };
+      }
       for (const pat of DANGEROUS_COMMAND_PATTERNS) {
         if (pat.re.test(cmd)) {
           const reason = `Blocked dangerous command (${pat.label})`;
@@ -974,7 +982,12 @@ export default function riftorExtension(pi: ExtensionApi) {
       if (!client.isConnected) throw new Error("riftor_delegate requires an active Riftor Control Plane connection.");
       const res = await client.delegateTask(params);
       return {
-        content: [{ type: "text", text: `Delegated ${params.role} session ${res.session.id} on machine ${res.session.machineId} (status=${res.session.status}).` }],
+        content: [
+          {
+            type: "text",
+            text: `Delegated ${params.role} session ${res.session.id} on machine ${res.session.machineId} (status=${res.session.status}). Riftor will automatically deliver a [SUBAGENT REPORT] when it completes — do NOT poll with bash/sleep/wait; end your turn once all delegations are queued.`,
+          },
+        ],
         details: res.session,
       };
     },

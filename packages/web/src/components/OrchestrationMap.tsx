@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import {
+  isMeaninglessAssistantFiller,
   isOrchestratorRole,
   type AgentRole,
   type AgentSession,
@@ -14,10 +15,13 @@ import {
   type Engagement,
   type Machine,
   type OrchestrationEvent,
-  type OrchestrationEventKind,
   type ProviderKind,
   type SessionStatus,
 } from "@riftor/contracts";
+import {
+  getOrchestrationEventVisual,
+  shouldShowEdgePulse,
+} from "../lib/orchestrationEdges.ts";
 import {
   Archive,
   ArrowDown,
@@ -194,58 +198,6 @@ const STATUS_STYLE: Record<
 
 const ACTIVE_PULSE_WINDOW_MS = 6500;
 
-function eventBadgeInfo(kind: OrchestrationEventKind): {
-  text: string;
-  direction: "up" | "down" | "static";
-  color: string;
-  pillClass: string;
-} {
-  switch (kind) {
-    case "report_up":
-      return {
-        text: "↑ Output reported",
-        direction: "up",
-        color: "var(--accent)",
-        pillClass: "border-accent/45 bg-surface text-accent-ink shadow-sm",
-      };
-    case "read_output":
-      return {
-        text: "↑ Reading output",
-        direction: "up",
-        color: "var(--info)",
-        pillClass: "border-info/45 bg-surface text-info shadow-sm",
-      };
-    case "guide":
-      return {
-        text: "↓ Guiding",
-        direction: "down",
-        color: "var(--warn)",
-        pillClass: "border-warn/45 bg-surface text-warn shadow-sm",
-      };
-    case "delegate":
-      return {
-        text: "↓ Delegated",
-        direction: "down",
-        color: "var(--accent)",
-        pillClass: "border-accent/45 bg-surface text-accent-ink shadow-sm",
-      };
-    case "settled":
-      return {
-        text: "✓ Settled",
-        direction: "static",
-        color: "var(--accent)",
-        pillClass: "border-accent/45 bg-accent-surface text-accent-ink shadow-sm",
-      };
-    case "archived":
-      return {
-        text: "▣ Archived",
-        direction: "static",
-        color: "var(--ink-muted)",
-        pillClass: "border-border bg-canvas text-ink-muted shadow-sm",
-      };
-  }
-}
-
 export function OrchestrationMap({
   engagement,
   machines,
@@ -322,9 +274,11 @@ export function OrchestrationMap({
   const hasRecentPulse = useMemo(
     () =>
       orchestrationEvents.some(
-        (ev) => nowTick - Date.parse(ev.createdAt) < ACTIVE_PULSE_WINDOW_MS,
+        (ev) =>
+          nowTick - Date.parse(ev.createdAt) < ACTIVE_PULSE_WINDOW_MS &&
+          shouldShowEdgePulse(ev, sessionMap),
       ),
-    [orchestrationEvents, nowTick],
+    [orchestrationEvents, nowTick, sessionMap],
   );
 
   useEffect(() => {
@@ -542,6 +496,7 @@ export function OrchestrationMap({
       const ev = orchestrationEvents[i]!;
       const age = nowTick - Date.parse(ev.createdAt);
       if (age > ACTIVE_PULSE_WINDOW_MS) continue;
+      if (!shouldShowEdgePulse(ev, sessionMap)) continue;
       if (ev.fromSessionId) activeNodeIds.add(ev.fromSessionId);
       if (ev.toSessionId) activeNodeIds.add(ev.toSessionId);
       if (ev.fromSessionId && ev.toSessionId) {
@@ -552,7 +507,7 @@ export function OrchestrationMap({
       }
     }
     return { byPair, activeNodeIds };
-  }, [orchestrationEvents, nowTick]);
+  }, [orchestrationEvents, nowTick, sessionMap]);
 
   // Stats
   const stats = useMemo(() => {
@@ -751,7 +706,10 @@ export function OrchestrationMap({
     const isArchivingDim = s.status === "archived";
     const hasPulse = activeEdgeEvents.activeNodeIds.has(s.id);
     const liveDelta = liveDeltas[s.id];
-    const deltaPreview = liveDelta?.text?.trim().slice(-90);
+    const deltaPreview =
+      liveDelta?.text && !isMeaninglessAssistantFiller(liveDelta.text)
+        ? liveDelta.text.trim().slice(-90)
+        : "";
     const kidsCount = (childrenByParent.get(s.id) ?? []).length;
 
     return (
@@ -1083,7 +1041,7 @@ export function OrchestrationMap({
                         highlightedIds.has(edge.parentId) &&
                         highlightedIds.has(edge.childId);
 
-                      const badge = ev ? eventBadgeInfo(ev.kind) : null;
+                      const badge = ev ? getOrchestrationEventVisual(ev.kind, ev.label) : null;
                       const strokeColor = badge
                         ? badge.color
                         : isBlockedChild
@@ -1157,7 +1115,7 @@ export function OrchestrationMap({
                     const ev =
                       activeEdgeEvents.byPair.get(`${edge.parentId}::${edge.childId}`) ?? null;
                     if (!ev) return null;
-                    const badge = eventBadgeInfo(ev.kind);
+                    const badge = getOrchestrationEventVisual(ev.kind, ev.label);
                     return (
                       <div
                         key={`badge-${edge.key}`}
@@ -1468,7 +1426,7 @@ export function OrchestrationMap({
             {recentEvents.map((ev) => {
               const fromName = sessionMap.get(ev.fromSessionId)?.title ?? ev.fromSessionId;
               const toName = ev.toSessionId ? (sessionMap.get(ev.toSessionId)?.title ?? ev.toSessionId) : "";
-              const badge = eventBadgeInfo(ev.kind);
+              const badge = getOrchestrationEventVisual(ev.kind, ev.label);
               return (
                 <div
                   key={ev.id}
