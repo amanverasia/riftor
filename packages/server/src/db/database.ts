@@ -217,6 +217,23 @@ export function migrateSchema(db: Database): void {
       detail TEXT,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS activity_events (
+      id TEXT PRIMARY KEY,
+      engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      actor_kind TEXT NOT NULL DEFAULT 'system',
+      session_id TEXT,
+      machine_id TEXT,
+      target_id TEXT,
+      target_kind TEXT,
+      summary TEXT NOT NULL,
+      detail_json TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_activity_engagement_created
+      ON activity_events (engagement_id, created_at DESC);
   `);
 
   const sessionCols = db.query("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;

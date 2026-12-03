@@ -10,6 +10,7 @@ import { NodeHub } from "./runtime/nodeHub.ts";
 import { EngagementOrchestrator } from "./runtime/orchestrator.ts";
 import { SessionManager } from "./runtime/sessionManager.ts";
 import { probeLocalMachine } from "./runtime/sshTransport.ts";
+import { ActivityRecorder } from "./activity/activityRecorder.ts";
 
 export * from "./config.ts";
 export * from "./db/database.ts";
@@ -59,6 +60,11 @@ export async function startRiftorServer(
   stores.reconcileStaleOnStartup();
 
   const wsHub = new WsHub();
+  wsHub.setSessionEngagementResolver((sessionId) => stores.getSession(sessionId)?.engagementId);
+  const activityRecorder = new ActivityRecorder(stores, (event) =>
+    wsHub.broadcast({ type: "activity.created", event }),
+  );
+  wsHub.addListener((event) => activityRecorder.observe(event));
 
   const localCaps = await probeLocalMachine();
   stores.upsertLocalMachine(localCaps);

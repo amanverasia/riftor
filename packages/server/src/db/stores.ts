@@ -6,6 +6,9 @@ import {
   DEFAULT_METHODOLOGY_ITEMS,
   normalizeHost,
   type AccessRole,
+  type ActivityEvent,
+  type ActivityPage,
+  type ActivityType,
   type AccessTokenRecord,
   type AgentRole,
   type AgentSession,
@@ -1283,6 +1286,121 @@ export class RiftorStores {
       toolInput: input.toolInput,
       isError: input.isError,
       createdAt: ts,
+    };
+  }
+
+  // ─── Activity timeline (append-only) ──────────────────────────────────────
+
+  appendActivity(input: Omit<ActivityEvent, "id" | "createdAt"> & { createdAt?: string }): ActivityEvent {
+    const id = `act_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const createdAt = input.createdAt ?? nowIso();
+    this.db
+      .query(
+        `INSERT INTO activity_events (id, engagement_id, type, actor, actor_kind, session_id, machine_id, target_id, target_kind, summary, detail_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.engagementId,
+        input.type,
+        input.actor,
+        input.actorKind,
+        input.sessionId ?? null,
+        input.machineId ?? null,
+        input.targetId ?? null,
+        input.targetKind ?? null,
+        input.summary,
+        input.detail ? JSON.stringify(input.detail) : null,
+        createdAt,
+      );
+    return { ...input, id, createdAt };
+  }
+
+  /**
+   * Newest-first page of an engagement's activity. `q` matches summary, actor and
+   * detail case-insensitively; `cursor` is the opaque `nextCursor` of the previous page.
+   */
+  listActivity(
+    engagementId: string,
+    opts: {
+      q?: string;
+      sessionId?: string;
+      machineId?: string;
+      types?: ActivityType[];
+      since?: string;
+      until?: string;
+      limit?: number;
+      cursor?: string;
+    } = {},
+  ): ActivityPage {
+    const where = ["engagement_id = ?"];
+    const params: Array<string | number> = [engagementId];
+    const q = opts.q?.trim();
+    if (q) {
+      const like = `%${q.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      where.push(
+        "(lower(summary) LIKE ? ESCAPE '\\' OR lower(actor) LIKE ? ESCAPE '\\' OR lower(COALESCE(detail_json, '')) LIKE ? ESCAPE '\\')",
+      );
+      params.push(like, like, like);
+    }
+    if (opts.sessionId) {
+      where.push("session_id = ?");
+      params.push(opts.sessionId);
+    }
+    if (opts.machineId) {
+      where.push("machine_id = ?");
+      params.push(opts.machineId);
+    }
+    if (opts.types && opts.types.length > 0) {
+      where.push(`type IN (${opts.types.map(() => "?").join(", ")})`);
+      params.push(...opts.types);
+    }
+    if (opts.since) {
+      where.push("created_at >= ?");
+      params.push(opts.since);
+    }
+    if (opts.until) {
+      where.push("created_at <= ?");
+      params.push(opts.until);
+    }
+    if (opts.cursor) {
+      const sep = opts.cursor.lastIndexOf("|");
+      const curTs = opts.cursor.slice(0, sep);
+      const curRow = Number(opts.cursor.slice(sep + 1));
+      if (sep > 0 && Number.isFinite(curRow)) {
+        where.push("(created_at < ? OR (created_at = ? AND rowid < ?))");
+        params.push(curTs, curTs, curRow);
+      }
+    }
+    const limit = Math.min(Math.max(Math.trunc(opts.limit ?? 50), 1), 200);
+    const rows = this.db
+      .query(
+        `SELECT rowid AS _rowid, * FROM activity_events WHERE ${where.join(" AND ")}
+         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(...params, limit + 1) as Array<Record<string, unknown>>;
+    const page = rows.slice(0, limit);
+    const last = page[page.length - 1];
+    return {
+      events: page.map((r) => this.mapActivity(r)),
+      ...(rows.length > limit && last ? { nextCursor: `${String(last.created_at)}|${Number(last._rowid)}` } : {}),
+    };
+  }
+
+  private mapActivity(r: Record<string, unknown>): ActivityEvent {
+    return {
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      type: String(r.type) as ActivityType,
+      actor: String(r.actor),
+      actorKind: String(r.actor_kind) as ActivityEvent["actorKind"],
+      ...(r.session_id ? { sessionId: String(r.session_id) } : {}),
+      ...(r.machine_id ? { machineId: String(r.machine_id) } : {}),
+      ...(r.target_id ? { targetId: String(r.target_id) } : {}),
+      ...(r.target_kind ? { targetKind: String(r.target_kind) as ActivityEvent["targetKind"] } : {}),
+      summary: String(r.summary),
+      ...(r.detail_json ? { detail: parseJson<Record<string, unknown>>(String(r.detail_json), {}) } : {}),
+      createdAt: String(r.created_at),
     };
   }
 

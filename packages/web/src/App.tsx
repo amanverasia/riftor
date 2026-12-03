@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  ActivityEvent,
   AgentSession,
   ApprovalRequest,
   AssetCoverageStatus,
@@ -18,6 +19,7 @@ import {
   Edit3,
   FlaskConical,
   Globe,
+  History,
   KeyRound,
   LayoutDashboard,
   Menu,
@@ -38,6 +40,7 @@ import {
 } from "lucide-react";
 import { apiFetch, bootstrapTokenFromUrl, buildWsUrl, clearAuthToken, saveAuthToken } from "./api.ts";
 import { AccessTailscaleView } from "./components/AccessTailscaleView.tsx";
+import { ActivityView } from "./components/ActivityView.tsx";
 import { ApprovalDrawer } from "./components/ApprovalDrawer.tsx";
 import { DashboardView } from "./components/DashboardView.tsx";
 import { FindingsView } from "./components/FindingsView.tsx";
@@ -47,13 +50,20 @@ import { OpsConsole } from "./components/OpsConsole.tsx";
 import { ScopeAssetsView } from "./components/ScopeAssetsView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { SetupWizard } from "./components/SetupWizard.tsx";
-import type { NavIntent, NavTab } from "./lib/attentionQueue.ts";
+import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts";
+import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
 import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
 
 type WsConnectionState = "connecting" | "live" | "reconnecting" | "disconnected";
 
 export function App() {
   const [tokenReady, setTokenReady] = useState<boolean>(() => Boolean(bootstrapTokenFromUrl()));
+  // Read after the token bootstrap, which strips only `token` and keeps navigation params.
+  const [initialUrl] = useState<NavUrlState>(() =>
+    typeof window === "undefined" ? {} : parseNavParams(window.location.search),
+  );
+  const pendingUrlSessionRef = useRef<string | null>(initialUrl.sessionId ?? null);
+  const [initialStateLoaded, setInitialStateLoaded] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
@@ -66,7 +76,7 @@ export function App() {
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
 
-  const [activeEngagementId, setActiveEngagementId] = useState<string | null>(null);
+  const [activeEngagementId, setActiveEngagementId] = useState<string | null>(initialUrl.engagementId ?? null);
   const activeEngagementIdRef = useRef<string | null>(null);
   activeEngagementIdRef.current = activeEngagementId;
   const [snapshot, setSnapshot] = useState<EngagementSnapshot | null>(null);
@@ -86,20 +96,41 @@ export function App() {
   const [staleNowTick, setStaleNowTick] = useState(() => Date.now());
   const wsReconnectRef = useRef<(() => void) | null>(null);
 
-  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  const [activeTab, setActiveTab] = useState<NavTab>(initialUrl.tab ?? "dashboard");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [highlightApprovalId, setHighlightApprovalId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [engMenuOpen, setEngMenuOpen] = useState(false);
 
   // Deep-link navigation filters
-  const [scopeAssetFilter, setScopeAssetFilter] = useState<"all" | AssetCoverageStatus>("all");
-  const [methodologyOnlyRemaining, setMethodologyOnlyRemaining] = useState(false);
-  const [opsSessionFilter, setOpsSessionFilter] = useState<"all" | "attention" | "working">("all");
-  const [findingsInitialId, setFindingsInitialId] = useState<string | null>(null);
-  const [findingsInitialFilter, setFindingsInitialFilter] = useState<
-    { reviewState?: string; severity?: string } | undefined
-  >(undefined);
+  const [scopeAssetFilter, setScopeAssetFilter] = useState<"all" | AssetCoverageStatus>(initialUrl.assetFilter ?? "all");
+  const [methodologyOnlyRemaining, setMethodologyOnlyRemaining] = useState(Boolean(initialUrl.onlyRemaining));
+  const [opsSessionFilter, setOpsSessionFilter] = useState<"all" | "attention" | "working">(initialUrl.opsFilter ?? "all");
+  const [findingsInitialId, setFindingsInitialId] = useState<string | null>(initialUrl.findingId ?? null);
+  const [findingsInitialFilter, setFindingsInitialFilter] = useState<FindingsFilter | undefined>(() =>
+    initialUrl.findingReview || initialUrl.findingSeverity || initialUrl.findingStatus || initialUrl.findingQuery
+      ? {
+          reviewState: initialUrl.findingReview,
+          severity: initialUrl.findingSeverity,
+          status: initialUrl.findingStatus,
+          q: initialUrl.findingQuery,
+          exactSeverity: true,
+        }
+      : undefined,
+  );
+  // Latest Findings selection/filters as reported by FindingsView; survives tab switches and feeds the URL.
+  const [findingsView, setFindingsView] = useState<{ findingId: string | null } & Omit<FindingsFilter, "exactSeverity">>(() => ({
+    findingId: initialUrl.findingId ?? null,
+    reviewState: initialUrl.findingReview,
+    severity: initialUrl.findingSeverity,
+    status: initialUrl.findingStatus,
+    q: initialUrl.findingQuery,
+  }));
+  const [activityFilters, setActivityFilters] = useState({
+    query: initialUrl.activityQuery ?? "",
+    group: initialUrl.activityType ?? "",
+  });
+  const [activityLive, setActivityLive] = useState<ActivityEvent | null>(null);
   const [machinesHighlightId, setMachinesHighlightId] = useState<string | null>(null);
 
   // Guided setup wizard + quick-create modal
@@ -169,9 +200,12 @@ export function App() {
       setMachines(state.machines);
       setSessions(state.sessions);
       setApprovals(state.approvals);
-      if (state.engagements[0] && !activeEngagementIdRef.current) {
-        setActiveEngagementId(state.engagements[0].id);
+      const current = activeEngagementIdRef.current;
+      if (!current || !state.engagements.some((e) => e.id === current)) {
+        // No selection yet, or the URL named an engagement this token can't see / that was deleted.
+        setActiveEngagementId(state.engagements[0]?.id ?? null);
       }
+      setInitialStateLoaded(true);
       setLastSyncedAt(new Date().toISOString());
       setAuthError(null);
     } catch (err) {
@@ -349,6 +383,8 @@ export function App() {
               ? { ...prev, evidence: [...prev.evidence, event.evidence] }
               : prev,
           );
+        } else if (event.type === "activity.created") {
+          setActivityLive(event.event);
         } else if (event.type === "orchestration.event") {
           setSnapshot((prev) => {
             if (!prev || prev.engagement.id !== event.event.engagementId) return prev;
@@ -422,10 +458,68 @@ export function App() {
       return;
     }
     void refreshEngagementSnapshot(activeEngagementId);
+    if (pendingUrlSessionRef.current) return; // resolved once sessions load (below)
     const firstSes = sessions.find((s) => s.engagementId === activeEngagementId);
     if (firstSes) setActiveSessionId(firstSes.id);
     else setActiveSessionId(null);
   }, [tokenReady, activeEngagementId, refreshEngagementSnapshot]);
+
+  // Restore the session named in the URL once sessions arrive; otherwise default to the engagement's first session.
+  useEffect(() => {
+    if (!activeEngagementId || !initialStateLoaded) return;
+    const pending = pendingUrlSessionRef.current;
+    if (pending) {
+      pendingUrlSessionRef.current = null;
+      const match = sessions.find((s) => s.id === pending && s.engagementId === activeEngagementId);
+      if (match) {
+        setActiveSessionId(match.id);
+        return;
+      }
+    }
+    if (!activeSessionIdRef.current) {
+      const first = sessions.find((s) => s.engagementId === activeEngagementId);
+      if (first) setActiveSessionId(first.id);
+    }
+  }, [sessions, activeEngagementId, initialStateLoaded]);
+
+  // Mirror navigation state into the URL (replaceState: no history spam), preserving unrelated params.
+  useEffect(() => {
+    if (!tokenReady || !initialStateLoaded || typeof window === "undefined") return;
+    const onFindings = activeTab === "findings";
+    const nextSearch = applyNavParams(window.location.search, {
+      engagementId: activeEngagementId ?? undefined,
+      tab: activeTab,
+      sessionId: activeSessionId ?? undefined,
+      findingId: onFindings ? (findingsView.findingId ?? undefined) : undefined,
+      findingReview: onFindings ? findingsView.reviewState : undefined,
+      findingSeverity: onFindings ? findingsView.severity : undefined,
+      findingStatus: onFindings ? findingsView.status : undefined,
+      findingQuery: onFindings ? findingsView.q : undefined,
+      assetFilter: activeTab === "scope" ? scopeAssetFilter : undefined,
+      opsFilter: activeTab === "ops" ? opsSessionFilter : undefined,
+      onlyRemaining: activeTab === "methodology" ? methodologyOnlyRemaining : undefined,
+      activityQuery: activeTab === "activity" ? activityFilters.query : undefined,
+      activityType: activeTab === "activity" ? activityFilters.group : undefined,
+    });
+    if (nextSearch !== window.location.search) {
+      window.history.replaceState(
+        window.history.state,
+        document.title,
+        `${window.location.pathname}${nextSearch}${window.location.hash}`,
+      );
+    }
+  }, [
+    tokenReady,
+    initialStateLoaded,
+    activeEngagementId,
+    activeTab,
+    activeSessionId,
+    findingsView,
+    scopeAssetFilter,
+    opsSessionFilter,
+    methodologyOnlyRemaining,
+    activityFilters,
+  ]);
 
   useEffect(() => {
     if (!tokenReady || !activeSessionId) {
@@ -620,8 +714,24 @@ export function App() {
     } else if (intent.tab === "scope") {
       setScopeAssetFilter(intent.assetFilter ?? "all");
     } else if (intent.tab === "findings") {
-      setFindingsInitialId(intent.findingId ?? null);
-      setFindingsInitialFilter(intent.filter);
+      if (intent.findingId !== undefined || intent.filter !== undefined) {
+        setFindingsInitialId(intent.findingId ?? null);
+        setFindingsInitialFilter(intent.filter);
+      } else {
+        // Plain tab switch: come back to the selection and filters the operator left.
+        setFindingsInitialId(findingsView.findingId);
+        setFindingsInitialFilter({
+          reviewState: findingsView.reviewState,
+          severity: findingsView.severity,
+          status: findingsView.status,
+          q: findingsView.q,
+          exactSeverity: true,
+        });
+      }
+    } else if (intent.tab === "activity") {
+      if (intent.query !== undefined || intent.type !== undefined) {
+        setActivityFilters({ query: intent.query ?? "", group: intent.type ?? "" });
+      }
     } else if (intent.tab === "methodology") {
       setMethodologyOnlyRemaining(Boolean(intent.onlyRemaining));
     } else if (intent.tab === "machines") {
@@ -632,6 +742,7 @@ export function App() {
   const workspaceNav: Array<{ id: NavTab; label: string; icon: typeof Terminal; badge?: number }> = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "ops", label: "Ops Console", icon: Terminal, badge: sessions.filter((s) => s.status === "working").length || undefined },
+    { id: "activity", label: "Activity", icon: History },
     { id: "scope", label: "Attack Surface", icon: Globe, badge: snapshot?.assets.length || undefined },
     { id: "findings", label: "Findings", icon: ShieldAlert, badge: snapshot?.findings.length || undefined },
     { id: "methodology", label: "Methodology", icon: CheckSquare },
@@ -753,6 +864,9 @@ export function App() {
               onChange={(e) => {
                 setActiveEngagementId(e.target.value);
                 setEngMenuOpen(false);
+                setActiveSessionId(null);
+                setFindingsInitialId(null);
+                setFindingsView({ findingId: null });
               }}
               className="w-full rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs font-semibold text-ink outline-none"
             >
@@ -1051,6 +1165,22 @@ export function App() {
                   }
                 />
               )}
+              {activeTab === "activity" && (
+                <ActivityView
+                  key={activeEngagement.id}
+                  engagement={activeEngagement}
+                  sessions={sessions}
+                  machines={machines}
+                  liveEvent={activityLive}
+                  initialQuery={activityFilters.query}
+                  initialGroup={activityFilters.group}
+                  onFiltersChange={(f) =>
+                    setActivityFilters((prev) => (prev.query === f.query && prev.group === f.group ? prev : f))
+                  }
+                  onNavigate={handleNavigate}
+                  onOpenApproval={openApprovals}
+                />
+              )}
               {(activeTab === "scope" || activeTab === "findings" || activeTab === "methodology") &&
                 !snapshot &&
                 snapshotLoading && (
@@ -1089,6 +1219,7 @@ export function App() {
                   readOnly={isReadOnly}
                   initialFindingId={findingsInitialId}
                   initialFilter={findingsInitialFilter}
+                  onViewStateChange={setFindingsView}
                   onFindingUpserted={(f) =>
                     setSnapshot((prev) =>
                       prev

@@ -1,22 +1,15 @@
+import { extractTokenFromUrl } from "./lib/urlState.ts";
+
 const TOKEN_STORAGE_KEY = "riftor.authToken";
 
 export function bootstrapTokenFromUrl(): string | null {
   if (typeof window === "undefined") return null;
-  let token: string | null = null;
-
-  if (window.location.hash.includes("token=")) {
-    const hashParams = new URLSearchParams(window.location.hash.slice(1));
-    token = hashParams.get("token");
-  }
-  if (!token && window.location.search.includes("token=")) {
-    const queryParams = new URLSearchParams(window.location.search);
-    token = queryParams.get("token");
-  }
+  const { token, search, hash } = extractTokenFromUrl(window.location.search, window.location.hash);
 
   if (token) {
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
-    const cleanUrl = window.location.pathname;
-    window.history.replaceState({}, document.title, cleanUrl);
+    // Strip only the token; keep navigation params (eng, tab, session, ...) and any other query.
+    window.history.replaceState(window.history.state, document.title, `${window.location.pathname}${search}${hash}`);
     return token;
   }
 

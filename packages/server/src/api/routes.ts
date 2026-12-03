@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import {
+  ACTIVITY_TYPES,
   evaluateScopeHost,
   type AccessRole,
+  type ActivityType,
   type AgentRole,
   type AssetCoverageStatus,
   type AssetKind,
@@ -457,6 +459,35 @@ export function createHttpHandler(deps: RouteDeps) {
           if (!node) return errJson("Exploration node not found", 404);
           wsHub.broadcast({ type: "exploration.upserted", node });
           return json({ node });
+        }
+
+        if (sub === "activity" && method === "GET") {
+          const p = url.searchParams;
+          const rawTypes = (p.get("type") || "").split(",").map((t) => t.trim()).filter(Boolean);
+          const invalid = rawTypes.filter((t) => !(ACTIVITY_TYPES as readonly string[]).includes(t));
+          if (invalid.length > 0) return errJson(`Unknown activity type: ${invalid.join(", ")}`);
+          const isoOrUndefined = (v: string | null) => {
+            if (!v) return undefined;
+            const ms = Date.parse(v);
+            return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+          };
+          const since = isoOrUndefined(p.get("since"));
+          const until = isoOrUndefined(p.get("until"));
+          if (since === null || until === null) return errJson("since/until must be ISO-8601 timestamps");
+          const limit = p.get("limit") ? Number(p.get("limit")) : undefined;
+          if (limit !== undefined && !Number.isFinite(limit)) return errJson("limit must be a number");
+          return json(
+            stores.listActivity(engId, {
+              q: p.get("q") || undefined,
+              sessionId: p.get("sessionId") || undefined,
+              machineId: p.get("machineId") || undefined,
+              types: rawTypes as ActivityType[],
+              since,
+              until,
+              limit,
+              cursor: p.get("cursor") || undefined,
+            }),
+          );
         }
 
         if (sub === "findings" && method === "GET") {

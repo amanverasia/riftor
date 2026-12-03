@@ -16,13 +16,24 @@ export type NavTab =
   | "methodology"
   | "machines"
   | "tailscale"
-  | "settings";
+  | "settings"
+  | "activity";
+
+export interface FindingsFilter {
+  reviewState?: string;
+  severity?: string;
+  status?: string;
+  q?: string;
+  /** Use `severity` verbatim (URL restore) instead of widening "high" to critical+high. */
+  exactSeverity?: boolean;
+}
 
 export type NavIntent =
   | { tab: "dashboard" }
   | { tab: "ops"; sessionId?: string; filter?: "all" | "attention" | "working" }
   | { tab: "scope"; assetFilter?: "all" | AssetCoverageStatus }
-  | { tab: "findings"; findingId?: string; filter?: { reviewState?: string; severity?: string } }
+  | { tab: "findings"; findingId?: string; filter?: FindingsFilter }
+  | { tab: "activity"; query?: string; type?: string }
   | { tab: "methodology"; onlyRemaining?: boolean }
   | { tab: "machines"; highlightMachineId?: string }
   | { tab: "tailscale" }

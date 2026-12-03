@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { AgentSession, Asset, AuthPrincipal, Engagement, Evidence, Finding, FindingSeverity, Machine } from "@riftor/contracts";
 import { Download, FileCheck2, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import type { FindingsFilter } from "../lib/attentionQueue.ts";
 import { EvidenceComparePanel } from "./EvidenceComparePanel.tsx";
 import { FINDING_STATUSES, FindingReviewPanel, REVIEW_LABELS } from "./FindingReviewPanel.tsx";
 import { ReportPreviewModal } from "./ReportPreviewModal.tsx";
@@ -13,12 +14,20 @@ interface Props {
   chainValid: boolean;
   readOnly?: boolean;
   initialFindingId?: string | null;
-  initialFilter?: { reviewState?: string; severity?: string };
+  initialFilter?: FindingsFilter;
+  /** Reports selection and filter changes so the parent can persist them (URL, tab switches). */
+  onViewStateChange?: (state: { findingId: string | null } & Required<Omit<FindingsFilter, "exactSeverity">>) => void;
   sessions?: AgentSession[];
   machines?: Machine[];
   assets?: Asset[];
   onFindingUpserted: (f: Finding) => void;
   onFindingDeleted: (id: string) => void;
+}
+
+function initialSeverity(filter?: FindingsFilter): string {
+  if (!filter?.severity) return "";
+  if (filter.exactSeverity) return filter.severity;
+  return filter.severity === "high" ? "high_risk" : filter.severity;
 }
 
 const SEV_COLOR: Record<FindingSeverity, string> = {
@@ -42,12 +51,13 @@ export function FindingsView({
   assets = [],
   onFindingUpserted,
   onFindingDeleted,
+  onViewStateChange,
 }: Props) {
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(initialFindingId ?? null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialFilter?.q ?? "");
   const [reviewFilter, setReviewFilter] = useState(initialFilter?.reviewState ?? "");
-  const [severityFilter, setSeverityFilter] = useState(initialFilter?.severity === "high" ? "high_risk" : initialFilter?.severity ?? "");
-  const [statusFilter, setStatusFilter] = useState("");
+  const [severityFilter, setSeverityFilter] = useState(initialSeverity(initialFilter));
+  const [statusFilter, setStatusFilter] = useState(initialFilter?.status ?? "");
   const [assetFilter, setAssetFilter] = useState("");
   const [fetchedReadOnly, setFetchedReadOnly] = useState(true);
   const readOnly = providedReadOnly ?? fetchedReadOnly;
@@ -69,8 +79,21 @@ export function FindingsView({
 
   useEffect(() => {
     setReviewFilter(initialFilter?.reviewState ?? "");
-    setSeverityFilter(initialFilter?.severity === "high" ? "high_risk" : initialFilter?.severity ?? "");
+    setSeverityFilter(initialSeverity(initialFilter));
+    setStatusFilter(initialFilter?.status ?? "");
+    setSearch(initialFilter?.q ?? "");
   }, [initialFilter]);
+
+  useEffect(() => {
+    onViewStateChange?.({
+      findingId: selectedFindingId,
+      reviewState: reviewFilter,
+      severity: severityFilter,
+      status: statusFilter,
+      q: search,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFindingId, reviewFilter, severityFilter, statusFilter, search]);
 
   const query = search.trim().toLocaleLowerCase();
   const matching = findings.filter((finding) =>

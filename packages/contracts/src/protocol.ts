@@ -1,3 +1,4 @@
+import type { ActivityEvent } from "./activity.ts";
 import type { ApprovalRequest } from "./approval.ts";
 import type {
   Asset,
@@ -75,4 +76,5 @@ export type ServerWsEvent =
   | { type: "evidence.created"; evidence: Evidence }
   | { type: "note.created"; note: EngagementNote }
   | { type: "note.deleted"; engagementId: string; noteId: string }
-  | { type: "orchestration.event"; event: OrchestrationEvent };
+  | { type: "orchestration.event"; event: OrchestrationEvent }
+  | { type: "activity.created"; event: ActivityEvent };
