@@ -449,6 +449,16 @@ export async function stageExtensionToSshMachine(
   return remotePath;
 }
 
+/**
+ * ssh joins its trailing args with spaces for the remote login shell, so a command
+ * passed as `"sh", "-lc", cmd` runs only `sh -lc <first word>` and leaks the rest
+ * into the login shell (losing `export PATH=…`, and breaking under fish).
+ * Wrap the whole command as one single-quoted argument instead.
+ */
+export function remoteShellCommand(cmd: string): string {
+  return `sh -lc '${shq(cmd)}'`;
+}
+
 export function buildSshRpcLaunch(opts: {
   machine: Machine;
   remoteBinary: string;
@@ -489,9 +499,7 @@ export function buildSshRpcLaunch(opts: {
       "-R",
       `127.0.0.1:${opts.remoteTunnelPort}:127.0.0.1:${opts.localServerPort}`,
       opts.machine.sshTarget!,
-      "sh",
-      "-lc",
-      remoteCmd,
+      remoteShellCommand(remoteCmd),
     ],
   };
 }
@@ -503,6 +511,6 @@ export function buildSshBareRpcLaunch(machine: Machine, remoteBinary: string): {
   ].join(" ");
   return {
     command: "ssh",
-    args: ["-T", ...baseSshArgs(machine), machine.sshTarget!, "sh", "-lc", remoteCmd],
+    args: ["-T", ...baseSshArgs(machine), machine.sshTarget!, remoteShellCommand(remoteCmd)],
   };
 }
