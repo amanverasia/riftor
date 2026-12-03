@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { homedir, hostname as osHostname } from "node:os";
 import { join } from "node:path";
-import type { Machine, MachineCapabilities, MachineProviders } from "@riftor/contracts";
+import type { BrokenToolInfo, Machine, MachineCapabilities, MachineProviders } from "@riftor/contracts";
 
 function shq(value: string): string {
   return String(value).replace(/'/g, "'\\''");
@@ -71,6 +71,152 @@ const WORDLIST_PATHS = [
   "/usr/share/seclists",
 ];
 
+const TOOL_PROBE_FLAGS: Record<string, string[]> = {
+  httpx: ["-version"],
+  subfinder: ["-version"],
+  nuclei: ["-version"],
+  dalfox: ["version"],
+  gau: ["-version"],
+  ffuf: ["-V"],
+  dig: ["-v"],
+  openssl: ["version"],
+  whois: ["--help"],
+  gobuster: ["version"],
+  waybackurls: ["-h"],
+};
+
+const LENIENT_EXIT_TOOLS = new Set(["whois", "dig", "waybackurls", "gobuster", "dalfox"]);
+
+async function runQuickProbe(
+  binaryPath: string,
+  args: string[],
+  timeoutMs = 2000,
+): Promise<{ code: number | null; out: string; timedOut: boolean }> {
+  try {
+    const proc = Bun.spawn([binaryPath, ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        resolve("timeout");
+      }, timeoutMs);
+    });
+    const exitedPromise = Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]).then(([stdout, stderr, code]) => ({
+      code,
+      out: `${stdout}\n${stderr}`.trim(),
+      timedOut: false,
+    }));
+
+    const res = await Promise.race([exitedPromise, timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    if (res === "timeout") {
+      return { code: null, out: "", timedOut: true };
+    }
+    return res;
+  } catch (err) {
+    return {
+      code: 127,
+      out: err instanceof Error ? err.message : String(err),
+      timedOut: false,
+    };
+  }
+}
+
+async function verifyLocalTool(
+  name: string,
+  binaryPath: string,
+): Promise<{ ok: boolean; broken?: BrokenToolInfo }> {
+  try {
+    const head = readFileSync(binaryPath, "utf8").slice(0, 180);
+    if (head.startsWith("#!")) {
+      const interp = head.slice(2).split(/\r?\n/)[0]?.trim().split(/\s+/)[0];
+      if (interp && interp.startsWith("/") && !existsSync(interp)) {
+        return {
+          ok: false,
+          broken: { name, path: binaryPath, reason: `Missing interpreter: ${interp}` },
+        };
+      }
+      if (name === "httpx" && interp && interp.toLowerCase().includes("python")) {
+        return {
+          ok: false,
+          broken: { name, path: binaryPath, reason: "Python httpx CLI found instead of ProjectDiscovery httpx" },
+        };
+      }
+    }
+  } catch {
+    // Compiled binary or non-UTF8 header; verify via execution below
+  }
+
+  const probeArgs = TOOL_PROBE_FLAGS[name] ?? ["--version"];
+  const res = await runQuickProbe(binaryPath, probeArgs, 2000);
+  const lower = res.out.toLowerCase();
+
+  if (
+    lower.includes("bad interpreter") ||
+    lower.includes("library not loaded") ||
+    lower.includes("dyld:") ||
+    res.code === 126 ||
+    res.code === 127
+  ) {
+    return {
+      ok: false,
+      broken: {
+        name,
+        path: binaryPath,
+        reason: (res.out.split(/\r?\n/)[0] || `Exit code ${res.code}`).slice(0, 140),
+      },
+    };
+  }
+
+  if (name === "httpx") {
+    const looksPd = lower.includes("projectdiscovery") || lower.includes("current version");
+    if (!looksPd && !res.timedOut) {
+      if (lower.includes("usage: httpx") && !lower.includes("-status-code")) {
+        return {
+          ok: false,
+          broken: {
+            name: "httpx",
+            path: binaryPath,
+            reason: "Python httpx CLI found instead of ProjectDiscovery httpx",
+          },
+        };
+      }
+      if (res.code !== 0) {
+        return {
+          ok: false,
+          broken: {
+            name: "httpx",
+            path: binaryPath,
+            reason: (res.out.split(/\r?\n/)[0] || `Exit code ${res.code}`).slice(0, 140),
+          },
+        };
+      }
+    }
+  } else if (!res.timedOut && res.code !== 0 && !LENIENT_EXIT_TOOLS.has(name)) {
+    return {
+      ok: false,
+      broken: {
+        name,
+        path: binaryPath,
+        reason: (res.out.split(/\r?\n/)[0] || `Exited ${res.code}`).slice(0, 140),
+      },
+    };
+  }
+
+  return { ok: true };
+}
+
 export async function probeLocalMachine(): Promise<MachineCapabilities> {
   const host = osHostname();
   let osRelease = "";
@@ -94,7 +240,19 @@ export async function probeLocalMachine(): Promise<MachineCapabilities> {
     codex: resolveBinary("codex"),
   };
 
-  const tools = SECURITY_TOOLS.filter((t) => Boolean(resolveBinary(t)));
+  const candidates = SECURITY_TOOLS.map((name) => ({ name, path: resolveBinary(name) })).filter(
+    (c): c is { name: string; path: string } => Boolean(c.path),
+  );
+  const verified = await Promise.all(
+    candidates.map(async (c) => ({ name: c.name, res: await verifyLocalTool(c.name, c.path) })),
+  );
+  const tools: string[] = [];
+  const brokenTools: BrokenToolInfo[] = [];
+  for (const item of verified) {
+    if (item.res.ok) tools.push(item.name);
+    else if (item.res.broken) brokenTools.push(item.res.broken);
+  }
+
   const wordlists = WORDLIST_PATHS.filter((p) => existsSync(p));
   const caidoDetected = await checkTcpPort("127.0.0.1", 8080);
 
@@ -104,6 +262,7 @@ export async function probeLocalMachine(): Promise<MachineCapabilities> {
     isKali,
     providers,
     tools,
+    ...(brokenTools.length > 0 ? { brokenTools } : {}),
     wordlists,
     caidoDetected,
   };

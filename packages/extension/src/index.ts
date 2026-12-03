@@ -397,8 +397,12 @@ export default function riftorExtension(pi: ExtensionApi) {
         "Bulk items",
         true,
       ),
+      itemsJson: strSchema("JSON array string or @/path/to/file.json for bulk_add", true),
       assetId: strSchema("Asset ID for update_coverage", true),
       coverageStatus: enumSchema(["untested", "in_progress", "tested", "out_of_scope"], "Coverage status", true),
+      limit: numSchema("Max assets to return for list (default 50, max 200)", true),
+      offset: numSchema("Pagination offset for list (default 0)", true),
+      format: enumSchema(["summary", "json"], "Output format for list (default summary)", true),
     }),
     async execute(_id, params) {
       if (!client.isConnected) {
@@ -406,7 +410,55 @@ export default function riftorExtension(pi: ExtensionApi) {
       }
       if (params.action === "list") {
         const { assets } = await client.listAssets();
-        return { content: [{ type: "text", text: JSON.stringify(assets, null, 2) }], details: { count: assets.length } };
+        const byKind: Record<string, number> = {};
+        const byStatus: Record<string, number> = {};
+        for (const a of assets) {
+          const k = String(a.kind || "unknown");
+          const s = String(a.coverageStatus || "untested");
+          byKind[k] = (byKind[k] ?? 0) + 1;
+          byStatus[s] = (byStatus[s] ?? 0) + 1;
+        }
+        const filtered = assets.filter((a) => {
+          if (params.kind && a.kind !== params.kind) return false;
+          if (params.coverageStatus && a.coverageStatus !== params.coverageStatus) return false;
+          return true;
+        });
+        const offset = Math.max(0, Number(params.offset ?? 0) || 0);
+        const limit = Math.min(200, Math.max(1, Number(params.limit ?? 50) || 50));
+        const page = filtered.slice(offset, offset + limit);
+
+        if (params.format === "json") {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  total: assets.length,
+                  filtered: filtered.length,
+                  offset,
+                  limit,
+                  byKind,
+                  byStatus,
+                  items: page,
+                }),
+              },
+            ],
+            details: { total: assets.length, filtered: filtered.length },
+          };
+        }
+
+        const kindSummary = Object.entries(byKind).map(([k, n]) => `${k}=${n}`).join(", ");
+        const statusSummary = Object.entries(byStatus).map(([k, n]) => `${k}=${n}`).join(", ");
+        const header = [
+          `Assets: ${assets.length} total (${filtered.length} matching filter; showing ${offset + 1}-${offset + page.length})`,
+          kindSummary ? `By kind: ${kindSummary}` : "",
+          statusSummary ? `Coverage: ${statusSummary}` : "",
+        ].filter(Boolean);
+        const lines = page.map((a) => `${String(a.id)} [${String(a.kind)}] ${String(a.value)} (${String(a.coverageStatus)})`);
+        return {
+          content: [{ type: "text", text: [...header, "", ...lines].join("\n") }],
+          details: { total: assets.length, filtered: filtered.length },
+        };
       }
       if (params.action === "add") {
         if (!params.kind || !params.value) throw new Error("kind and value are required");
@@ -414,7 +466,21 @@ export default function riftorExtension(pi: ExtensionApi) {
         return { content: [{ type: "text", text: `Added/merged asset "${params.value}" (${res.createdCount} new).` }] };
       }
       if (params.action === "bulk_add") {
-        const items = Array.isArray(params.items) ? params.items : [];
+        let items: Array<{ kind: AssetKind; value: string; parentValue?: string }> = [];
+        if (Array.isArray(params.items)) {
+          items = params.items;
+        } else if (typeof params.itemsJson === "string" && params.itemsJson.trim()) {
+          const raw = params.itemsJson.trim();
+          const jsonStr = raw.startsWith("@") ? await readFile(raw.slice(1), "utf8") : raw;
+          const parsed = JSON.parse(jsonStr) as unknown;
+          if (Array.isArray(parsed)) {
+            items = parsed as Array<{ kind: AssetKind; value: string; parentValue?: string }>;
+          } else if (parsed && typeof parsed === "object" && Array.isArray((parsed as { items?: unknown }).items)) {
+            items = (parsed as { items: Array<{ kind: AssetKind; value: string; parentValue?: string }> }).items;
+          } else {
+            throw new Error("itemsJson must contain a JSON array or { items: [...] }");
+          }
+        }
         const res = await client.bulkAddAssets(items);
         return { content: [{ type: "text", text: `Synced ${items.length} assets (${res.createdCount} newly created).` }] };
       }
@@ -896,11 +962,11 @@ export default function riftorExtension(pi: ExtensionApi) {
   pi.registerTool({
     name: "riftor_delegate",
     label: "Delegate",
-    description: "Spawn a specialized Riftor worker session (recon, tester, analyst) on the local host or a remote SSH Kali machine.",
+    description: "Spawn a specialized Riftor worker session (recon, tester, analyst) on the local host, a connected node relay, or an SSH machine.",
     parameters: objSchema({
       role: enumSchema(["recon", "tester", "analyst"]),
       task: strSchema("Clear task prompt for the worker"),
-      machineId: strSchema("Optional target machine ID (auto-selects online Kali/local if omitted)", true),
+      machineId: strSchema("Optional target machine ID from riftor_machines (auto-selects online node/Kali/local if omitted)", true),
       title: strSchema("Short session title", true),
       assetIds: arrSchema(strSchema(), "Optional asset IDs to assign", true),
     }),
@@ -911,6 +977,97 @@ export default function riftorExtension(pi: ExtensionApi) {
         content: [{ type: "text", text: `Delegated ${params.role} session ${res.session.id} on machine ${res.session.machineId} (status=${res.session.status}).` }],
         details: res.session,
       };
+    },
+  });
+
+  // 13. Fleet inspection tool
+  pi.registerTool({
+    name: "riftor_machines",
+    label: "Machines",
+    description: "List all registered Riftor execution machines/nodes, their online status, OS, verified tools, and broken tools.",
+    parameters: objSchema({
+      action: enumSchema(["list"]),
+    }),
+    async execute(_id, _params) {
+      if (!client.isConnected) {
+        return { content: [{ type: "text", text: "Machine fleet requires active Riftor Control Plane connection." }] };
+      }
+      const { machines } = await client.listMachines();
+      const lines = machines.map((m) => {
+        const caps = m.capabilities;
+        const providers = Object.entries(caps.providers || {})
+          .filter(([, v]) => Boolean(v))
+          .map(([k]) => k)
+          .join(", ") || "none";
+        const tools = caps.tools.join(", ") || "none";
+        const broken = caps.brokenTools?.length
+          ? ` | brokenTools: ${caps.brokenTools.map((b) => `${b.name} (${b.reason})`).join("; ")}`
+          : "";
+        return `- ${m.id} [${m.status.toUpperCase()}] "${m.name}" (${m.kind}${caps.isKali ? ", Kali" : ""}, ${caps.os}) | providers: ${providers} | tools: ${tools}${broken}`;
+      });
+      return {
+        content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No machines registered." }],
+        details: machines,
+      };
+    },
+  });
+
+  // 14. Child & peer session inspection/messaging tool
+  pi.registerTool({
+    name: "riftor_sessions",
+    label: "Sessions",
+    description: "List active engagement sessions, inspect child session transcripts, or send follow-up prompts.",
+    parameters: objSchema({
+      action: enumSchema(["list", "status", "read", "send"]),
+      sessionId: strSchema("Target session ID (required for status, read, send)", true),
+      limit: numSchema("Max recent messages for read (default 20)", true),
+      message: strSchema("Prompt text for send", true),
+      steer: boolSchema("Deliver as live steer instead of queuing a turn", true),
+    }),
+    async execute(_id, params) {
+      if (!client.isConnected) {
+        return { content: [{ type: "text", text: "Session tools require active Riftor Control Plane connection." }] };
+      }
+      if (params.action === "list") {
+        const { sessions } = await client.listSessions();
+        const lines = sessions.map(
+          (s) => `- ${s.id} [${s.role}] ${s.status}${s.statusDetail ? ` (${s.statusDetail})` : ""} | node=${s.machineId} | model=${s.model || "default"} | "${s.title}"`,
+        );
+        return {
+          content: [{ type: "text", text: lines.length > 0 ? lines.join("\n") : "No sessions found in this engagement." }],
+          details: sessions,
+        };
+      }
+      if (!params.sessionId) throw new Error("sessionId is required for status/read/send");
+      if (params.action === "status") {
+        const { sessions } = await client.listSessions();
+        const found = sessions.find((s) => s.id === params.sessionId);
+        if (!found) throw new Error(`Session not found in engagement: ${params.sessionId}`);
+        return {
+          content: [{ type: "text", text: JSON.stringify(found, null, 2) }],
+          details: found,
+        };
+      }
+      if (params.action === "read") {
+        const limit = Math.min(80, Math.max(1, Number(params.limit ?? 20) || 20));
+        const { messages } = await client.getSessionMessages(params.sessionId, limit);
+        const formatted = messages.map((m) => {
+          const tag = m.toolName ? `${m.role}/${m.kind}:${m.toolName}` : `${m.role}/${m.kind}`;
+          const errTag = m.isError ? " [ERR]" : "";
+          const body = truncateText(String(m.content || ""), 1200);
+          return `[${m.createdAt}] ${tag}${errTag}:\n${body}`;
+        });
+        return {
+          content: [{ type: "text", text: formatted.length > 0 ? formatted.join("\n\n") : "No messages recorded yet." }],
+          details: { count: messages.length },
+        };
+      }
+      if (params.action === "send") {
+        if (!params.message) throw new Error("message is required for send");
+        await client.sendSessionPrompt(params.sessionId, params.message, Boolean(params.steer));
+        return { content: [{ type: "text", text: `Dispatched prompt to session ${params.sessionId}.` }] };
+      }
+      throw new Error(`Unknown action: ${params.action}`);
     },
   });
 }

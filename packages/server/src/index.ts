@@ -1,11 +1,12 @@
 import { isTailscaleOrLoopbackIp, type BindMode } from "@riftor/contracts";
-import { WsHub, type WsClientData } from "./api/wsHub.ts";
+import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler, extractBearerToken } from "./api/routes.ts";
 import { CaidoClient } from "./caido/caidoClient.ts";
 import { loadConfig, loadSecrets, type RiftorConfig } from "./config.ts";
 import { openDatabase } from "./db/database.ts";
 import { RiftorStores } from "./db/stores.ts";
 import { RiftorMcpServer } from "./mcp/mcpServer.ts";
+import { NodeHub } from "./runtime/nodeHub.ts";
 import { EngagementOrchestrator } from "./runtime/orchestrator.ts";
 import { SessionManager } from "./runtime/sessionManager.ts";
 import { probeLocalMachine } from "./runtime/sshTransport.ts";
@@ -20,6 +21,8 @@ export * from "./security/scopeParser.ts";
 export * from "./runtime/piRpcClient.ts";
 export * from "./runtime/acpClient.ts";
 export * from "./runtime/sshTransport.ts";
+export * from "./runtime/nodeHub.ts";
+export * from "./runtime/nodeDaemon.ts";
 export * from "./runtime/sessionManager.ts";
 export * from "./runtime/orchestrator.ts";
 export * from "./caido/caidoClient.ts";
@@ -31,6 +34,7 @@ export interface RiftorServerHandle {
   url: string;
   stores: RiftorStores;
   wsHub: WsHub;
+  nodeHub: NodeHub;
   sessionManager: SessionManager;
   orchestrator: EngagementOrchestrator;
   caido: CaidoClient;
@@ -64,7 +68,8 @@ export async function startRiftorServer(
     token: secrets.caidoToken,
   });
 
-  const sessionManager = new SessionManager(stores, wsHub, config);
+  const nodeHub = new NodeHub(stores, wsHub, config);
+  const sessionManager = new SessionManager(stores, wsHub, config, nodeHub);
   const orchestrator = new EngagementOrchestrator(stores, sessionManager, wsHub);
   const mcpServer = new RiftorMcpServer(stores, sessionManager, wsHub);
 
@@ -72,13 +77,14 @@ export async function startRiftorServer(
     config,
     stores,
     wsHub,
+    nodeHub,
     sessionManager,
     orchestrator,
     mcpServer,
     caido,
   });
 
-  const server = Bun.serve<WsClientData>({
+  const server = Bun.serve<ServerWsData>({
     hostname: config.host,
     port: config.port,
     async fetch(req, srv) {
@@ -88,6 +94,24 @@ export async function startRiftorServer(
       }
 
       const url = new URL(req.url);
+      if (url.pathname === "/ws/node") {
+        const token = extractBearerToken(req, url);
+        if (!token) return new Response("Unauthorized", { status: 401 });
+        const nodeAuth = stores.verifyNodeToken(token);
+        if (!nodeAuth) return new Response("Unauthorized", { status: 401 });
+
+        const ok = srv.upgrade(req, {
+          data: {
+            kind: "node",
+            tokenId: nodeAuth.tokenId,
+            label: nodeAuth.label,
+            machineId: nodeAuth.machineId,
+          },
+        });
+        if (ok) return undefined;
+        return new Response("WebSocket upgrade failed", { status: 400 });
+      }
+
       if (url.pathname === "/ws") {
         const token = extractBearerToken(req, url);
         if (!token) return new Response("Unauthorized", { status: 401 });
@@ -101,7 +125,7 @@ export async function startRiftorServer(
           return new Response("Unauthorized", { status: 401 });
         }
 
-        const ok = srv.upgrade(req, { data: { principal } });
+        const ok = srv.upgrade(req, { data: { kind: "ui", principal } });
         if (ok) return undefined;
         return new Response("WebSocket upgrade failed", { status: 400 });
       }
@@ -110,8 +134,11 @@ export async function startRiftorServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data?.kind === "node") {
+          return;
+        }
         wsHub.add(ws);
-        const scopedEng = ws.data?.principal?.engagementId;
+        const scopedEng = ws.data?.kind === "ui" ? ws.data.principal.engagementId : undefined;
         const engagements = scopedEng
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
@@ -131,10 +158,16 @@ export async function startRiftorServer(
         );
       },
       close(ws) {
+        if (ws.data?.kind === "node") {
+          nodeHub.handleClose(ws);
+          return;
+        }
         wsHub.remove(ws);
       },
-      message() {
-        // Client commands travel over authenticated REST endpoints
+      message(ws, message) {
+        if (ws.data?.kind === "node") {
+          nodeHub.handleMessage(ws, String(message));
+        }
       },
     },
   });
@@ -144,6 +177,7 @@ export async function startRiftorServer(
   sessionManager.setServerPort(boundPort);
 
   const stop = () => {
+    nodeHub.disconnectAll();
     sessionManager.stopAll();
     server.stop(true);
     db.close();
@@ -155,6 +189,7 @@ export async function startRiftorServer(
     url: `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${boundPort}`,
     stores,
     wsHub,
+    nodeHub,
     sessionManager,
     orchestrator,
     caido,

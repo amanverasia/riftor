@@ -54,6 +54,7 @@ export type ServerWsEvent =
       approvals: ApprovalRequest[];
     }
   | { type: "engagement.updated"; engagement: Engagement }
+  | { type: "engagement.deleted"; engagementId: string }
   | { type: "machine.updated"; machine: Machine }
   | { type: "session.updated"; session: AgentSession }
   | { type: "session.message"; message: SessionMessage }

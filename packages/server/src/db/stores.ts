@@ -33,6 +33,7 @@ import {
   type MachineKind,
   type MachineStatus,
   type MethodologyItem,
+  type NodeJoinTokenRecord,
   type NoiseProfile,
   type ProviderKind,
   type Scope,
@@ -271,6 +272,10 @@ export class RiftorStores {
       void scaffoldEngagementWorkdir(existing.workdir, nextScope);
     }
     return this.getEngagement(id);
+  }
+
+  deleteEngagement(id: string): boolean {
+    return this.db.query("DELETE FROM engagements WHERE id = ?").run(id).changes > 0;
   }
 
   getSnapshot(engagementId: string): EngagementSnapshot | null {
@@ -937,6 +942,52 @@ export class RiftorStores {
     return this.db.query("DELETE FROM machines WHERE id = ? AND kind != 'local'").run(id).changes > 0;
   }
 
+  upsertRemoteNodeMachine(input: {
+    id?: string;
+    name: string;
+    capabilities: MachineCapabilities;
+    daemonUrl?: string;
+  }): Machine {
+    const ts = nowIso();
+    if (input.id) {
+      const existing = this.getMachine(input.id);
+      if (existing && existing.kind === "remote_daemon") {
+        this.db
+          .query(
+            `UPDATE machines
+             SET name = ?, status = 'online', capabilities_json = ?, daemon_url = ?, last_probed_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            input.name,
+            JSON.stringify(input.capabilities),
+            input.daemonUrl ?? existing.daemonUrl ?? null,
+            ts,
+            ts,
+            existing.id,
+          );
+        return this.getMachine(existing.id)!;
+      }
+    }
+
+    const id = `mch_${randomUUID().slice(0, 8)}`;
+    this.db
+      .query(
+        `INSERT INTO machines (id, name, kind, daemon_url, status, capabilities_json, last_probed_at, created_at, updated_at)
+         VALUES (?, ?, 'remote_daemon', ?, 'online', ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.name,
+        input.daemonUrl ?? null,
+        JSON.stringify(input.capabilities),
+        ts,
+        ts,
+        ts,
+      );
+    return this.getMachine(id)!;
+  }
+
   private mapMachine(r: Record<string, unknown>): Machine {
     return {
       id: String(r.id),
@@ -1062,6 +1113,11 @@ export class RiftorStores {
     this.db
       .query(
         `UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'`,
+      )
+      .run(ts);
+    this.db
+      .query(
+        `UPDATE machines SET status = 'offline', updated_at = ? WHERE kind = 'remote_daemon' AND status = 'online'`,
       )
       .run(ts);
   }
@@ -1337,6 +1393,84 @@ export class RiftorStores {
       role: String(r.role) as AccessRole,
       engagementId: r.engagement_id ? String(r.engagement_id) : undefined,
       tokenPrefix: String(r.token_prefix),
+      createdAt: String(r.created_at),
+      expiresAt: r.expires_at ? String(r.expires_at) : undefined,
+      lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
+      revokedAt: r.revoked_at ? String(r.revoked_at) : undefined,
+    };
+  }
+
+  // ── Node Join Tokens ──
+
+  listNodeTokens(): NodeJoinTokenRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM node_tokens ORDER BY created_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapNodeToken(r));
+  }
+
+  createNodeToken(input: { label: string; expiresInHours?: number }): {
+    record: NodeJoinTokenRecord;
+    rawToken: string;
+  } {
+    const id = `ntk_${randomUUID().slice(0, 8)}`;
+    const rawToken = `rfn_${randomBytes(24).toString("hex")}`;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenPrefix = rawToken.slice(0, 12);
+    const createdAt = nowIso();
+    const expiresAt =
+      input.expiresInHours && input.expiresInHours > 0
+        ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
+        : null;
+
+    this.db
+      .query(
+        `INSERT INTO node_tokens (id, label, token_hash, token_prefix, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.label.trim() || "remote-node", tokenHash, tokenPrefix, createdAt, expiresAt);
+
+    const row = this.db.query("SELECT * FROM node_tokens WHERE id = ?").get(id) as Record<string, unknown>;
+    return { record: this.mapNodeToken(row), rawToken };
+  }
+
+  verifyNodeToken(rawToken: string): { tokenId: string; label: string; machineId?: string } | null {
+    if (!rawToken || !rawToken.startsWith("rfn_")) return null;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const row = this.db
+      .query("SELECT * FROM node_tokens WHERE token_hash = ?")
+      .get(tokenHash) as Record<string, unknown> | null;
+    if (!row) return null;
+    if (row.revoked_at) return null;
+    if (row.expires_at && new Date(String(row.expires_at)).getTime() < Date.now()) {
+      return null;
+    }
+
+    this.db.query("UPDATE node_tokens SET last_used_at = ? WHERE id = ?").run(nowIso(), String(row.id));
+    return {
+      tokenId: String(row.id),
+      label: String(row.label),
+      machineId: row.machine_id ? String(row.machine_id) : undefined,
+    };
+  }
+
+  linkNodeTokenMachine(tokenId: string, machineId: string): void {
+    this.db.query("UPDATE node_tokens SET machine_id = ?, last_used_at = ? WHERE id = ?").run(machineId, nowIso(), tokenId);
+  }
+
+  revokeNodeToken(id: string): boolean {
+    const res = this.db
+      .query("UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(nowIso(), id);
+    return res.changes > 0;
+  }
+
+  private mapNodeToken(r: Record<string, unknown>): NodeJoinTokenRecord {
+    return {
+      id: String(r.id),
+      label: String(r.label),
+      tokenPrefix: String(r.token_prefix),
+      machineId: r.machine_id ? String(r.machine_id) : undefined,
       createdAt: String(r.created_at),
       expiresAt: r.expires_at ? String(r.expires_at) : undefined,
       lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,

@@ -155,6 +155,8 @@ export function evaluateScopeHost(
 
 export const INFRA_HOSTS = [
   "crt.sh",
+  "api.certspotter.com",
+  "certspotter.com",
   "api.shodan.io",
   "shodan.io",
   "api.github.com",
@@ -177,6 +179,18 @@ export const INFRA_HOSTS = [
   "dnsdumpster.com",
   "threatcrowd.org",
   "api.c99.nl",
+  "proxy.golang.org",
+  "sum.golang.org",
+  "registry.npmjs.org",
+  "pypi.org",
+  "files.pythonhosted.org",
+  "api.bufferover.run",
+  "tls.bufferover.run",
+  "jldc.me",
+  "anubisdb.com",
+  "sonar.omnisint.io",
+  "api.subdomain.center",
+  "chaos.projectdiscovery.io",
 ] as const;
 
 export function isInfraHost(host: string): boolean {
@@ -193,13 +207,20 @@ const FILE_EXTENSION_TLDS = new Set([
   "mjs",
   "cjs",
   "json",
+  "jsonl",
+  "ndjson",
   "md",
   "txt",
+  "raw",
+  "tsv",
   "sh",
   "bash",
   "zsh",
   "ps1",
   "py",
+  "pyc",
+  "whl",
+  "egg",
   "rb",
   "go",
   "rs",
@@ -207,6 +228,16 @@ const FILE_EXTENSION_TLDS = new Set([
   "cpp",
   "h",
   "java",
+  "aspx",
+  "ashx",
+  "asmx",
+  "php",
+  "jsp",
+  "jspx",
+  "cfm",
+  "cgi",
+  "pl",
+  "lua",
   "yml",
   "yaml",
   "toml",
@@ -220,13 +251,30 @@ const FILE_EXTENSION_TLDS = new Set([
   "jpeg",
   "gif",
   "webp",
+  "ico",
+  "woff",
+  "woff2",
+  "ttf",
+  "eot",
   "pdf",
+  "docx",
+  "xlsx",
+  "pptx",
+  "mp4",
+  "mp3",
+  "wav",
   "log",
   "csv",
   "sql",
   "db",
   "sqlite",
   "bak",
+  "orig",
+  "patch",
+  "diff",
+  "swp",
+  "pid",
+  "sock",
   "env",
   "conf",
   "cfg",
@@ -237,6 +285,12 @@ const FILE_EXTENSION_TLDS = new Set([
   "tar",
   "gz",
   "tgz",
+  "dmg",
+  "pkg",
+  "deb",
+  "rpm",
+  "apk",
+  "ipa",
   "exe",
   "bin",
   "so",
@@ -253,35 +307,199 @@ const FILE_EXTENSION_TLDS = new Set([
   "tmp",
 ]);
 
+const NON_HOST_LITERALS = new Set([
+  "asp.net",
+  "vb.net",
+  "ado.net",
+  "node.js",
+  "next.js",
+  "nuxt.js",
+  "vue.js",
+  "react.js",
+  "evil.example",
+]);
+
+const NON_NETWORK_RIFTOR_CMDS = new Set([
+  "riftor_scope",
+  "riftor_asset",
+  "riftor_exploration",
+  "riftor_finding",
+  "riftor_evidence",
+  "riftor_methodology",
+  "riftor_payloads",
+  "riftor_notes",
+  "riftor_report",
+  "riftor_delegate",
+  "riftor_machines",
+  "riftor_sessions",
+]);
+
+const LOCAL_FILE_CMDS = new Set([
+  "echo",
+  "printf",
+  "cat",
+  "head",
+  "tail",
+  "grep",
+  "egrep",
+  "fgrep",
+  "rg",
+  "awk",
+  "sed",
+  "jq",
+  "sort",
+  "uniq",
+  "wc",
+  "cut",
+  "tr",
+  "ls",
+  "mkdir",
+  "cp",
+  "mv",
+  "rm",
+  "chmod",
+  "chown",
+  "sqlite3",
+  "sleep",
+  "pgrep",
+  "ps",
+  "which",
+  "command",
+  "export",
+  "cd",
+  "pwd",
+  "basename",
+  "dirname",
+  "mktemp",
+  "tee",
+  "xargs",
+]);
+
+function splitShellSegments(cmd: string): string[] {
+  const segments: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+    const next = cmd[i + 1];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      if (!quote) quote = ch;
+      else if (quote === ch) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (!quote) {
+      if (ch === ";" || ch === "\n") {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        continue;
+      }
+      if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        i++;
+        continue;
+      }
+      if (ch === "|") {
+        if (cur.trim()) segments.push(cur.trim());
+        cur = "";
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function extractLeadingCommand(segment: string): string {
+  const tokens = segment.trim().split(/\s+/);
+  let i = 0;
+  while (i < tokens.length) {
+    let tok = tokens[i]!.replace(/^[({]+/, "");
+    if (!tok) {
+      i++;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      i++;
+      continue;
+    }
+    const base = (tok.split("/").pop() || tok).toLowerCase();
+    if (base === "env" || base === "sudo" || base === "nohup" || base === "nice") {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith("-")) i++;
+      continue;
+    }
+    if (base === "timeout") {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith("-")) i++;
+      if (i < tokens.length && /^\d+[smhd]?$/i.test(tokens[i]!)) i++;
+      continue;
+    }
+    return base;
+  }
+  return "";
+}
+
 export function extractHostsFromCommand(cmd: string): string[] {
   if (typeof cmd !== "string" || !cmd.trim()) return [];
   const out = new Set<string>();
 
-  const urlRe = /[a-z][a-z0-9+.-]*:\/\/([^\s'"`|;&<>()\\\/${}]+)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = urlRe.exec(cmd)) !== null) {
-    const rawAuth = match[1] ?? "";
-    const host = normalizeHost(rawAuth);
-    if (host && !host.startsWith("$") && (host.includes(".") || host === "localhost")) {
-      out.add(host);
-    }
-  }
+  const withoutHeredocs = cmd.replace(
+    /<<-?\s*(['"]?)([A-Za-z0-9_]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\s|$)/g,
+    "\n",
+  );
 
-  // Only match tokens not immediately preceded by '/' so local paths like /etc/hosts or poc/file.txt are skipped.
+  const urlRe =
+    /(?:https?|wss?|ftps?|sftp|ssh|ldaps?|rdp|smb|mysql|postgres(?:ql)?|redis|mongodb|grpc|tcp|udp|tls):\/\/([^\s'"`|;&<>()\\\/${},]+)/gi;
   const bareRe =
     /(?:^|[\s'"`=,(])((?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})/gi;
-  while ((match = bareRe.exec(cmd)) !== null) {
-    const token = match[1] ?? "";
-    const host = normalizeHost(token);
-    if (!host || !host.includes(".")) continue;
-    if (isIp(host)) {
-      out.add(host);
-      continue;
+
+  for (const seg of splitShellSegments(withoutHeredocs)) {
+    const leadingCmd = extractLeadingCommand(seg);
+    if (NON_NETWORK_RIFTOR_CMDS.has(leadingCmd)) continue;
+
+    let match: RegExpExecArray | null;
+    urlRe.lastIndex = 0;
+    while ((match = urlRe.exec(seg)) !== null) {
+      const rawAuth = match[1] ?? "";
+      const host = normalizeHost(rawAuth);
+      if (host && !host.startsWith("$") && (host.includes(".") || host === "localhost")) {
+        out.add(host);
+      }
     }
-    const lastDot = host.lastIndexOf(".");
-    const tld = lastDot >= 0 ? host.slice(lastDot + 1) : "";
-    if (FILE_EXTENSION_TLDS.has(tld)) continue;
-    out.add(host);
+
+    if (LOCAL_FILE_CMDS.has(leadingCmd)) continue;
+
+    // Only match bare tokens not immediately preceded by '/' so local paths like /etc/hosts or poc/file.txt are skipped.
+    bareRe.lastIndex = 0;
+    while ((match = bareRe.exec(seg)) !== null) {
+      const token = match[1] ?? "";
+      const host = normalizeHost(token);
+      if (!host || !host.includes(".")) continue;
+      if (isIp(host)) {
+        out.add(host);
+        continue;
+      }
+      if (NON_HOST_LITERALS.has(host)) continue;
+      const lastDot = host.lastIndexOf(".");
+      const tld = lastDot >= 0 ? host.slice(lastDot + 1) : "";
+      if (FILE_EXTENSION_TLDS.has(tld)) continue;
+      out.add(host);
+    }
   }
 
   return [...out];

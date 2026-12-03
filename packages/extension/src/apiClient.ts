@@ -1,5 +1,6 @@
 import type {
   AgentRole,
+  AgentSession,
   AssetKind,
   EngagementSnapshot,
   EvidenceKind,
@@ -8,7 +9,9 @@ import type {
   FindingConfidence,
   FindingSeverity,
   FindingStatus,
+  Machine,
   Scope,
+  SessionMessage,
 } from "@riftor/contracts";
 
 export interface RiftorClientConfig {
@@ -277,6 +280,29 @@ export class RiftorApiClient {
         parentSessionId: this.sessionId,
         ...input,
       },
+    );
+  }
+
+  async listMachines() {
+    return await this.request<{ machines: Machine[] }>("GET", "/api/agent/machines");
+  }
+
+  async listSessions() {
+    return await this.request<{ sessions: AgentSession[] }>("GET", "/api/agent/sessions");
+  }
+
+  async getSessionMessages(sessionId: string, limit = 40) {
+    return await this.request<{ messages: SessionMessage[] }>(
+      "GET",
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/messages?limit=${encodeURIComponent(String(limit))}`,
+    );
+  }
+
+  async sendSessionPrompt(sessionId: string, message: string, steer = false) {
+    return await this.request<{ ok: boolean }>(
+      "POST",
+      `/api/agent/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      { message, steer },
     );
   }
 }

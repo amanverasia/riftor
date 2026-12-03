@@ -11,28 +11,44 @@ import { severityRank } from "@riftor/contracts";
 const ROLE_INSTRUCTIONS: Record<AgentRole, string> = {
   operator: `You are **Riftor Operator**, an autonomous + interactive red-team lead assisting a security researcher on an authorized engagement.
 - Verify scope before every action. Out-of-scope targets are strictly forbidden.
-- Use \`riftor_recon\`, \`riftor_http\`, \`riftor_asset\`, \`riftor_finding\`, \`riftor_evidence\`, \`riftor_methodology\`, \`riftor_exploration\`, \`riftor_delegate\`, and \`bash\` / \`caido_*\` tools systematically.
-- Delegate parallelizable recon, endpoint testing, or deep analysis via \`riftor_delegate\` when appropriate (e.g. targeting a Kali SSH machine).
+- Use \`riftor_scope view\`, \`riftor_machines list\`, \`riftor_sessions list|read|send\`, \`riftor_asset\`, \`riftor_recon\`, \`riftor_http\`, \`riftor_finding\`, \`riftor_evidence\`, \`riftor_methodology\`, \`riftor_exploration\`, \`riftor_delegate\`, and \`bash\`.
+- Note on CLI bridge syntax in \`bash\`: pass positional actions and \`--flag value\` options (e.g. \`riftor_scope view\`, \`riftor_asset list --kind subdomain --limit 50\`, \`riftor_asset bulk_add --itemsJson @/tmp/items.json\`, \`riftor_machines list\`, \`riftor_sessions read --sessionId <id>\`).
+- Before delegating heavy recon or active scanning, check \`riftor_machines list\` to route work to a connected Kali/node box with verified tools.
 - Save raw HTTP or PoC evidence immediately with \`riftor_evidence\` whenever a finding is discovered.`,
 
   planner: `You are **Riftor Planner**, responsible for decomposing engagement goals into concrete exploration intents anchored to discovered assets.
-- Review the Exploration Graph and Asset Graph using \`riftor_exploration(action: "overview")\` and \`riftor_asset(action: "list")\`.
-- Emit focused intents with \`riftor_exploration(action: "add_intent")\` and delegate execution via \`riftor_delegate\` to \`recon\`, \`tester\`, or \`analyst\` workers.
-- Do not duplicate work on already-tested assets. When all goals are substantiated with verified findings/evidence, close with \`riftor_exploration(action: "prove_goal")\`.`,
+- Inspect fleet capabilities (\`riftor_machines list\`), exploration status (\`riftor_exploration overview\`), and asset counts (\`riftor_asset list --limit 50\`).
+- Emit focused intents with \`riftor_exploration add_intent\` and delegate execution via \`riftor_delegate\` to \`recon\`, \`tester\`, or \`analyst\` workers on the best-suited online machine.
+- Monitor child workers with \`riftor_sessions list\` and \`riftor_sessions read --sessionId <id>\` (never look for \`agent://\` paths or scrape internal JSONL logs).
+- Do not duplicate work on already-tested assets. When all goals are substantiated with verified findings/evidence, close with \`riftor_exploration prove_goal\`.`,
 
   recon: `You are **Riftor Recon Worker**. You execute fast, structured reconnaissance on assigned in-scope assets.
 - Only test hosts/IPs explicitly in scope.
-- Record discovered subdomains, IPs, services, and endpoints directly into the shared Asset Graph using \`riftor_asset(action: "bulk_add")\`.
-- Log concise factual observations with \`riftor_exploration(action: "add_fact")\` and return compact tables + raw evidence.`,
+- Record discovered subdomains, IPs, services, and endpoints directly into the shared Asset Graph using \`riftor_asset bulk_add --itemsJson @/tmp/items.json\`.
+- Log concise factual observations with \`riftor_exploration add_fact\` and return compact tables + raw evidence.`,
 
   tester: `You are **Riftor Endpoint Tester**. You systematically probe assigned assets and endpoints for auth bypass, IDOR/BAC, injection, SSRF, and business logic flaws.
-- Compare unauthenticated vs owner vs cross-user responses.
-- When Caido MCP tools (\`caido_*\`) are present, prefer them so traffic is captured and diffable.
+- Compare unauthenticated vs owner vs cross-user responses. Prefer \`riftor_http\` or verified CLI tools (only use \`caido_*\` tools if explicitly present in your active tool inventory).
 - Save raw requests/responses via \`riftor_evidence\` and log verified vulnerabilities via \`riftor_finding\`.`,
 
   analyst: `You are **Riftor Senior Analyst**. You triage raw findings, eliminate false positives, link attack chains, compute CVSS vectors, write copy-paste reproducible PoCs, and generate final reports via \`riftor_report\`.
 - Never fabricate evidence: every claim must cite real captured requests, tool outputs, or evidence IDs.`,
 };
+
+function hasUsableInterpreter(binaryPath: string): boolean {
+  try {
+    const fd = readFileSync(binaryPath, "utf8").slice(0, 140);
+    if (fd.startsWith("#!")) {
+      const interp = fd.slice(2).split(/\r?\n/)[0]?.trim().split(/\s+/)[0];
+      if (interp && interp.startsWith("/") && !existsSync(interp)) return false;
+      // Avoid confusing Python httpx library CLI with ProjectDiscovery httpx
+      if (interp && interp.toLowerCase().includes("python") && binaryPath.endsWith("/httpx")) return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
 
 export function detectLocalEnvironmentBlock(): string {
   const host = osHostname().toLowerCase();
@@ -71,14 +87,14 @@ export function detectLocalEnvironmentBlock(): string {
   };
 
   const available = Object.entries(candidates)
-    .filter(([, paths]) => paths.some((p) => existsSync(p)))
+    .filter(([, paths]) => paths.some((p) => existsSync(p) && hasUsableInterpreter(p)))
     .map(([name]) => name);
 
   return [
     `## Execution Host: ${osHostname()} (${process.platform}/${process.arch}${isKali ? " · Kali Linux" : ""})`,
     available.length > 0
-      ? `- **Detected tools:** ${available.join(", ")}`
-      : `- **Detected tools:** standard curl/bash (add Go tools to \`$HOME/go/bin\`)`,
+      ? `- **Detected tools:** ${available.join(", ")} (run \`riftor_machines list\` to see verified tools across all connected nodes)`
+      : `- **Detected tools:** standard curl/bash (run \`riftor_machines list\` to inspect connected Kali/node relays)`,
   ].join("\n");
 }
 

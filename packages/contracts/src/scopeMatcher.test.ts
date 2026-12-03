@@ -122,4 +122,34 @@ describe("scopeMatcher", () => {
     expect(isTailscaleOrLoopbackIp("192.168.0.70")).toBe(false);
     expect(isTailscaleOrLoopbackIp("8.8.8.8")).toBe(false);
   });
+
+  test("avoids false-positive hosts from local schemes, heredocs, filenames, Riftor tools, and OSINT/Go mirrors", () => {
+    expect(
+      extractHostsFromCommand('cat local://msg_recon2.md >/dev/null && jq length assets.raw && awk -F"|" \'$2!=""\' live.tsv'),
+    ).toEqual([]);
+
+    expect(
+      extractHostsFromCommand(
+        "cat > taskA.txt <<'EOF'\nTargets: asp.net login.aspx evil.example admin.internship\nEOF\necho done",
+      ),
+    ).toEqual([]);
+
+    expect(
+      extractHostsFromCommand(
+        'riftor_exploration add_fact --title "Found IP" --detail "177.203.80.0 and https://unrelated.org" && riftor_scope check evil.example.com',
+      ),
+    ).toEqual([]);
+
+    const goHosts = extractHostsFromCommand(
+      "GOPROXY=https://proxy.golang.org,direct go install github.com/projectdiscovery/httpx/cmd/httpx@latest",
+    );
+    expect(goHosts).toContain("proxy.golang.org");
+    expect(goHosts.every((h) => isInfraHost(h))).toBe(true);
+    expect(isInfraHost("api.certspotter.com")).toBe(true);
+
+    const activeHosts = extractHostsFromCommand(
+      "curl -s https://evil.com/test && dig sub.target.com && timeout 20 nmap 10.10.1.5",
+    );
+    expect(activeHosts).toEqual(["evil.com", "sub.target.com", "10.10.1.5"]);
+  });
 });

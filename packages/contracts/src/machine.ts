@@ -8,14 +8,34 @@ export interface MachineProviders {
   codex?: string;
 }
 
+export interface BrokenToolInfo {
+  name: string;
+  path?: string;
+  reason: string;
+}
+
 export interface MachineCapabilities {
   hostname: string;
   os: string;
   isKali: boolean;
   providers: MachineProviders;
   tools: string[];
+  brokenTools?: BrokenToolInfo[];
   wordlists: string[];
   caidoDetected: boolean;
+  tailscaleIp?: string;
+  nodeVersion?: string;
+}
+
+export interface NodeJoinTokenRecord {
+  id: string;
+  label: string;
+  tokenPrefix: string;
+  machineId?: string;
+  createdAt: string;
+  expiresAt?: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
 }
 
 export interface Machine {

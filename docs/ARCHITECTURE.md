@@ -15,10 +15,10 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 | Package | Path | Responsibility |
 | --- | --- | --- |
 | `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types, WebSocket event protocol, default 67-item OWASP checklist, and boundary-anchored scope engine (`scopeMatcher.ts`). |
-| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 12 `riftor_*` tools, role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
-| `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, SSH probe/stage/tunnel transport, `SessionManager`, `EngagementOrchestrator`, `CaidoClient`, and `/mcp` JSON-RPC 2.0 server. |
-| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `engagements`, `machines`, `attach`, `approvals`). |
-| `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA served statically from `/` in production. |
+| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 14 `riftor_*` tools (including `riftor_machines` and `riftor_sessions`), role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
+| `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, `NodeHub` + `startRiftorNodeDaemon` (`/ws/node` relay), SSH fallback transport, `SessionManager`, `EngagementOrchestrator`, optional `CaidoClient`, and `/mcp` JSON-RPC 2.0 server. |
+| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `tailscale`, `share`, `node`, `engagements`, `machines`, `attach`, `approvals`). |
+| `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA with T3-Code-style Paper Light (default) / Warm Ink Dark theme tokens. |
 
 ---
 
@@ -46,8 +46,8 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 ```
 
 1. **Durable Extension Injection & Session Resume:** Every `omp` or `pi` session launches with `--mode rpc --session-dir <sessionDir> --no-extensions -e <riftor-extension.mjs>` (and appends `--continue` when resumed via `resumeSession`). User-global extensions never interfere, zero external npm dependencies are required in the bundle, and live sessions support dynamic model & thinking switching (`set_model` / `set_thinking_level`). Provider errors (`stopReason === "error"` / `errorMessage`) are persisted as `error` session messages and transition the session to `status: "error"`.
-2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/delegate` verify engagement ownership; operator-level mutations (deleting machines, modifying other engagements, reading secrets metadata) require an operator/admin token.
-3. **Encrypted SSH Reverse Tunnel (`-R`):** Remote SSH workers never require opening inbound firewall ports on the workstation. `buildSshRpcLaunch` attaches `-R 127.0.0.1:<remoteTunnelPort>:127.0.0.1:<localServerPort>` and sets `RIFTOR_API_URL=http://127.0.0.1:<remoteTunnelPort>`.
+2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/*` (`delegate`, `machines`, `sessions`) verify engagement ownership; operator-level mutations require an operator/admin token.
+3. **Outbound WebSocket Node Relay (`/ws/node`) + Optional SSH Tunnel (`-R`):** Remote workers connect outbound via `riftor node join <url> --token <rfn_...>` (`NodeDaemon` ↔ `NodeHub`) over Tailscale or NAT — authenticating with SHA-256-hashed `node_tokens`, auto-downloading `riftor-extension.mjs`, verifying local binaries (`brokenTools`), and keeping local `omp`/`pi` RPC sessions alive across brief network drops. SSH `-R` reverse tunneling remains available for agentless hosts.
 
 ---
 
@@ -69,10 +69,10 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
 1. **Boundary-Anchored Scope Matching (`scopeMatcher.ts`):**
    - Strips scheme, userinfo, path, query, fragment, ports, and trailing dots (`normalizeHost`), plus leading `*.` wildcard prefixes (`stripWildcardPrefix`) before passing domains to recon CLIs.
    - Validates IPv4 octets (`0..255`) and CIDR prefix masks (`0..32`), and evaluates `outOfScope` rules **before** `inScope`.
-   - Exempts well-known OSINT infrastructure (`crt.sh`, `api.shodan.io`, `web.archive.org`, etc.) and ignores shell variables (`$HOST`) and local filenames (e.g. `scope.md`, `report.json`) in command extraction.
+   - Exempts well-known OSINT infrastructure (`crt.sh`, `api.certspotter.com`, `api.shodan.io`, `web.archive.org`, `proxy.golang.org`, etc.), strips heredocs, skips non-network Riftor metadata CLIs (`riftor_scope`, `riftor_asset`, `riftor_exploration`, etc.), skips bare-token checks inside local file utilities (`cat`, `jq`, `awk`), and ignores shell variables (`$HOST`) and local filenames (e.g. `scope.md`, `assets.raw`, `live.tsv`).
 2. **Interactive Approval Bridge (`tool_call` -> `extension_ui_request`):**
    - When a `bash` command or `caido_*` sender hits an out-of-scope host, an unlisted host under `strict` scope, or matches dangerous command rules (`rm -rf`, `mkfs`/`dd`, `--flood`, `hping3`, high-rate `masscan`), the extension invokes `ctx.ui.confirm(...)`.
-   - `SessionManager` intercepts the RPC `extension_ui_request`, transitions the session to `blocked`, persists an `ApprovalRequest`, and broadcasts `approval.created` over WebSocket. Resolving the approval in the Web UI or CLI dispatches `extension_ui_response` back into the blocked agent's stdin.
+   - `SessionManager` intercepts the RPC `extension_ui_request`, transitions the session to `blocked`, persists an `ApprovalRequest` (including parsed target `host`), and broadcasts `approval.created` over WebSocket. Resolving the approval supports **Allow Once**, **Allow Host for Engagement** (updating `scope.inScope`), or **Deny**.
 3. **Untrusted Output Nonce Framing:**
    - Responses from `riftor_http` and `riftor_recon` are wrapped in `<<<RIFTOR_UNTRUSTED_<nonce> source="...">>> ... <<<END_RIFTOR_UNTRUSTED_<nonce>>>>` delimiters (with collision sanitization), instructing the model to treat target output strictly as data.
 4. **Tamper-Evident Evidence Chain:**

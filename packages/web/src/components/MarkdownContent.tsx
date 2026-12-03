@@ -11,19 +11,19 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   }
 
   return (
-    <div className="my-2 overflow-hidden rounded-lg border border-slate-800 bg-[#070a10]">
-      <div className="flex items-center justify-between border-b border-slate-800/80 bg-slate-900/70 px-3 py-1 text-[10px] font-mono text-slate-400">
+    <div className="my-2 overflow-hidden rounded-lg border border-border bg-code-bg">
+      <div className="flex items-center justify-between border-b border-border-soft bg-surface px-3 py-1 text-[10px] font-mono text-ink-muted">
         <span>{lang || "text"}</span>
         <button
           type="button"
           onClick={copy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-slate-300 hover:bg-slate-800"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-2 hover:bg-surface-hover"
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-slate-200">
+      <pre className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-ink">
         <code>{code}</code>
       </pre>
     </div>
@@ -46,14 +46,14 @@ function renderInline(text: string): ReactNode[] {
       tokens.push(
         <code
           key={idx++}
-          className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[12px] text-rose-200"
+          className="rounded border border-border-soft bg-code-bg px-1.5 py-0.5 font-mono text-[12px] text-accent-ink"
         >
           {raw.slice(1, -1)}
         </code>,
       );
     } else if (raw.startsWith("**") && raw.endsWith("**")) {
       tokens.push(
-        <strong key={idx++} className="font-semibold text-slate-50">
+        <strong key={idx++} className="font-semibold text-ink">
           {raw.slice(2, -2)}
         </strong>,
       );
@@ -66,7 +66,7 @@ function renderInline(text: string): ReactNode[] {
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-sky-400 underline decoration-sky-500/40 hover:text-sky-300"
+            className="text-info underline decoration-info/40 hover:opacity-80"
           >
             {linkMatch[1]}
           </a>,
@@ -96,7 +96,6 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
       continue;
     }
 
-    // Markdown table block
     if (
       line.trim().startsWith("|") &&
       i + 1 < lines.length &&
@@ -122,22 +121,22 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
         i++;
       }
       out.push(
-        <div key={`${keyPrefix}-tbl-${i}`} className="my-2 overflow-x-auto rounded-lg border border-slate-800">
+        <div key={`${keyPrefix}-tbl-${i}`} className="my-2 overflow-x-auto rounded-lg border border-border">
           <table className="w-full border-collapse text-left text-xs">
-            <thead className="bg-slate-900/80 text-slate-300">
+            <thead className="bg-sidebar text-ink-2">
               <tr>
                 {headers.map((h, hi) => (
-                  <th key={hi} className="border-b border-slate-800 px-3 py-1.5 font-semibold">
+                  <th key={hi} className="border-b border-border px-3 py-1.5 font-semibold">
                     {renderInline(h)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60">
+            <tbody className="divide-y divide-border-soft">
               {rows.map((row, ri) => (
-                <tr key={ri} className="hover:bg-slate-900/40">
+                <tr key={ri} className="hover:bg-surface-hover/50">
                   {row.map((cell, ci) => (
-                    <td key={ci} className="px-3 py-1.5 text-slate-300">
+                    <td key={ci} className="px-3 py-1.5 text-ink">
                       {renderInline(cell)}
                     </td>
                   ))}
@@ -155,10 +154,10 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
       const level = headingMatch[1]!.length;
       const cls =
         level === 1
-          ? "mt-3 mb-1.5 text-base font-bold text-slate-100"
+          ? "mt-3 mb-1.5 text-base font-bold text-ink"
           : level === 2
-            ? "mt-3 mb-1 text-sm font-bold text-slate-100"
-            : "mt-2 mb-1 text-xs font-bold uppercase tracking-wide text-slate-200";
+            ? "mt-3 mb-1 text-sm font-bold text-ink"
+            : "mt-2 mb-1 text-xs font-bold uppercase tracking-wide text-ink-2";
       out.push(
         <div key={`${keyPrefix}-h-${i}`} className={cls}>
           {renderInline(headingMatch[2]!)}
@@ -175,7 +174,7 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
         i++;
       }
       out.push(
-        <ul key={`${keyPrefix}-ul-${i}`} className="my-1.5 list-disc space-y-1 pl-5 text-slate-200">
+        <ul key={`${keyPrefix}-ul-${i}`} className="my-1.5 list-disc space-y-1 pl-5 text-ink">
           {items.map((it, idx) => (
             <li key={idx}>{renderInline(it)}</li>
           ))}
@@ -191,7 +190,7 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
         i++;
       }
       out.push(
-        <ol key={`${keyPrefix}-ol-${i}`} className="my-1.5 list-decimal space-y-1 pl-5 text-slate-200">
+        <ol key={`${keyPrefix}-ol-${i}`} className="my-1.5 list-decimal space-y-1 pl-5 text-ink">
           {items.map((it, idx) => (
             <li key={idx}>{renderInline(it)}</li>
           ))}
@@ -204,7 +203,7 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
       out.push(
         <blockquote
           key={`${keyPrefix}-bq-${i}`}
-          className="my-1.5 border-l-2 border-rose-500/60 pl-3 text-slate-300 italic"
+          className="my-1.5 border-l-2 border-accent pl-3 text-ink-2 italic"
         >
           {renderInline(line.replace(/^\s*>\s?/, ""))}
         </blockquote>,
@@ -214,7 +213,7 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
     }
 
     out.push(
-      <p key={`${keyPrefix}-p-${i}`} className="my-1 leading-relaxed">
+      <p key={`${keyPrefix}-p-${i}`} className="my-1 leading-relaxed text-ink">
         {renderInline(line)}
       </p>,
     );
@@ -241,7 +240,7 @@ export function MarkdownContent({ text }: { text: string }) {
   }
 
   return (
-    <div className="space-y-1 text-sm text-slate-200">
+    <div className="space-y-1 text-sm text-ink">
       {parts.map((part, idx) =>
         part.type === "code" ? (
           <CodeBlock key={idx} lang={part.lang || "text"} code={part.content} />
