@@ -52,6 +52,7 @@ import { SettingsView } from "./components/SettingsView.tsx";
 import { SetupWizard } from "./components/SetupWizard.tsx";
 import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts";
 import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
+import { useModalFocus } from "./lib/useModalFocus.ts";
 import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
 
 type WsConnectionState = "connecting" | "live" | "reconnecting" | "disconnected";
@@ -154,6 +155,9 @@ export function App() {
 
   // Delete confirmation modal
   const [showDeleteEng, setShowDeleteEng] = useState(false);
+  const createEngRef = useRef<HTMLFormElement>(null);
+  const editEngRef = useRef<HTMLFormElement>(null);
+  const deleteEngRef = useRef<HTMLDivElement>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   function toggleQuickTheme() {
@@ -683,6 +687,10 @@ export function App() {
   const activeEngagement =
     snapshot?.engagement ?? engagements.find((e) => e.id === activeEngagementId) ?? null;
 
+  useModalFocus(showCreateEng, createEngRef);
+  useModalFocus(showEditEng && Boolean(activeEngagement), editEngRef);
+  useModalFocus(showDeleteEng && Boolean(activeEngagement), deleteEngRef);
+
   const isReadOnly = principal?.role === "viewer";
   const isAdmin = principal?.role === "admin";
   const canDeleteEngagement = !principal?.engagementId && !isReadOnly;
@@ -1022,7 +1030,10 @@ export function App() {
         </header>
 
         {(wsState === "reconnecting" || wsState === "disconnected") && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn">
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn"
+          >
             <div className="flex min-w-0 items-center gap-2">
               <WifiOff className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">
@@ -1264,6 +1275,7 @@ export function App() {
                   engagement={activeEngagement}
                   findings={snapshot?.findings ?? []}
                   isAdmin={isAdmin}
+                  readOnly={isReadOnly}
                 />
               )}
             </>
@@ -1309,10 +1321,14 @@ export function App() {
       {showCreateEng && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
+            ref={createEngRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-eng-title"
             onSubmit={createEngagement}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
-            <h3 className="text-sm font-bold text-ink">Create Engagement</h3>
+            <h3 id="create-eng-title" className="text-sm font-bold text-ink">Create Engagement</h3>
             <label className="block text-xs font-medium text-ink-2">
               Engagement Name
               <input
@@ -1365,10 +1381,14 @@ export function App() {
       {showEditEng && activeEngagement && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form
+            ref={editEngRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-eng-title"
             onSubmit={saveEngagementEdits}
             className="w-full max-w-lg space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
-            <h3 className="text-sm font-bold text-ink">Edit Engagement</h3>
+            <h3 id="edit-eng-title" className="text-sm font-bold text-ink">Edit Engagement</h3>
             <div className="grid grid-cols-2 gap-3">
               <label className="block text-xs font-medium text-ink-2">
                 Name
@@ -1484,9 +1504,15 @@ export function App() {
       {/* Delete Engagement Confirmation Modal */}
       {showDeleteEng && activeEngagement && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl">
+          <div
+            ref={deleteEngRef}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-eng-title"
+            className="w-full max-w-sm space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl"
+          >
             <div>
-              <h3 className="text-sm font-bold text-ink">Delete "{activeEngagement.name}"?</h3>
+              <h3 id="delete-eng-title" className="text-sm font-bold text-ink">Delete "{activeEngagement.name}"?</h3>
               <p className="mt-1 text-xs leading-relaxed text-ink-muted">
                 This will stop running sessions in this engagement and remove all associated assets,
                 exploration nodes, findings, evidence records, and approval history from SQLite.

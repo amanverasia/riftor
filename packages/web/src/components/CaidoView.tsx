@@ -6,9 +6,11 @@ import { apiFetch } from "../api.ts";
 interface Props {
   engagement: Engagement;
   findings: Finding[];
+  /** Viewer tokens can browse captured traffic but not reconfigure Caido or attach evidence. */
+  readOnly?: boolean;
 }
 
-export function CaidoView({ engagement, findings }: Props) {
+export function CaidoView({ engagement, findings, readOnly = false }: Props) {
   const [status, setStatus] = useState<CaidoStatus | null>(null);
   const [urlInput, setUrlInput] = useState("http://127.0.0.1:8080");
   const [tokenInput, setTokenInput] = useState("");
@@ -75,6 +77,17 @@ export function CaidoView({ engagement, findings }: Props) {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      {readOnly ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface p-4">
+          <Activity className={`h-4 w-4 ${status?.connected ? "text-accent" : "text-ink-muted"}`} />
+          <span className="text-xs font-semibold text-ink">
+            Caido {status?.connected ? `Connected (${status.activeProjectName || "ready"})` : "Disconnected"}
+          </span>
+          <span className="rounded-full border border-border bg-canvas px-2 py-0.5 text-[10px] font-semibold text-ink-2">
+            Viewer · read-only
+          </span>
+        </div>
+      ) : (
       <form
         onSubmit={saveConfig}
         className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-surface p-4"
@@ -110,6 +123,7 @@ export function CaidoView({ engagement, findings }: Props) {
           Save & Connect
         </button>
       </form>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-5">
         <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface lg:col-span-2">
@@ -117,11 +131,13 @@ export function CaidoView({ engagement, findings }: Props) {
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
+              aria-label="HTTPQL filter"
               placeholder='HTTPQL filter e.g. req.host.eq:"example.com"'
               className="flex-1 rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink"
             />
             <button
               type="submit"
+              aria-label="Search captured requests"
               className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs text-ink hover:bg-surface-hover"
             >
               <Search className="h-3.5 w-3.5" />
@@ -163,7 +179,7 @@ export function CaidoView({ engagement, findings }: Props) {
                   {selectedReq.method} {selectedReq.host}
                   {selectedReq.path}
                 </span>
-                <div className="flex items-center gap-2">
+                {!readOnly && <div className="flex items-center gap-2">
                   <select
                     value={targetFindingId}
                     onChange={(e) => setTargetFindingId(e.target.value)}
@@ -183,7 +199,7 @@ export function CaidoView({ engagement, findings }: Props) {
                     <Paperclip className="h-3.5 w-3.5" />
                     Attach Evidence
                   </button>
-                </div>
+                </div>}
               </div>
               {notice && <div className="text-xs font-medium text-accent">{notice}</div>}
               <div className="grid min-h-0 flex-1 gap-3 md:grid-cols-2">

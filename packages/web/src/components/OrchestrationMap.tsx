@@ -47,6 +47,7 @@ import {
   Zap,
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { useModalFocus } from "../lib/useModalFocus.ts";
 
 interface Props {
   engagement: Engagement;
@@ -217,6 +218,8 @@ export function OrchestrationMap({
 
   // Spawn Orchestrator Modal
   const [showSpawnOrch, setShowSpawnOrch] = useState(false);
+  const spawnOrchRef = useRef<HTMLDivElement>(null);
+  useModalFocus(showSpawnOrch, spawnOrchRef, () => setShowSpawnOrch(false));
   const [orchRole, setOrchRole] = useState<"orchestrator" | "red_teamer" | "report_maker" | "planner">("red_teamer");
   const [orchTitle, setOrchTitle] = useState("");
   const [orchGoal, setOrchGoal] = useState("");
@@ -1454,14 +1457,21 @@ export function OrchestrationMap({
       {/* Spawn Orchestrator Modal */}
       {showSpawnOrch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-xl space-y-4 rounded-2xl border border-border bg-surface p-5 shadow-2xl">
+          <div
+            ref={spawnOrchRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="spawn-orch-title"
+            className="w-full max-w-xl space-y-4 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Network className="h-4 w-4 text-accent" />
-                <h3 className="text-sm font-bold text-ink">Spawn Orchestrator Lead</h3>
+                <h3 id="spawn-orch-title" className="text-sm font-bold text-ink">Spawn Orchestrator Lead</h3>
               </div>
               <button
                 type="button"
+                aria-label="Close spawn orchestrator dialog"
                 onClick={() => setShowSpawnOrch(false)}
                 className="rounded p-1 text-ink-muted hover:bg-surface-hover"
               >
