@@ -7,3 +7,4 @@ export * from "./protocol.ts";
 export * from "./nodeProtocol.ts";
 export * from "./scopeMatcher.ts";
 export * from "./methodologyDefault.ts";
+export * from "./activity.ts";
