@@ -969,6 +969,9 @@ export function App() {
                   onSessionUpdated={(s) =>
                     setSessions((prev) => prev.map((x) => (x.id === s.id ? s : x)))
                   }
+                  onOpenMachine={(machineId) =>
+                    handleNavigate({ tab: "machines", highlightMachineId: machineId })
+                  }
                 />
               )}
               {(activeTab === "scope" || activeTab === "findings" || activeTab === "methodology") &&

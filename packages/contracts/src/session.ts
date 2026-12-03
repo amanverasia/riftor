@@ -30,6 +30,15 @@ export type SessionStatus =
   | "archived"
   | "error";
 
+export type SessionErrorCategory =
+  | "machine_offline"
+  | "provider_auth"
+  | "provider_runtime"
+  | "approval_blocked"
+  | "unknown";
+
+export type SessionConnectionWarning = "machine_offline";
+
 export interface AgentSession {
   id: string;
   engagementId: string;
@@ -43,6 +52,8 @@ export interface AgentSession {
   sessionDir?: string;
   status: SessionStatus;
   statusDetail?: string;
+  errorCategory?: SessionErrorCategory;
+  connectionWarning?: SessionConnectionWarning;
   summary?: string;
   lastActivity?: string;
   settledAt?: string;

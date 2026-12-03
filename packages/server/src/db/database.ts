@@ -236,4 +236,10 @@ export function migrateSchema(db: Database): void {
   if (!existingCols.has("archived_at")) {
     db.exec("ALTER TABLE sessions ADD COLUMN archived_at TEXT;");
   }
+  if (!existingCols.has("error_category")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN error_category TEXT;");
+  }
+  if (!existingCols.has("connection_warning")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN connection_warning TEXT;");
+  }
 }

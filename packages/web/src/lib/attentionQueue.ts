@@ -134,7 +134,12 @@ export function getMachineAffectedSessions(
   const live = onMachine.filter(
     (s) => s.status !== "settled" && s.status !== "archived" && s.status !== "stopped",
   );
-  const attention = live.filter((s) => s.status === "blocked" || s.status === "error");
+  const attention = live.filter(
+    (s) =>
+      s.status === "blocked" ||
+      s.status === "error" ||
+      s.connectionWarning === "machine_offline",
+  );
   const active = live.filter(
     (s) => s.status === "starting" || s.status === "working" || s.status === "idle",
   );
@@ -202,6 +207,49 @@ export function buildAttentionQueue({
     if (session.status !== "error" && session.status !== "blocked") continue;
     const isError = session.status === "error";
     const machineName = machineById.get(session.machineId)?.name;
+
+    if (isError && session.errorCategory === "provider_auth") {
+      const detail = session.statusDetail?.trim();
+      const baseReason = detail
+        ? `${detail} — Open session to switch model or refresh credentials.`
+        : "Provider authentication failed — open session to switch model or refresh credentials.";
+      items.push({
+        id: `session:${session.id}`,
+        kind: "session_error",
+        priority: 2,
+        severity: "critical",
+        badgeLabel: "Auth Error",
+        title: session.title,
+        reason: machineName ? `${baseReason} · ${machineName}` : baseReason,
+        timestamp: session.updatedAt,
+        actionLabel: readOnly ? "Open Session" : "Switch Model",
+        target: { kind: "navigate", intent: { tab: "ops", sessionId: session.id } },
+      });
+      continue;
+    }
+
+    if (!isError && session.errorCategory === "machine_offline") {
+      const detail =
+        session.statusDetail?.trim() ||
+        "Remote node offline past reconnect window — check Node Fleet to reconnect.";
+      items.push({
+        id: `session:${session.id}`,
+        kind: "session_blocked",
+        priority: 3,
+        severity: "warning",
+        badgeLabel: "Node Offline",
+        title: session.title,
+        reason: machineName ? `${detail} · ${machineName}` : detail,
+        timestamp: session.updatedAt,
+        actionLabel: "Open Fleet",
+        target: {
+          kind: "navigate",
+          intent: { tab: "machines", highlightMachineId: session.machineId },
+        },
+      });
+      continue;
+    }
+
     const detail =
       session.statusDetail?.trim() ||
       (isError
@@ -221,10 +269,12 @@ export function buildAttentionQueue({
     });
   }
 
+  const emittedMachineIds = new Set<string>();
   for (const machine of machines) {
     if (machine.status !== "offline" && machine.status !== "degraded") continue;
     const affected = getMachineAffectedSessions(machine.id, engSessions);
     if (affected.live.length === 0) continue;
+    emittedMachineIds.add(machine.id);
     const preview = affected.live
       .slice(0, 2)
       .map((s) => s.title)
@@ -243,6 +293,46 @@ export function buildAttentionQueue({
       target: {
         kind: "navigate",
         intent: { tab: "machines", highlightMachineId: machine.id },
+      },
+    });
+  }
+
+  const warnByMachine = new Map<string, AgentSession[]>();
+  for (const session of engSessions) {
+    if (session.connectionWarning !== "machine_offline") continue;
+    if (session.status === "settled" || session.status === "archived" || session.status === "stopped") continue;
+    if (session.status === "blocked" && session.errorCategory === "machine_offline") continue;
+    if (emittedMachineIds.has(session.machineId)) continue;
+    const arr = warnByMachine.get(session.machineId) ?? [];
+    arr.push(session);
+    warnByMachine.set(session.machineId, arr);
+  }
+
+  for (const [mId, affectedSessions] of warnByMachine) {
+    const machine = machineById.get(mId);
+    const machineName = machine?.name ?? mId;
+    const preview = affectedSessions
+      .slice(0, 2)
+      .map((s) => s.title)
+      .join(", ");
+    const overflow = affectedSessions.length > 2 ? ` +${affectedSessions.length - 2} more` : "";
+    const latestTs = affectedSessions.reduce<string | undefined>((best, s) => {
+      if (!best) return s.updatedAt;
+      return parseTimestampMs(s.updatedAt) > parseTimestampMs(best) ? s.updatedAt : best;
+    }, undefined);
+    items.push({
+      id: `machine:${mId}`,
+      kind: "machine_offline",
+      priority: 4,
+      severity: "warning",
+      badgeLabel: "Node Offline",
+      title: `${machineName} disconnected`,
+      reason: `${affectedSessions.length} active session(s) waiting for reconnect: ${preview}${overflow}`,
+      timestamp: latestTs,
+      actionLabel: "Open Fleet",
+      target: {
+        kind: "navigate",
+        intent: { tab: "machines", highlightMachineId: mId },
       },
     });
   }

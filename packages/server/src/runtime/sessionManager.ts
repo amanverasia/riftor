@@ -17,6 +17,7 @@ import type { RiftorConfig } from "../config.ts";
 import { loadSecrets } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { AcpClient } from "./acpClient.ts";
+import { classifySessionError } from "./errorClassifier.ts";
 import type { NodeHub } from "./nodeHub.ts";
 import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
 import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
@@ -100,6 +101,8 @@ export class SessionManager {
   private readonly sessionTokens = new Map<string, SessionTokenContext>();
   private readonly pendingUiToApproval = new Map<string, string>();
   private readonly modelCache = new Map<string, { fetchedAt: number; models: AvailableModel[] }>();
+  private readonly nodeDisconnectGraceMs: number;
+  private readonly nodeDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private actualServerPort: number;
   private shuttingDown = false;
 
@@ -108,8 +111,10 @@ export class SessionManager {
     private readonly wsHub: WsHub,
     private readonly config: RiftorConfig,
     private readonly nodeHub?: NodeHub,
+    options?: { nodeDisconnectGraceMs?: number },
   ) {
     this.actualServerPort = config.port;
+    this.nodeDisconnectGraceMs = options?.nodeDisconnectGraceMs ?? 60_000;
     this.nodeHub?.setSessionEventHandlers({
       onFrame: (sessionId, frame) => this.handlePiFrame(sessionId, frame),
       onUiRequest: (sessionId, req) => this.handleUiRequest(sessionId, req),
@@ -120,7 +125,145 @@ export class SessionManager {
           this.handleProcessExit(sessionId, activeRt, code);
         }
       },
+      onNodeDisconnected: (machineId) => this.handleNodeDisconnected(machineId),
+      onNodeReconnected: (machineId) => this.handleNodeReconnected(machineId),
     });
+  }
+
+  private clearNodeDisconnectTimer(machineId: string): void {
+    const existing = this.nodeDisconnectTimers.get(machineId);
+    if (existing) {
+      clearTimeout(existing);
+      this.nodeDisconnectTimers.delete(machineId);
+    }
+  }
+
+  private getPendingApprovalSessionIds(): Set<string> {
+    return new Set(this.stores.listApprovals("pending").map((a) => a.sessionId));
+  }
+
+  private handleNodeDisconnected(machineId: string): void {
+    if (this.shuttingDown) return;
+    this.clearNodeDisconnectTimer(machineId);
+
+    const sessions = this.stores
+      .listSessions()
+      .filter(
+        (s) =>
+          s.machineId === machineId &&
+          s.status !== "settled" &&
+          s.status !== "archived" &&
+          s.status !== "stopped",
+      );
+
+    if (sessions.length === 0) return;
+
+    const pendingApprovalSessions = this.getPendingApprovalSessionIds();
+    let hasEscalatableSessions = false;
+
+    for (const s of sessions) {
+      const hasApprovalBlock =
+        s.status === "blocked" &&
+        (pendingApprovalSessions.has(s.id) || s.errorCategory === "approval_blocked");
+      if (hasApprovalBlock || s.status === "error") {
+        const updated = this.stores.updateSessionState(s.id, {
+          connectionWarning: "machine_offline",
+        });
+        if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+        continue;
+      }
+
+      hasEscalatableSessions = true;
+      const updated = this.stores.updateSessionState(s.id, {
+        connectionWarning: "machine_offline",
+        errorCategory: "machine_offline",
+        statusDetail: "Remote node disconnected — waiting for reconnect...",
+      });
+      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+    }
+
+    if (!hasEscalatableSessions) return;
+
+    const timer = setTimeout(() => {
+      this.nodeDisconnectTimers.delete(machineId);
+      if (this.shuttingDown) return;
+      if (this.nodeHub?.isConnected(machineId)) return;
+
+      try {
+        const currentPending = this.getPendingApprovalSessionIds();
+        const stillLive = this.stores
+          .listSessions()
+          .filter(
+            (s) =>
+              s.machineId === machineId &&
+              s.status !== "settled" &&
+              s.status !== "archived" &&
+              s.status !== "stopped",
+          );
+
+        for (const s of stillLive) {
+          const hasApprovalBlock =
+            s.status === "blocked" &&
+            (currentPending.has(s.id) || s.errorCategory === "approval_blocked");
+          if (hasApprovalBlock || s.status === "error") continue;
+
+          const escalated = this.stores.updateSessionState(s.id, {
+            status: "blocked",
+            connectionWarning: "machine_offline",
+            errorCategory: "machine_offline",
+            statusDetail: "Remote node offline past reconnect window — check Node Fleet to reconnect",
+          });
+          if (escalated) this.wsHub.broadcast({ type: "session.updated", session: escalated });
+        }
+      } catch {
+        // ignore if DB closed concurrently during shutdown
+      }
+    }, this.nodeDisconnectGraceMs);
+
+    this.nodeDisconnectTimers.set(machineId, timer);
+  }
+
+  private handleNodeReconnected(machineId: string): void {
+    this.clearNodeDisconnectTimer(machineId);
+    if (this.shuttingDown) return;
+
+    const pendingApprovalSessions = this.getPendingApprovalSessionIds();
+    const sessions = this.stores
+      .listSessions()
+      .filter((s) => s.machineId === machineId && s.connectionWarning === "machine_offline");
+
+    for (const s of sessions) {
+      const hasPendingApproval = pendingApprovalSessions.has(s.id);
+      const isApprovalBlocked = hasPendingApproval || s.errorCategory === "approval_blocked";
+
+      if (isApprovalBlocked) {
+        const updated = this.stores.updateSessionState(s.id, {
+          connectionWarning: null,
+          ...(hasPendingApproval && s.errorCategory === "machine_offline"
+            ? { errorCategory: "approval_blocked" }
+            : {}),
+        });
+        if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+        continue;
+      }
+
+      if (s.status === "error") {
+        const updated = this.stores.updateSessionState(s.id, {
+          connectionWarning: null,
+        });
+        if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+        continue;
+      }
+
+      const clearOfflineCategory = s.errorCategory === "machine_offline";
+      const shouldRestoreIdle = s.status === "blocked" && clearOfflineCategory;
+      const updated = this.stores.updateSessionState(s.id, {
+        connectionWarning: null,
+        ...(clearOfflineCategory ? { errorCategory: null, statusDetail: null } : {}),
+        ...(shouldRestoreIdle ? { status: "idle" } : {}),
+      });
+      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+    }
   }
 
   setServerPort(port: number): void {
@@ -220,11 +363,26 @@ export class SessionManager {
       });
     }
 
-    return await this.launchRuntime(session, engagement, machine, binary, {
-      continueSession: false,
-      initialPrompt: input.initialPrompt,
-      customCommand: input.customCommand,
-    });
+    try {
+      return await this.launchRuntime(session, engagement, machine, binary, {
+        continueSession: false,
+        initialPrompt: input.initialPrompt,
+        customCommand: input.customCommand,
+      });
+    } catch (err) {
+      const latest = this.stores.getSession(session.id);
+      if (latest && latest.status !== "error") {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const errored = this.stores.updateSessionState(session.id, {
+          status: "error",
+          statusDetail: errMsg,
+          errorCategory: classifySessionError(errMsg),
+        })!;
+        this.wsHub.broadcast({ type: "session.updated", session: errored });
+        this.recordDiagnostic(session.id, errMsg, true);
+      }
+      throw err;
+    }
   }
 
   async resumeSession(sessionId: string): Promise<AgentSession> {
@@ -239,6 +397,8 @@ export class SessionManager {
     const updated = this.stores.updateSessionState(session.id, {
       status: "starting",
       statusDetail: "Resuming session...",
+      errorCategory: null,
+      connectionWarning: null,
       settledAt: null,
       archivedAt: null,
       lastActivity: "Resuming session...",
@@ -317,6 +477,7 @@ export class SessionManager {
         const ready = this.stores.updateSessionState(session.id, {
           status: "idle",
           statusDetail: null,
+          errorCategory: null,
           ...(started.model ? { model: started.model } : {}),
           ...(started.thinkingLevel ? { thinkingLevel: started.thinkingLevel } : {}),
         })!;
@@ -332,6 +493,7 @@ export class SessionManager {
         const errored = this.stores.updateSessionState(session.id, {
           status: "error",
           statusDetail: errMsg,
+          errorCategory: classifySessionError(errMsg),
         })!;
         this.wsHub.broadcast({ type: "session.updated", session: errored });
         this.recordDiagnostic(session.id, errMsg, true);
@@ -454,6 +616,7 @@ export class SessionManager {
       const ready = this.stores.updateSessionState(session.id, {
         status: "idle",
         statusDetail: null,
+        errorCategory: null,
         ...(modelName ? { model: modelName } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
       })!;
@@ -468,6 +631,7 @@ export class SessionManager {
       const errored = this.stores.updateSessionState(session.id, {
         status: "error",
         statusDetail: errMsg,
+        errorCategory: classifySessionError(errMsg),
       })!;
       this.wsHub.broadcast({ type: "session.updated", session: errored });
       this.recordDiagnostic(session.id, errMsg, true);
@@ -502,6 +666,8 @@ export class SessionManager {
       const updated = this.stores.updateSessionState(sessionId, {
         status: "working",
         statusDetail: null,
+        errorCategory: null,
+        connectionWarning: null,
         lastActivity: "Thinking & executing…",
       });
       if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
@@ -523,6 +689,7 @@ export class SessionManager {
       const updated = this.stores.updateSessionState(sessionId, {
         status: turnError ? "error" : "idle",
         statusDetail: turnError,
+        errorCategory: turnError ? classifySessionError(turnError) : null,
         ...(summary ? { summary } : {}),
         lastActivity: turnError ? "Turn failed" : "Turn completed",
       });
@@ -694,6 +861,7 @@ export class SessionManager {
       const blocked = this.stores.updateSessionState(sessionId, {
         status: "blocked",
         statusDetail: approval.title,
+        errorCategory: "approval_blocked",
       });
       if (blocked) this.wsHub.broadcast({ type: "session.updated", session: blocked });
       this.wsHub.broadcast({ type: "approval.created", approval });
@@ -763,6 +931,8 @@ export class SessionManager {
         const resumed = this.stores.updateSessionState(existing.sessionId, {
           status: "working",
           statusDetail: null,
+          errorCategory: null,
+          connectionWarning: null,
         });
         if (resumed) this.wsHub.broadcast({ type: "session.updated", session: resumed });
       }
@@ -803,9 +973,11 @@ export class SessionManager {
       const existing = this.stores.getSession(sessionId);
       if (existing && existing.status !== "stopped" && existing.status !== "error") {
         const nextStatus = code === 0 || code === null ? "stopped" : "error";
+        const errDetail = code && code !== 0 ? `Exited with code ${code}` : null;
         const updated = this.stores.updateSessionState(sessionId, {
           status: nextStatus,
-          statusDetail: code && code !== 0 ? `Exited with code ${code}` : null,
+          statusDetail: errDetail,
+          errorCategory: errDetail ? classifySessionError(errDetail) : null,
         });
         if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
       }
@@ -828,32 +1000,52 @@ export class SessionManager {
     });
     this.wsHub.broadcast({ type: "session.message", message: userMsg });
 
-    const working = this.stores.updateSessionState(sessionId, { status: "working", statusDetail: null });
+    const working = this.stores.updateSessionState(sessionId, {
+      status: "working",
+      statusDetail: null,
+      errorCategory: null,
+    });
     if (working) this.wsHub.broadcast({ type: "session.updated", session: working });
 
     if (rt.kind === "acp" && rt.acpClient) {
-      const result = await rt.acpClient.prompt(message);
-      const text = typeof result === "string" ? result : JSON.stringify(result);
-      const msg = this.stores.appendSessionMessage({
-        sessionId,
-        role: "assistant",
-        kind: "text",
-        content: text,
-      });
-      this.wsHub.broadcast({ type: "session.message", message: msg });
-      const idle = this.stores.updateSessionState(sessionId, { status: "idle" });
-      if (idle) this.wsHub.broadcast({ type: "session.updated", session: idle });
+      try {
+        const result = await rt.acpClient.prompt(message);
+        const text = typeof result === "string" ? result : JSON.stringify(result);
+        const msg = this.stores.appendSessionMessage({
+          sessionId,
+          role: "assistant",
+          kind: "text",
+          content: text,
+        });
+        this.wsHub.broadcast({ type: "session.message", message: msg });
+        const idle = this.stores.updateSessionState(sessionId, { status: "idle", errorCategory: null });
+        if (idle) this.wsHub.broadcast({ type: "session.updated", session: idle });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.recordDiagnostic(sessionId, errMsg, true);
+        const errored = this.stores.updateSessionState(sessionId, {
+          status: "error",
+          statusDetail: errMsg,
+          errorCategory: classifySessionError(errMsg),
+        });
+        if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
+        throw err;
+      }
       return;
     }
 
     if (rt.kind === "remote_node") {
-      if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
       try {
+        if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
         await this.nodeHub.promptRemoteSession(rt.machineId, sessionId, message, steer);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         this.recordDiagnostic(sessionId, errMsg, true);
-        const errored = this.stores.updateSessionState(sessionId, { status: "error", statusDetail: errMsg });
+        const errored = this.stores.updateSessionState(sessionId, {
+          status: "error",
+          statusDetail: errMsg,
+          errorCategory: classifySessionError(errMsg),
+        });
         if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
         throw err;
       }
@@ -870,7 +1062,11 @@ export class SessionManager {
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       this.recordDiagnostic(sessionId, errMsg, true);
-      const errored = this.stores.updateSessionState(sessionId, { status: "error", statusDetail: errMsg });
+      const errored = this.stores.updateSessionState(sessionId, {
+        status: "error",
+        statusDetail: errMsg,
+        errorCategory: classifySessionError(errMsg),
+      });
       if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
       throw err;
     }
@@ -891,7 +1087,12 @@ export class SessionManager {
       throw new Error(`Session ${sessionId} does not support live model switching`);
     }
     const fullModel = `${provider}/${modelId}`;
-    const updated = this.stores.updateSessionState(sessionId, { model: fullModel, statusDetail: null })!;
+    const updated = this.stores.updateSessionState(sessionId, {
+      model: fullModel,
+      statusDetail: null,
+      errorCategory: null,
+      ...(session.status === "error" ? { status: "idle" } : {}),
+    })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
     this.recordDiagnostic(sessionId, `Switched model to ${fullModel}`);
     return updated;
@@ -1084,11 +1285,31 @@ export class SessionManager {
       throw new Error(`Session ${targetSessionId} is ${target.status} — resume it before guiding`);
     }
 
-    if (!this.runtimes.has(targetSessionId) && opts?.fromSessionId) {
-      await this.resumeSession(targetSessionId);
-    }
+    try {
+      if (!this.runtimes.has(targetSessionId) && opts?.fromSessionId) {
+        await this.resumeSession(targetSessionId);
+      }
 
-    await this.sendPrompt(targetSessionId, message, Boolean(opts?.steer));
+      await this.sendPrompt(targetSessionId, message, Boolean(opts?.steer));
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const latest = this.stores.getSession(targetSessionId);
+      if (latest && latest.status !== "error") {
+        const errored = this.stores.updateSessionState(targetSessionId, {
+          status: "error",
+          statusDetail: errMsg,
+          errorCategory: classifySessionError(errMsg),
+        });
+        if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
+        this.recordDiagnostic(targetSessionId, errMsg, true);
+      } else if (latest && latest.status === "error" && !latest.errorCategory) {
+        const errored = this.stores.updateSessionState(targetSessionId, {
+          errorCategory: classifySessionError(latest.statusDetail ?? errMsg),
+        });
+        if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
+      }
+      throw err;
+    }
 
     const targetUpd = this.stores.updateSessionState(targetSessionId, {
       lastActivity: opts?.steer ? "Steered by orchestrator" : "Guided by orchestrator",
@@ -1128,6 +1349,8 @@ export class SessionManager {
       settledAt,
       archivedAt: null,
       statusDetail: cleanSummary || "Settled",
+      errorCategory: null,
+      connectionWarning: null,
       ...(cleanSummary ? { summary: cleanSummary } : {}),
       lastActivity: "Settled",
     })!;
@@ -1168,6 +1391,8 @@ export class SessionManager {
       status: "archived",
       archivedAt,
       statusDetail: cleanReason || "Archived",
+      errorCategory: null,
+      connectionWarning: null,
       lastActivity: "Archived",
     })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
@@ -1237,14 +1462,24 @@ export class SessionManager {
     this.teardownRuntime(sessionId);
     const updated = this.stores.updateSessionState(sessionId, {
       status: "stopped",
+      errorCategory: null,
+      connectionWarning: null,
       lastActivity: "Stopped",
     });
     if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
     return updated;
   }
 
+  shutdown(): void {
+    this.stopAll();
+  }
+
   stopAll(): void {
     this.shuttingDown = true;
+    for (const timer of this.nodeDisconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.nodeDisconnectTimers.clear();
     for (const id of [...this.runtimes.keys()]) {
       this.stopSession(id);
     }

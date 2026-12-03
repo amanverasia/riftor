@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   isOrchestratorRole,
   type AgentRole,
@@ -12,23 +12,35 @@ import {
 import {
   AlertOctagon,
   Archive,
+  ArrowDown,
   Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
+  KeyRound,
   OctagonX,
   Play,
   Plus,
   RotateCcw,
+  Search,
   Send,
+  Server,
   Sparkles,
   Square,
   Terminal,
+  WifiOff,
+  X,
   Zap,
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import { formatSessionStatusLabel } from "../lib/attentionQueue.ts";
+import {
+  countTranscriptItems,
+  filterTranscriptEntries,
+  groupTranscriptMessages,
+  type TranscriptFilter,
+} from "../lib/transcriptGrouping.ts";
 import { MarkdownContent } from "./MarkdownContent.tsx";
 
 interface Props {
@@ -43,6 +55,7 @@ interface Props {
   onSelectSession: (id: string) => void;
   onSessionCreated: (s: AgentSession) => void;
   onSessionUpdated?: (s: AgentSession) => void;
+  onOpenMachine?: (machineId: string) => void;
 }
 
 const STATUS_DOT: Record<AgentSession["status"], string> = {
@@ -70,6 +83,7 @@ export function OpsConsole({
   onSelectSession,
   onSessionCreated,
   onSessionUpdated,
+  onOpenMachine,
 }: Props) {
   const [promptInput, setPromptInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -77,6 +91,11 @@ export function OpsConsole({
   const [showNewSession, setShowNewSession] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [transcriptQuery, setTranscriptQuery] = useState("");
+  const [transcriptFilter, setTranscriptFilter] = useState<TranscriptFilter>("all");
+  const [isNearBottom, setIsNearBottom] = useState(true);
+  const [hasNewOutput, setHasNewOutput] = useState(false);
   const [showArchivedDrawer, setShowArchivedDrawer] = useState(false);
   const [sessionFilter, setSessionFilter] = useState<"all" | "attention" | "working">(
     initialSessionFilter ?? "all",
@@ -99,11 +118,29 @@ export function OpsConsole({
   const [autonomousGoal, setAutonomousGoal] = useState("");
   const [autonomousMode, setAutonomousMode] = useState(false);
 
+  const feedContainerRef = useRef<HTMLDivElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
+  const modelSelectRef = useRef<HTMLSelectElement>(null);
+  const prevSessionIdRef = useRef<string | null>(null);
+  const prevOutputSigRef = useRef<string>("");
 
   const engSessions = sessions.filter((s) => s.engagementId === engagement.id);
   const activeSession = engSessions.find((s) => s.id === activeSessionId) ?? engSessions[0] ?? null;
   const activeDelta = activeSession ? liveDeltas[activeSession.id] : undefined;
+
+  const groupedEntries = useMemo(() => groupTranscriptMessages(messages), [messages]);
+  const filteredEntries = useMemo(
+    () =>
+      filterTranscriptEntries(groupedEntries, {
+        query: transcriptQuery,
+        filter: transcriptFilter,
+      }),
+    [groupedEntries, transcriptQuery, transcriptFilter],
+  );
+  const totalTranscriptItems = useMemo(() => countTranscriptItems(groupedEntries), [groupedEntries]);
+  const matchedTranscriptItems = useMemo(() => countTranscriptItems(filteredEntries), [filteredEntries]);
+  const hasActiveTranscriptFilter = Boolean(transcriptQuery.trim()) || transcriptFilter !== "all";
+  const outputSignature = `${messages.length}:${messages[messages.length - 1]?.id ?? ""}:${activeDelta?.text.length ?? 0}:${activeDelta?.thinking.length ?? 0}`;
 
   useEffect(() => {
     setScanTarget(engagement.scope.target);
@@ -134,8 +171,53 @@ export function OpsConsole({
   }, [machines, newMachineId]);
 
   useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, activeDelta?.text]);
+    const currentId = activeSession?.id ?? null;
+    if (prevSessionIdRef.current !== currentId) {
+      prevSessionIdRef.current = currentId;
+      prevOutputSigRef.current = outputSignature;
+      setTranscriptQuery("");
+      setTranscriptFilter("all");
+      setExpandedGroups({});
+      setExpandedTools({});
+      setIsNearBottom(true);
+      setHasNewOutput(false);
+      requestAnimationFrame(() => {
+        feedEndRef.current?.scrollIntoView({ behavior: "auto" });
+      });
+      return;
+    }
+
+    if (outputSignature === prevOutputSigRef.current) return;
+    prevOutputSigRef.current = outputSignature;
+
+    if (isNearBottom && !transcriptQuery.trim() && transcriptFilter === "all") {
+      setHasNewOutput(false);
+      feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    } else if (!isNearBottom) {
+      setHasNewOutput(true);
+    }
+  }, [activeSession?.id, outputSignature, isNearBottom, transcriptQuery, transcriptFilter]);
+
+  function handleFeedScroll() {
+    const el = feedContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distanceFromBottom <= 80;
+    setIsNearBottom(near);
+    if (near) {
+      setHasNewOutput(false);
+    }
+  }
+
+  function handleJumpToLatest() {
+    setTranscriptQuery("");
+    setTranscriptFilter("all");
+    setHasNewOutput(false);
+    setIsNearBottom(true);
+    requestAnimationFrame(() => {
+      feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    });
+  }
 
   useEffect(() => {
     if (!showNewSession && !showScanModal) return;
@@ -153,7 +235,13 @@ export function OpsConsole({
   }, [showNewSession, showScanModal, newMachineId, newProvider]);
 
   useEffect(() => {
-    if (!activeSession || activeSession.status === "stopped" || activeSession.provider === "acp") {
+    if (
+      !activeSession ||
+      activeSession.status === "stopped" ||
+      activeSession.status === "settled" ||
+      activeSession.status === "archived" ||
+      activeSession.provider === "acp"
+    ) {
       setSessionModels([]);
       return;
     }
@@ -342,11 +430,22 @@ export function OpsConsole({
       activeSession.status === "archived");
 
   const filteredSessions = engSessions.filter((s) => {
-    if (sessionFilter === "attention") return s.status === "blocked" || s.status === "error";
+    if (sessionFilter === "attention") {
+      return (
+        s.status === "blocked" ||
+        s.status === "error" ||
+        s.connectionWarning === "machine_offline"
+      );
+    }
     if (sessionFilter === "working") return s.status === "working" || s.status === "starting";
     return true;
   });
-  const attentionCount = engSessions.filter((s) => s.status === "blocked" || s.status === "error").length;
+  const attentionCount = engSessions.filter(
+    (s) =>
+      s.status === "blocked" ||
+      s.status === "error" ||
+      s.connectionWarning === "machine_offline",
+  ).length;
   const workingCount = engSessions.filter((s) => s.status === "working" || s.status === "starting").length;
 
   const visibleById = new Map(filteredSessions.map((s) => [s.id, s]));
@@ -395,23 +494,30 @@ export function OpsConsole({
               {s.provider}
             </span>
           </div>
-          <div className="mt-1 flex items-center justify-between text-[11px] text-ink-muted">
+          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-ink-muted">
             <span className="truncate">
               {s.role} · {m?.name ?? s.machineId}
             </span>
-            <span
-              className={`font-mono text-[10px] font-semibold ${
-                s.status === "error"
-                  ? "text-danger"
-                  : s.status === "blocked"
-                    ? "text-warn"
-                    : s.status === "settled"
-                      ? "text-accent-ink"
-                      : "text-ink-muted"
-              }`}
-            >
-              {formatSessionStatusLabel(s.status)}
-            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {s.connectionWarning === "machine_offline" && (
+                <span className="rounded bg-warn-surface px-1 py-0.5 font-mono text-[9.5px] font-semibold text-warn">
+                  Node Offline
+                </span>
+              )}
+              <span
+                className={`font-mono text-[10px] font-semibold ${
+                  s.status === "error"
+                    ? "text-danger"
+                    : s.status === "blocked"
+                      ? "text-warn"
+                      : s.status === "settled"
+                        ? "text-accent-ink"
+                        : "text-ink-muted"
+                }`}
+              >
+                {formatSessionStatusLabel(s.status)}
+              </span>
+            </div>
           </div>
           {s.statusDetail && (
             <div
@@ -571,6 +677,7 @@ export function OpsConsole({
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {!readOnly && isLive && sessionModels.length > 0 && (
                   <select
+                    ref={modelSelectRef}
                     value={activeSession.model || ""}
                     onChange={(e) => void handleSwitchModel(e.target.value)}
                     className="max-w-48 rounded-lg border border-border bg-canvas px-2 py-1 font-mono text-[11px] text-ink"
@@ -663,123 +770,429 @@ export function OpsConsole({
               </div>
             </div>
 
-            <div className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden bg-canvas/55 p-4">
-              {messages.map((m) => {
-                if (m.kind === "tool_call" || m.kind === "tool_result") {
-                  const open = Boolean(expandedTools[m.id]);
-                  return (
-                    <div
-                      key={m.id}
-                      className={`min-w-0 max-w-full overflow-hidden rounded-lg border px-3 py-2 text-xs ${
-                        m.isError
-                          ? "border-danger/35 bg-danger-surface"
-                          : "border-border bg-code-bg"
-                      }`}
+            {/* Transcript Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-soft bg-canvas/60 px-4 py-2">
+              <div className="relative flex min-w-0 flex-1 items-center sm:max-w-xs">
+                <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted" />
+                <input
+                  type="text"
+                  value={transcriptQuery}
+                  onChange={(e) => setTranscriptQuery(e.target.value)}
+                  placeholder="Search transcript, tools, outputs..."
+                  aria-label="Search transcript, tools, and outputs"
+                  className="w-full min-w-0 rounded-lg border border-border bg-surface py-1 pl-8 pr-7 text-xs text-ink placeholder:text-ink-muted focus:border-accent"
+                />
+                {transcriptQuery && (
+                  <button
+                    type="button"
+                    aria-label="Clear transcript search"
+                    onClick={() => setTranscriptQuery("")}
+                    className="absolute right-1.5 rounded p-0.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hasActiveTranscriptFilter && (
+                  <span className="font-mono text-[11px] text-ink-muted">
+                    {matchedTranscriptItems} / {totalTranscriptItems}{" "}
+                    {matchedTranscriptItems === 1 ? "match" : "matches"}
+                  </span>
+                )}
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "tools", label: "Tools" },
+                    { id: "errors", label: "Errors" },
+                    { id: "assistant", label: "Assistant" },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setTranscriptFilter(chip.id)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                      transcriptFilter === chip.id
+                        ? "bg-accent text-accent-fg"
+                        : "border border-border-soft bg-surface text-ink-2 hover:bg-surface-hover"
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Structured Failure & Connection Warning Banners */}
+            {(activeSession.connectionWarning === "machine_offline" ||
+              activeSession.errorCategory === "machine_offline") && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warn/35 bg-warn-surface px-4 py-2 text-xs text-warn">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <WifiOff className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="min-w-0 break-words">
+                    <div className="font-semibold">
+                      {activeSession.status === "blocked"
+                        ? "Remote node offline past reconnect window"
+                        : activeSession.status === "error"
+                          ? "Remote node disconnected or unreachable"
+                          : "Remote node disconnected — waiting for reconnect"}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-ink-2">
+                      {activeSession.statusDetail ||
+                        (activeSession.status === "blocked"
+                          ? "Check Node Fleet to restart or reconnect the remote node daemon."
+                          : "Remote agent runtime stays alive across brief drops and will recover automatically if it reconnects in time.")}
+                    </p>
+                  </div>
+                </div>
+                {onOpenMachine && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenMachine(activeSession.machineId)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-warn/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+                  >
+                    <Server className="h-3.5 w-3.5" />
+                    Open Node Fleet
+                  </button>
+                )}
+              </div>
+            )}
+
+            {activeSession.errorCategory === "provider_auth" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-danger/35 bg-danger-surface px-4 py-2 text-xs text-danger">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <KeyRound className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="min-w-0 break-words">
+                    <div className="font-semibold">Provider authentication failed</div>
+                    <p className="mt-0.5 text-[11px] text-ink-2">
+                      {activeSession.statusDetail ? `${activeSession.statusDetail} — ` : ""}
+                      Refresh your provider credentials or pick another working model from the header selector.
+                    </p>
+                  </div>
+                </div>
+                {!readOnly && isLive && sessionModels.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      modelSelectRef.current?.scrollIntoView({ block: "nearest" });
+                      modelSelectRef.current?.focus();
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+                  >
+                    Switch Model
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas/55">
+              <div
+                ref={feedContainerRef}
+                onScroll={handleFeedScroll}
+                className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-4"
+              >
+                {filteredEntries.length === 0 && hasActiveTranscriptFilter ? (
+                  <div className="rounded-xl border border-dashed border-border bg-surface/60 p-6 text-center text-xs text-ink-muted">
+                    <p>No transcript entries match the current search or filter.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTranscriptQuery("");
+                        setTranscriptFilter("all");
+                      }}
+                      className="mt-2 rounded-lg border border-border bg-canvas px-3 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
                     >
-                      <button
-                        onClick={() =>
-                          setExpandedTools((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
-                        }
-                        className="flex w-full items-center justify-between gap-2 text-left"
-                      >
-                        <div className="flex min-w-0 items-center gap-2 font-mono">
-                          <Terminal className="h-3.5 w-3.5 shrink-0 text-info" />
-                          <span className="truncate font-semibold text-ink">{m.toolName || "tool"}</span>
-                          <span className="shrink-0 text-[11px] text-ink-muted">
-                            {m.kind === "tool_call" ? "invoked" : m.isError ? "error" : "result"}
-                          </span>
-                        </div>
-                        {open ? (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                        )}
-                      </button>
-                      {open && (
-                        <div className="mt-2 min-w-0 space-y-1.5">
-                          {m.toolInput && Object.keys(m.toolInput).length > 0 && (
-                            <pre className="max-h-40 max-w-full overflow-auto break-words rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-info">
-                              {JSON.stringify(m.toolInput, null, 2)}
-                            </pre>
+                      Reset filters
+                    </button>
+                  </div>
+                ) : (
+                  filteredEntries.map((entry) => {
+                    if (entry.kind === "tool_group") {
+                      const defaultOpen =
+                        Boolean(transcriptQuery.trim()) || transcriptFilter === "errors";
+                      const groupOpen = expandedGroups[entry.id] ?? defaultOpen;
+                      const hasErrors = entry.errorCount > 0;
+                      const toolNamesPreview = `${entry.toolNames.slice(0, 4).join(", ")}${
+                        entry.toolNames.length > 4 ? ` +${entry.toolNames.length - 4}` : ""
+                      }`;
+                      const endedLabel = entry.endedAt
+                        ? new Date(entry.endedAt).toLocaleTimeString()
+                        : "";
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`min-w-0 max-w-full overflow-hidden rounded-lg border text-xs ${
+                            hasErrors
+                              ? "border-danger/35 bg-danger-surface/35"
+                              : "border-border bg-code-bg"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedGroups((prev) => ({
+                                ...prev,
+                                [entry.id]: !(prev[entry.id] ?? defaultOpen),
+                              }))
+                            }
+                            className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2 text-left hover:bg-surface-hover/50"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 font-mono">
+                              {groupOpen ? (
+                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                              )}
+                              <Terminal className="h-3.5 w-3.5 shrink-0 text-info" />
+                              <span className="font-semibold text-ink">
+                                {entry.items.length} tool{" "}
+                                {entry.items.length === 1 ? "call" : "calls"}
+                              </span>
+                              {entry.runningCount > 0 && (
+                                <span className="rounded bg-warn-surface px-1.5 py-0.5 text-[10px] font-semibold text-warn">
+                                  {entry.runningCount} running
+                                </span>
+                              )}
+                              {entry.errorCount > 0 && (
+                                <span className="rounded bg-danger-surface px-1.5 py-0.5 text-[10px] font-semibold text-danger">
+                                  {entry.errorCount}{" "}
+                                  {entry.errorCount === 1 ? "error" : "errors"}
+                                </span>
+                              )}
+                              {toolNamesPreview && (
+                                <span className="truncate text-[11px] text-ink-muted">
+                                  · {toolNamesPreview}
+                                </span>
+                              )}
+                            </div>
+                            {endedLabel && (
+                              <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                                {endedLabel}
+                              </span>
+                            )}
+                          </button>
+
+                          {groupOpen && (
+                            <div className="min-w-0 border-t border-border-soft">
+                              <div className="flex flex-wrap items-center justify-between gap-2 bg-surface/65 px-3 py-1.5 text-[11px]">
+                                <span className="font-mono text-ink-muted">
+                                  {entry.items.length}{" "}
+                                  {entry.items.length === 1 ? "invocation" : "invocations"}
+                                </span>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedTools((prev) => {
+                                        const next = { ...prev };
+                                        for (const item of entry.items) next[item.id] = true;
+                                        return next;
+                                      })
+                                    }
+                                    className="font-semibold text-accent-ink hover:underline"
+                                  >
+                                    Expand all
+                                  </button>
+                                  <span className="text-border">·</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedTools((prev) => {
+                                        const next = { ...prev };
+                                        for (const item of entry.items) next[item.id] = false;
+                                        return next;
+                                      })
+                                    }
+                                    className="font-semibold text-ink-2 hover:underline"
+                                  >
+                                    Collapse all
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="divide-y divide-border-soft">
+                                {entry.items.map((item) => {
+                                  const itemOpen = expandedTools[item.id] ?? defaultOpen;
+                                  const statusBadge =
+                                    item.status === "error"
+                                      ? "border-danger/35 bg-danger-surface text-danger"
+                                      : item.status === "running"
+                                        ? "border-warn/35 bg-warn-surface text-warn"
+                                        : "border-accent/25 bg-accent-surface text-accent-ink";
+                                  const statusLabel =
+                                    item.status === "error"
+                                      ? "Error"
+                                      : item.status === "running"
+                                        ? "Running"
+                                        : "OK";
+
+                                  return (
+                                    <div key={item.id} className="min-w-0 bg-surface/40 px-3 py-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedTools((prev) => ({
+                                            ...prev,
+                                            [item.id]: !(prev[item.id] ?? defaultOpen),
+                                          }))
+                                        }
+                                        className="flex w-full min-w-0 items-center justify-between gap-2 text-left"
+                                      >
+                                        <div className="flex min-w-0 flex-1 items-center gap-2 font-mono">
+                                          {itemOpen ? (
+                                            <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" />
+                                          ) : (
+                                            <ChevronRight className="h-3 w-3 shrink-0 text-ink-muted" />
+                                          )}
+                                          <span className="truncate font-semibold text-ink">
+                                            {item.toolName}
+                                          </span>
+                                          <span
+                                            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${statusBadge}`}
+                                          >
+                                            {statusLabel}
+                                          </span>
+                                        </div>
+                                        <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                                          {new Date(
+                                            item.completedAt ?? item.createdAt,
+                                          ).toLocaleTimeString()}
+                                        </span>
+                                      </button>
+
+                                      {itemOpen && (
+                                        <div className="mt-2 min-w-0 space-y-2">
+                                          {item.toolInput &&
+                                            Object.keys(item.toolInput).length > 0 && (
+                                              <div className="min-w-0 space-y-1">
+                                                <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                                                  Input
+                                                </div>
+                                                <pre className="max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-info">
+                                                  {JSON.stringify(item.toolInput, null, 2)}
+                                                </pre>
+                                              </div>
+                                            )}
+
+                                          {item.resultContent !== undefined ? (
+                                            <div className="min-w-0 space-y-1">
+                                              <div
+                                                className={`font-mono text-[10px] font-semibold uppercase tracking-wider ${
+                                                  item.isError ? "text-danger" : "text-ink-muted"
+                                                }`}
+                                              >
+                                                {item.isError ? "Error Output" : "Output"}
+                                              </div>
+                                              <pre className="max-h-64 max-w-full overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-ink">
+                                                {item.resultContent || "(empty output)"}
+                                              </pre>
+                                            </div>
+                                          ) : (
+                                            item.callContent && (
+                                              <pre className="max-h-40 max-w-full overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-ink-2">
+                                                {item.callContent}
+                                              </pre>
+                                            )
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           )}
-                          <pre className="max-h-64 max-w-full overflow-auto whitespace-pre-wrap break-words rounded border border-border-soft bg-surface p-2 font-mono text-[11px] text-ink">
+                        </div>
+                      );
+                    }
+
+                    const m = entry.message;
+                    if (m.kind === "error" || m.isError) {
+                      return (
+                        <div
+                          key={m.id}
+                          className="min-w-0 max-w-full overflow-hidden rounded-xl border border-danger/35 bg-danger-surface px-3.5 py-2.5 text-xs text-danger"
+                        >
+                          <div className="flex items-center gap-2 font-bold">
+                            <AlertOctagon className="h-4 w-4 shrink-0" />
+                            <span>Error</span>
+                            <span className="ml-auto font-mono text-[10px] opacity-75">
+                              {new Date(m.createdAt).toLocaleTimeString()}
+                            </span>
+                          </div>
+                          <pre className="mt-1.5 max-w-full overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-xs text-ink">
                             {m.content}
                           </pre>
                         </div>
-                      )}
-                    </div>
-                  );
-                }
+                      );
+                    }
 
-                if (m.kind === "error" || m.isError) {
-                  const isAuthErr = /401|credential|authentication_error|api[_ ]key/i.test(m.content);
-                  return (
-                    <div
-                      key={m.id}
-                      className="min-w-0 max-w-full overflow-hidden rounded-xl border border-danger/35 bg-danger-surface px-3.5 py-2.5 text-xs text-danger"
-                    >
-                      <div className="flex items-center gap-2 font-bold">
-                        <AlertOctagon className="h-4 w-4 shrink-0" />
-                        <span>Error</span>
-                        <span className="ml-auto font-mono text-[10px] opacity-75">
-                          {new Date(m.createdAt).toLocaleTimeString()}
-                        </span>
+                    const isUser = m.role === "user";
+                    const isNotice = m.role === "system";
+                    return (
+                      <div
+                        key={m.id}
+                        className={`min-w-0 max-w-full overflow-hidden rounded-xl px-3.5 py-2.5 text-sm shadow-xs ${
+                          isUser
+                            ? "ml-6 border border-accent/25 bg-accent-surface text-ink"
+                            : isNotice
+                              ? "border border-border-soft bg-sidebar/60 font-mono text-xs text-ink-muted"
+                              : "border border-border bg-surface text-ink"
+                        }`}
+                      >
+                        <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+                          <span>{m.role}</span>
+                          <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
+                        </div>
+                        {m.role === "assistant" ? (
+                          <MarkdownContent text={m.content} />
+                        ) : (
+                          <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+                            {m.content}
+                          </div>
+                        )}
                       </div>
-                      <pre className="mt-1.5 max-w-full overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-xs text-ink">
-                        {m.content}
-                      </pre>
-                      {isAuthErr && (
-                        <div className="mt-2 rounded border border-warn/30 bg-warn-surface px-2.5 py-1.5 text-[11px] text-warn">
-                          Tip: Pick a different working model in the header dropdown above (e.g.{" "}
-                          <code>openai-codex/...</code> or spawn a <code>pi</code> session), or refresh your provider credentials.
+                    );
+                  })
+                )}
+
+                {activeDelta &&
+                  (activeDelta.thinking || activeDelta.text) &&
+                  (transcriptFilter === "all" || transcriptFilter === "assistant") &&
+                  (!transcriptQuery.trim() ||
+                    `${activeDelta.thinking}\n${activeDelta.text}`
+                      .toLowerCase()
+                      .includes(transcriptQuery.trim().toLowerCase())) && (
+                    <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-sm shadow-xs">
+                      {activeDelta.thinking && (
+                        <div className="max-w-full overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded border border-border-soft bg-code-bg p-2 font-mono text-xs text-ink-muted">
+                          {activeDelta.thinking}
+                        </div>
+                      )}
+                      {activeDelta.text && (
+                        <div className="min-w-0 max-w-full">
+                          <MarkdownContent text={activeDelta.text} />
+                          <span className="mt-1 inline-block h-3 w-1.5 animate-pulse bg-accent" />
                         </div>
                       )}
                     </div>
-                  );
-                }
-
-                const isUser = m.role === "user";
-                const isNotice = m.role === "system";
-                return (
-                  <div
-                    key={m.id}
-                    className={`min-w-0 max-w-full overflow-hidden rounded-xl px-3.5 py-2.5 text-sm shadow-xs ${
-                      isUser
-                        ? "ml-6 border border-accent/25 bg-accent-surface text-ink"
-                        : isNotice
-                          ? "border border-border-soft bg-sidebar/60 font-mono text-xs text-ink-muted"
-                          : "border border-border bg-surface text-ink"
-                    }`}
-                  >
-                    <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-                      <span>{m.role}</span>
-                      <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
-                    </div>
-                    {m.role === "assistant" ? (
-                      <MarkdownContent text={m.content} />
-                    ) : (
-                      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">{m.content}</div>
-                    )}
-                  </div>
-                );
-              })}
-
-              {activeDelta && (activeDelta.thinking || activeDelta.text) && (
-                <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-sm shadow-xs">
-                  {activeDelta.thinking && (
-                    <div className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded border border-border-soft bg-code-bg p-2 font-mono text-xs text-ink-muted">
-                      {activeDelta.thinking}
-                    </div>
                   )}
-                  {activeDelta.text && (
-                    <div className="min-w-0 max-w-full">
-                      <MarkdownContent text={activeDelta.text} />
-                      <span className="mt-1 inline-block h-3 w-1.5 animate-pulse bg-accent" />
-                    </div>
-                  )}
-                </div>
+                <div ref={feedEndRef} />
+              </div>
+
+              {hasNewOutput && !isNearBottom && (
+                <button
+                  type="button"
+                  onClick={handleJumpToLatest}
+                  className="absolute bottom-3 right-4 inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-surface-raised px-3 py-1.5 text-xs font-semibold text-accent-ink shadow-md hover:bg-surface-hover"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                  Jump to latest
+                </button>
               )}
-              <div ref={feedEndRef} />
             </div>
 
             {errorMsg && (
