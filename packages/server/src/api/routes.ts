@@ -11,6 +11,7 @@ import {
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
   type FindingConfidence,
+  type FindingReviewState,
   type FindingSeverity,
   type FindingStatus,
   type MachineKind,
@@ -451,13 +452,27 @@ export function createHttpHandler(deps: RouteDeps) {
             tags?: string[];
             assetIds?: string[];
             evidenceIds?: string[];
+            reviewState?: FindingReviewState;
+            reviewRationale?: string;
+            reviewedBy?: string;
+            reviewedAt?: string;
             createdBySessionId?: string;
           }>(req);
           if (!body.title) return errJson("title is required");
+          const createdBySessionId = body.createdBySessionId ?? sessionCtx?.sessionId;
+          const isAgentCreated = Boolean(sessionCtx || createdBySessionId);
+          if (isAgentCreated && body.reviewState !== undefined) {
+            return errJson("Forbidden: agents cannot make human review decisions", 403);
+          }
+          const { reviewState, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingInput } = body;
           const res = stores.addFinding(engId, {
-            ...body,
+            ...findingInput,
             title: body.title,
-            createdBySessionId: body.createdBySessionId ?? sessionCtx?.sessionId,
+            createdBySessionId,
+            reviewState: isAgentCreated ? "needs_review" : reviewState ?? "approved",
+            ...(isAgentCreated
+              ? {}
+              : { reviewedBy: principal!.label, reviewedAt: new Date().toISOString() }),
           });
           wsHub.broadcast({ type: "finding.upserted", finding: res.finding });
           return json(res, 201);
@@ -468,7 +483,17 @@ export function createHttpHandler(deps: RouteDeps) {
           const fId = decodeURIComponent(findingIdMatch[1]!);
           if (method === "PATCH") {
             const body = await readJsonBody<Record<string, unknown>>(req);
-            const finding = stores.updateFinding(fId, body);
+            if (sessionCtx && body.reviewState !== undefined) {
+              return errJson("Forbidden: session tokens cannot make human review decisions", 403);
+            }
+            const { reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingPatch } = body;
+            const reviewRequested = body.reviewState !== undefined;
+            const finding = stores.updateFinding(fId, {
+              ...findingPatch,
+              ...(principal && reviewRequested
+                ? { reviewedBy: principal.label, reviewedAt: new Date().toISOString() }
+                : {}),
+            });
             if (!finding) return errJson("Finding not found", 404);
             wsHub.broadcast({ type: "finding.upserted", finding });
             return json({ finding });

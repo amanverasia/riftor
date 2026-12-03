@@ -26,6 +26,7 @@ import {
   type ExplorationNodeStatus,
   type Finding,
   type FindingConfidence,
+  type FindingReviewState,
   type FindingSeverity,
   type FindingStatus,
   type Machine,
@@ -524,6 +525,10 @@ export class RiftorStores {
       tags?: string[];
       assetIds?: string[];
       evidenceIds?: string[];
+      reviewState?: FindingReviewState;
+      reviewRationale?: string;
+      reviewedBy?: string;
+      reviewedAt?: string;
       createdBySessionId?: string;
     },
   ): { finding: Finding; possibleDuplicates: Finding[] } {
@@ -545,8 +550,8 @@ export class RiftorStores {
 
     this.db
       .query(
-        `INSERT INTO findings (id, engagement_id, number, title, severity, confidence, status, description, endpoint, steps_json, impact, remediation, cvss, cwe, references_json, tags_json, asset_ids_json, evidence_ids_json, created_by_session_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO findings (id, engagement_id, number, title, severity, confidence, status, description, endpoint, steps_json, impact, remediation, cvss, cwe, references_json, tags_json, asset_ids_json, evidence_ids_json, review_state, review_rationale, reviewed_by, reviewed_at, created_by_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -567,6 +572,10 @@ export class RiftorStores {
         JSON.stringify(input.tags ?? []),
         JSON.stringify(input.assetIds ?? []),
         JSON.stringify(input.evidenceIds ?? []),
+        input.reviewState ?? "needs_review",
+        input.reviewRationale ?? null,
+        input.reviewedBy ?? null,
+        input.reviewedAt ?? null,
         input.createdBySessionId ?? null,
         ts,
         ts,
@@ -594,6 +603,10 @@ export class RiftorStores {
       tags: string[];
       assetIds: string[];
       evidenceIds: string[];
+      reviewState: FindingReviewState;
+      reviewRationale: string;
+      reviewedBy: string;
+      reviewedAt: string;
     }>,
   ): Finding | null {
     const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown> | null;
@@ -601,7 +614,7 @@ export class RiftorStores {
     const cur = this.mapFinding(row);
     this.db
       .query(
-        `UPDATE findings SET title = ?, severity = ?, confidence = ?, status = ?, description = ?, endpoint = ?, steps_json = ?, impact = ?, remediation = ?, cvss = ?, cwe = ?, references_json = ?, tags_json = ?, asset_ids_json = ?, evidence_ids_json = ?, updated_at = ?
+        `UPDATE findings SET title = ?, severity = ?, confidence = ?, status = ?, description = ?, endpoint = ?, steps_json = ?, impact = ?, remediation = ?, cvss = ?, cwe = ?, references_json = ?, tags_json = ?, asset_ids_json = ?, evidence_ids_json = ?, review_state = ?, review_rationale = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -620,6 +633,10 @@ export class RiftorStores {
         JSON.stringify(patch.tags ?? cur.tags),
         JSON.stringify(patch.assetIds ?? cur.assetIds),
         JSON.stringify(patch.evidenceIds ?? cur.evidenceIds),
+        patch.reviewState ?? cur.reviewState ?? "needs_review",
+        patch.reviewRationale ?? cur.reviewRationale ?? null,
+        patch.reviewedBy ?? cur.reviewedBy ?? null,
+        patch.reviewedAt ?? cur.reviewedAt ?? null,
         nowIso(),
         findingId,
       );
@@ -652,6 +669,10 @@ export class RiftorStores {
       tags: parseJson<string[]>(String(r.tags_json), []),
       assetIds: parseJson<string[]>(String(r.asset_ids_json), []),
       evidenceIds: parseJson<string[]>(String(r.evidence_ids_json), []),
+      reviewState: String(r.review_state ?? "needs_review") as FindingReviewState,
+      reviewRationale: r.review_rationale ? String(r.review_rationale) : undefined,
+      reviewedBy: r.reviewed_by ? String(r.reviewed_by) : undefined,
+      reviewedAt: r.reviewed_at ? String(r.reviewed_at) : undefined,
       createdBySessionId: r.created_by_session_id ? String(r.created_by_session_id) : undefined,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),

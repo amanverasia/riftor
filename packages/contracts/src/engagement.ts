@@ -96,6 +96,7 @@ export type FindingStatus =
   | "wontfix"
   | "fixed"
   | "accepted";
+export type FindingReviewState = "needs_review" | "approved" | "rejected" | "needs_more_evidence";
 
 export interface Finding {
   id: string;
@@ -116,6 +117,10 @@ export interface Finding {
   tags: string[];
   assetIds: string[];
   evidenceIds: string[];
+  reviewState?: FindingReviewState;
+  reviewRationale?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   createdBySessionId?: string;
   createdAt: string;
   updatedAt: string;

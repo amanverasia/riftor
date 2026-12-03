@@ -212,4 +212,17 @@ export function migrateSchema(db: Database): void {
   if (!sessionCols.some((c) => c.name === "session_dir")) {
     db.exec("ALTER TABLE sessions ADD COLUMN session_dir TEXT;");
   }
+
+  const findingCols = db.query("PRAGMA table_info(findings)").all() as Array<{ name: string }>;
+  const findingMigrations: Array<[string, string]> = [
+    ["review_state", "ALTER TABLE findings ADD COLUMN review_state TEXT NOT NULL DEFAULT 'needs_review'"],
+    ["review_rationale", "ALTER TABLE findings ADD COLUMN review_rationale TEXT"],
+    ["reviewed_by", "ALTER TABLE findings ADD COLUMN reviewed_by TEXT"],
+    ["reviewed_at", "ALTER TABLE findings ADD COLUMN reviewed_at TEXT"],
+  ];
+  for (const [column, migration] of findingMigrations) {
+    if (!findingCols.some((c) => c.name === column)) {
+      db.exec(migration);
+    }
+  }
 }
