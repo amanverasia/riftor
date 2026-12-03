@@ -18,6 +18,7 @@ export interface AgentSession {
   model?: string;
   thinkingLevel?: string;
   workdir: string;
+  sessionDir?: string;
   status: SessionStatus;
   statusDetail?: string;
   parentSessionId?: string;
@@ -25,6 +26,13 @@ export interface AgentSession {
   costUsd: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AvailableModel {
+  provider: string;
+  id: string;
+  name?: string;
+  reasoning?: boolean;
 }
 
 export type SessionMessageRole = "user" | "assistant" | "tool" | "system";

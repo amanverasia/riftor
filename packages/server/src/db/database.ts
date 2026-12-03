@@ -140,6 +140,7 @@ export function migrateSchema(db: Database): void {
       model TEXT,
       thinking_level TEXT,
       workdir TEXT NOT NULL,
+      session_dir TEXT,
       status TEXT NOT NULL,
       status_detail TEXT,
       parent_session_id TEXT,
@@ -180,5 +181,23 @@ export function migrateSchema(db: Database): void {
       created_at TEXT NOT NULL,
       resolved_at TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS access_tokens (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      role TEXT NOT NULL,
+      engagement_id TEXT,
+      token_hash TEXT NOT NULL UNIQUE,
+      token_prefix TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT,
+      last_used_at TEXT,
+      revoked_at TEXT
+    );
   `);
+
+  const sessionCols = db.query("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;
+  if (!sessionCols.some((c) => c.name === "session_dir")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN session_dir TEXT;");
+  }
 }

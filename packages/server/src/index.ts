@@ -1,4 +1,5 @@
-import { WsHub } from "./api/wsHub.ts";
+import { isTailscaleOrLoopbackIp, type BindMode } from "@riftor/contracts";
+import { WsHub, type WsClientData } from "./api/wsHub.ts";
 import { createHttpHandler, extractBearerToken } from "./api/routes.ts";
 import { CaidoClient } from "./caido/caidoClient.ts";
 import { loadConfig, loadSecrets, type RiftorConfig } from "./config.ts";
@@ -12,6 +13,7 @@ import { probeLocalMachine } from "./runtime/sshTransport.ts";
 export * from "./config.ts";
 export * from "./db/database.ts";
 export * from "./db/stores.ts";
+export * from "./network/tailscale.ts";
 export * from "./security/policy.ts";
 export * from "./security/reports.ts";
 export * from "./security/scopeParser.ts";
@@ -36,11 +38,21 @@ export interface RiftorServerHandle {
 }
 
 export async function startRiftorServer(
-  overrides: Partial<{ dataDir: string; host: string; port: number; authToken: string; dbPath: string }> = {},
+  overrides: Partial<{
+    dataDir: string;
+    host: string;
+    port: number;
+    authToken: string;
+    dbPath: string;
+    tailscale: boolean;
+    bindMode: BindMode;
+  }> = {},
 ): Promise<RiftorServerHandle> {
   const config = loadConfig(overrides);
   const db = openDatabase(config.dbPath);
   const stores = new RiftorStores(db, config.dataDir);
+  stores.reconcileStaleOnStartup();
+
   const wsHub = new WsHub();
 
   const localCaps = await probeLocalMachine();
@@ -66,32 +78,55 @@ export async function startRiftorServer(
     caido,
   });
 
-  const server = Bun.serve({
+  const server = Bun.serve<WsClientData>({
     hostname: config.host,
     port: config.port,
     async fetch(req, srv) {
+      const clientIp = srv.requestIP(req)?.address || "";
+      if (config.bindMode === "tailscale" && clientIp && !isTailscaleOrLoopbackIp(clientIp)) {
+        return new Response("Forbidden: Tailscale/loopback access only", { status: 403 });
+      }
+
       const url = new URL(req.url);
       if (url.pathname === "/ws") {
         const token = extractBearerToken(req, url);
-        if (!token || token !== config.authToken) {
+        if (!token) return new Response("Unauthorized", { status: 401 });
+
+        const principal =
+          token === config.authToken
+            ? { isMaster: true, role: "admin" as const, label: "Operator (Master)" }
+            : stores.verifyAccessToken(token);
+
+        if (!principal) {
           return new Response("Unauthorized", { status: 401 });
         }
-        const ok = srv.upgrade(req);
+
+        const ok = srv.upgrade(req, { data: { principal } });
         if (ok) return undefined;
         return new Response("WebSocket upgrade failed", { status: 400 });
       }
-      return await httpHandler(req);
+
+      return await httpHandler(req, clientIp);
     },
     websocket: {
       open(ws) {
         wsHub.add(ws);
+        const scopedEng = ws.data?.principal?.engagementId;
+        const engagements = scopedEng
+          ? stores.listEngagements().filter((e) => e.id === scopedEng)
+          : stores.listEngagements();
+        const sessions = scopedEng ? stores.listSessions(scopedEng) : stores.listSessions();
+        const approvals = scopedEng
+          ? stores.listApprovals().filter((a) => a.engagementId === scopedEng)
+          : stores.listApprovals();
+
         ws.send(
           JSON.stringify({
             type: "snapshot",
-            engagements: stores.listEngagements(),
+            engagements,
             machines: stores.listMachines(),
-            sessions: stores.listSessions(),
-            approvals: stores.listApprovals(),
+            sessions,
+            approvals,
           }),
         );
       },
@@ -105,6 +140,7 @@ export async function startRiftorServer(
   });
 
   const boundPort = server.port ?? config.port;
+  config.port = boundPort;
   sessionManager.setServerPort(boundPort);
 
   const stop = () => {

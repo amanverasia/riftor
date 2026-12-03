@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import type { BindMode } from "@riftor/contracts";
 
 export interface RiftorSecrets {
   caidoUrl?: string;
@@ -15,6 +16,7 @@ export interface RiftorConfig {
   dbPath: string;
   host: string;
   port: number;
+  bindMode: BindMode;
   authToken: string;
   extensionBundlePath: string;
   webDistPath: string;
@@ -33,7 +35,17 @@ function ensurePrivateFile(path: string, content: string) {
   }
 }
 
-export function loadConfig(overrides: Partial<{ dataDir: string; host: string; port: number; authToken: string; dbPath: string }> = {}): RiftorConfig {
+export function loadConfig(
+  overrides: Partial<{
+    dataDir: string;
+    host: string;
+    port: number;
+    authToken: string;
+    dbPath: string;
+    tailscale: boolean;
+    bindMode: BindMode;
+  }> = {},
+): RiftorConfig {
   const dataDir = resolve(overrides.dataDir || process.env.RIFTOR_DATA_DIR || join(homedir(), ".riftor"));
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
@@ -63,11 +75,23 @@ export function loadConfig(overrides: Partial<{ dataDir: string; host: string; p
     process.env.RIFTOR_WEB_DIST || join(repoRoot, "packages/web/dist"),
   );
 
+  const envTailscale = process.env.RIFTOR_TAILSCALE === "1" || process.env.RIFTOR_TAILSCALE === "true";
+  const wantTailscale = Boolean(overrides.tailscale || envTailscale || overrides.bindMode === "tailscale");
+  const rawHost = overrides.host || process.env.RIFTOR_HOST || (wantTailscale ? "0.0.0.0" : "127.0.0.1");
+  const bindMode: BindMode =
+    overrides.bindMode ??
+    (wantTailscale
+      ? "tailscale"
+      : rawHost === "127.0.0.1" || rawHost === "localhost" || rawHost === "::1"
+        ? "loopback"
+        : "all");
+
   return {
     dataDir,
     dbPath: overrides.dbPath || process.env.RIFTOR_DB_PATH || join(dataDir, "riftor.db"),
-    host: overrides.host || process.env.RIFTOR_HOST || "127.0.0.1",
+    host: rawHost,
     port: overrides.port ?? Number(process.env.RIFTOR_PORT || 4777),
+    bindMode,
     authToken: token,
     extensionBundlePath,
     webDistPath,

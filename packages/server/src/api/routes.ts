@@ -2,9 +2,11 @@ import { existsSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import {
   evaluateScopeHost,
+  type AccessRole,
   type AgentRole,
   type AssetCoverageStatus,
   type AssetKind,
+  type AuthPrincipal,
   type EvidenceKind,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
@@ -20,6 +22,7 @@ import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
+import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscale.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
@@ -92,13 +95,13 @@ function serveStaticFile(webDistPath: string, pathname: string): Response {
 export function createHttpHandler(deps: RouteDeps) {
   const { config, stores, wsHub, sessionManager, orchestrator, mcpServer, caido } = deps;
 
-  return async function handleRequest(req: Request): Promise<Response> {
+  return async function handleRequest(req: Request, _clientIp = ""): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     const method = req.method.toUpperCase();
 
     if (path === "/api/health" && method === "GET") {
-      return json({ ok: true, service: "riftor", version: "1.0.0" });
+      return json({ ok: true, service: "riftor", version: "1.0.0", bindMode: config.bindMode });
     }
 
     const isApi = path.startsWith("/api/") || path === "/mcp";
@@ -107,17 +110,30 @@ export function createHttpHandler(deps: RouteDeps) {
     }
 
     const token = extractBearerToken(req, url);
-    const isMaster = Boolean(token && token === config.authToken);
-    const sessionCtx: SessionTokenContext | null = !isMaster && token ? sessionManager.verifySessionToken(token) : null;
+    if (!token) {
+      return errJson("Unauthorized", 401);
+    }
 
-    if (!isMaster && !sessionCtx) {
+    let principal: AuthPrincipal | null = null;
+    let sessionCtx: SessionTokenContext | null = null;
+
+    if (token === config.authToken) {
+      principal = { isMaster: true, role: "admin", label: "Operator (Master)" };
+    } else {
+      principal = stores.verifyAccessToken(token);
+      if (!principal) {
+        sessionCtx = sessionManager.verifySessionToken(token);
+      }
+    }
+
+    if (!principal && !sessionCtx) {
       return errJson("Unauthorized", 401);
     }
 
     // Session-scoped tokens can only touch their own engagement or /api/agent/* or /mcp
-    if (sessionCtx && !isMaster) {
+    if (sessionCtx && !principal) {
       const engMatch = path.match(/^\/api\/engagements\/([^/]+)/);
-      if (engMatch && engMatch[1] !== sessionCtx.engagementId) {
+      if (engMatch && decodeURIComponent(engMatch[1]!) !== sessionCtx.engagementId) {
         return errJson("Forbidden: token scoped to another engagement", 403);
       }
       if (!engMatch && !path.startsWith("/api/agent/") && path !== "/mcp") {
@@ -125,7 +141,98 @@ export function createHttpHandler(deps: RouteDeps) {
       }
     }
 
+    // User-scoped RBAC (viewer / operator / admin)
+    if (principal) {
+      if (principal.engagementId) {
+        if (path === "/mcp") {
+          return errJson("Forbidden: engagement-scoped token cannot access global /mcp", 403);
+        }
+        const engMatch = path.match(/^\/api\/engagements\/([^/]+)/);
+        if (engMatch && decodeURIComponent(engMatch[1]!) !== principal.engagementId) {
+          return errJson("Forbidden: token restricted to another engagement", 403);
+        }
+      }
+
+      if (principal.role === "viewer") {
+        const isSafeRead =
+          method === "GET" ||
+          /^\/api\/engagements\/[^/]+\/scope\/check$/.test(path);
+        if (!isSafeRead) {
+          return errJson("Forbidden: viewer token is read-only", 403);
+        }
+      }
+
+      const isAdminOnlyPath =
+        path.startsWith("/api/access/") ||
+        path === "/api/tailscale/serve" ||
+        path === "/api/secrets" ||
+        path === "/api/caido/config" ||
+        (path === "/api/machines" && method === "POST") ||
+        (/^\/api\/machines\/[^/]+$/.test(path) && method === "DELETE") ||
+        (path === "/api/engagements" && method === "POST" && Boolean(principal.engagementId));
+      if (isAdminOnlyPath && principal.role !== "admin") {
+        return errJson("Forbidden: admin role required", 403);
+      }
+    }
+
     try {
+      // ── Auth identity ──
+      if (path === "/api/auth/me" && method === "GET") {
+        return json({
+          principal: principal ?? {
+            isMaster: false,
+            role: "operator",
+            label: `Session ${sessionCtx?.sessionId}`,
+            engagementId: sessionCtx?.engagementId,
+          },
+        });
+      }
+
+      // ── Tailscale status & serve ──
+      if (path === "/api/tailscale/status" && method === "GET") {
+        const status = await getTailscaleStatus(config.port, config.bindMode);
+        return json(status);
+      }
+      if (path === "/api/tailscale/serve" && method === "POST") {
+        const body = await readJsonBody<{ enable?: boolean; httpsPort?: number }>(req);
+        const res = await configureTailscaleServe(
+          config.port,
+          Boolean(body.enable),
+          config.bindMode,
+          body.httpsPort ?? 443,
+        );
+        return json(res, res.ok ? 200 : 400);
+      }
+
+      // ── Access Tokens ──
+      if (path === "/api/access/tokens" && method === "GET") {
+        return json({ tokens: stores.listAccessTokens() });
+      }
+      if (path === "/api/access/tokens" && method === "POST") {
+        const body = await readJsonBody<{
+          label?: string;
+          role?: AccessRole;
+          engagementId?: string;
+          expiresInHours?: number;
+        }>(req);
+        const role: AccessRole =
+          body.role === "admin" || body.role === "viewer" ? body.role : "operator";
+        const created = stores.createAccessToken({
+          label: body.label || "tailscale-user",
+          role,
+          engagementId: body.engagementId || undefined,
+          expiresInHours: body.expiresInHours,
+        });
+        return json(created, 201);
+      }
+      const tokDelMatch = path.match(/^\/api\/access\/tokens\/([^/]+)$/);
+      if (tokDelMatch && method === "DELETE") {
+        if (!stores.revokeAccessToken(decodeURIComponent(tokDelMatch[1]!))) {
+          return errJson("Token not found or already revoked", 404);
+        }
+        return json({ ok: true });
+      }
+
       // ── MCP Endpoint ──
       if (path === "/mcp" && method === "POST") {
         const body = await readJsonBody(req);
@@ -136,11 +243,19 @@ export function createHttpHandler(deps: RouteDeps) {
 
       // ── Snapshot / State ──
       if (path === "/api/state" && method === "GET") {
+        const scopedEng = principal?.engagementId ?? sessionCtx?.engagementId;
+        const engagements = scopedEng
+          ? stores.listEngagements().filter((e) => e.id === scopedEng)
+          : stores.listEngagements();
+        const sessions = scopedEng ? stores.listSessions(scopedEng) : stores.listSessions();
+        const approvals = scopedEng
+          ? stores.listApprovals().filter((a) => a.engagementId === scopedEng)
+          : stores.listApprovals();
         return json({
-          engagements: stores.listEngagements(),
+          engagements,
           machines: stores.listMachines(),
-          sessions: stores.listSessions(),
-          approvals: stores.listApprovals(),
+          sessions,
+          approvals,
         });
       }
 
@@ -152,7 +267,11 @@ export function createHttpHandler(deps: RouteDeps) {
 
       // ── Engagements ──
       if (path === "/api/engagements" && method === "GET") {
-        return json({ engagements: stores.listEngagements() });
+        const scopedEng = principal?.engagementId ?? sessionCtx?.engagementId;
+        const engagements = scopedEng
+          ? stores.listEngagements().filter((e) => e.id === scopedEng)
+          : stores.listEngagements();
+        return json({ engagements });
       }
       if (path === "/api/engagements" && method === "POST") {
         const body = await readJsonBody<{
@@ -431,6 +550,7 @@ export function createHttpHandler(deps: RouteDeps) {
             autonomous?: boolean;
             machineId?: string;
             provider?: ProviderKind;
+            model?: string;
             customInstructions?: string;
           }>(req);
           if (body.autonomous && body.goal) {
@@ -439,6 +559,7 @@ export function createHttpHandler(deps: RouteDeps) {
               goal: body.goal,
               machineId: body.machineId,
               provider: body.provider,
+              model: body.model,
             });
             return json(res, 201);
           }
@@ -448,6 +569,7 @@ export function createHttpHandler(deps: RouteDeps) {
             scanType: body.scanType ?? "baseline",
             machineId: body.machineId,
             provider: body.provider,
+            model: body.model,
             customInstructions: body.customInstructions,
           });
           return json(res, 201);
@@ -536,14 +658,16 @@ export function createHttpHandler(deps: RouteDeps) {
 
         if (sub === "models" && method === "GET") {
           const provider = (url.searchParams.get("provider") || "omp") as ProviderKind;
-          const models = await sessionManager.listModelsForMachine(mId, provider);
+          const refresh = url.searchParams.get("refresh") === "1";
+          const models = await sessionManager.listModelsForMachine(mId, provider, refresh);
           return json({ models });
         }
       }
 
       // ── Sessions ──
       if (path === "/api/sessions" && method === "GET") {
-        const engId = url.searchParams.get("engagementId") || undefined;
+        const scopedEng = principal?.engagementId ?? sessionCtx?.engagementId;
+        const engId = scopedEng || url.searchParams.get("engagementId") || undefined;
         return json({ sessions: stores.listSessions(engId) });
       }
       if (path === "/api/sessions" && method === "POST") {
@@ -559,6 +683,9 @@ export function createHttpHandler(deps: RouteDeps) {
           initialPrompt?: string;
         }>(req);
         if (!body.engagementId) return errJson("engagementId is required");
+        if (principal?.engagementId && body.engagementId !== principal.engagementId) {
+          return errJson("Forbidden: token restricted to another engagement", 403);
+        }
         const session = await sessionManager.createSession({
           engagementId: body.engagementId,
           machineId: body.machineId,
@@ -579,9 +706,32 @@ export function createHttpHandler(deps: RouteDeps) {
         const sub = sesMatch[2] || "";
         const session = stores.getSession(sId);
         if (!session) return errJson("Session not found", 404);
+        if (principal?.engagementId && session.engagementId !== principal.engagementId) {
+          return errJson("Forbidden: session belongs to another engagement", 403);
+        }
 
         if (sub === "messages" && method === "GET") {
           return json({ messages: stores.listSessionMessages(sId) });
+        }
+        if (sub === "models" && method === "GET") {
+          const models = await sessionManager.listModels(sId);
+          return json({ models });
+        }
+        if (sub === "resume" && method === "POST") {
+          const resumed = await sessionManager.resumeSession(sId);
+          return json({ session: resumed });
+        }
+        if (sub === "model" && method === "POST") {
+          const body = await readJsonBody<{ provider?: string; modelId?: string }>(req);
+          if (!body.provider || !body.modelId) return errJson("provider and modelId are required");
+          const updated = await sessionManager.setSessionModel(sId, body.provider, body.modelId);
+          return json({ session: updated });
+        }
+        if (sub === "thinking" && method === "POST") {
+          const body = await readJsonBody<{ level?: string }>(req);
+          if (!body.level) return errJson("level is required");
+          const updated = await sessionManager.setSessionThinkingLevel(sId, body.level);
+          return json({ session: updated });
         }
         if (sub === "prompt" && method === "POST") {
           const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
@@ -607,12 +757,20 @@ export function createHttpHandler(deps: RouteDeps) {
       // ── Approvals ──
       if (path === "/api/approvals" && method === "GET") {
         const status = url.searchParams.get("status") as "pending" | "approved" | "denied" | undefined;
-        return json({ approvals: stores.listApprovals(status) });
+        const scopedEng = principal?.engagementId ?? sessionCtx?.engagementId;
+        const list = stores.listApprovals(status);
+        return json({ approvals: scopedEng ? list.filter((a) => a.engagementId === scopedEng) : list });
       }
       const aprMatch = path.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
       if (aprMatch && method === "POST") {
+        const aprId = decodeURIComponent(aprMatch[1]!);
+        const existing = stores.getApproval(aprId);
+        if (!existing) return errJson("Approval not found", 404);
+        if (principal?.engagementId && existing.engagementId !== principal.engagementId) {
+          return errJson("Forbidden: approval belongs to another engagement", 403);
+        }
         const body = await readJsonBody<{ approved?: boolean; value?: string; note?: string }>(req);
-        const approval = sessionManager.resolveApproval(decodeURIComponent(aprMatch[1]!), {
+        const approval = sessionManager.resolveApproval(aprId, {
           approved: Boolean(body.approved),
           value: body.value,
           note: body.note,
