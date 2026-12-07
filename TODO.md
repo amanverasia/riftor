@@ -1,16 +1,16 @@
 # Riftor product backlog
 
-Notes from a source comparison with NeuroSploit. The proposed order puts Mission Control and the finding review workflow in the same first release. Operators should be able to see what needs attention, open the evidence behind a finding, and hand off a redacted report.
+Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline) and `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging) have landed on `main`. See **Next · v1.2 backlog** below for upcoming work.
 
-## What the comparison showed
+## What the comparison showed (`ee560d4` baseline)
 
 | Area | NeuroSploit | Riftor today |
 | --- | --- | --- |
 | Architecture | A Rust assessment engine owns the run. The Node web console launches the CLI and streams events. | A TypeScript/Bun control plane manages `omp`, `pi`, and ACP sessions locally and across machines via an outbound relay or SSH. |
 | Planning and state | Persistent planner, specialist workers, dependency tracking, and resumable graph state. | Planner and worker roles, resumable sessions, Asset and Exploration graphs, and an OWASP checklist. |
-| Evidence and review | Evidence provenance on findings, with a reason when a finding needs human review. | Findings already link HTTP and Caido receipts. The evidence chain verifies record integrity. The finding model stores confidence and status. |
-| Operator experience | Guided setup and plan review, searchable run history, and collapsible transcripts. | Engagement overview, fleet health, active sessions, approvals, and engagement-scoped Tailnet access. |
-| Reports | HTML, PDF, Markdown, and SARIF with dedicated report redaction. | Markdown, HackerOne, JSON, and SARIF. The Markdown report shows severity totals and lists findings together with their status. |
+| Evidence and review | Evidence provenance on findings, with a reason when a finding needs human review. | Findings link HTTP and Caido receipts with provenance metadata, side-by-side comparison, SHA-256 chain integrity, and independent human `reviewState`. |
+| Operator experience | Guided setup and plan review, searchable run history, and collapsible transcripts. | Attention queue, guided setup wizard with readiness & expiry diagnostics, searchable activity timeline, grouped Ops transcripts, webhooks, and Tailnet RBAC. |
+| Reports | HTML, PDF, Markdown, and SARIF with dedicated report redaction. | Default-on redacted Markdown, HackerOne, JSON, SARIF 2.1.0, self-contained HTML, and zero-dependency PDF 1.4 with in-UI preview. |
 
 Riftor's fleet and shared engagement state give Mission Control a distinct job. It needs to make work across machines understandable to the next operator. The most relevant NeuroSploit patterns are the guided setup, the searchable work history, the finding evidence view, and the redaction layer.
 
@@ -49,3 +49,32 @@ Start with [OpsConsole](packages/web/src/components/OpsConsole.tsx), [MachinesVi
 - [x] Measure time to first successful session, time to locate and review a finding, and time to produce a shareable report. Use the same sample and record a baseline before the dashboard changes.
 
 Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source and documentation comparison. NeuroSploit's [benchmark notes](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/BENCHMARK.md) describe a capability comparison rather than measured head-to-head performance.
+
+## v1.1 · Archives, webhooks, guardrails, MCP & packaging
+
+- [x] **Portable engagement archives.** Export and import chain-verified JSON archives (`GET /api/engagements/:id/archive`, `POST /api/engagements/import`, `riftor engagements export|import`, and Settings UI), preserving mixed `v1 + v2` SHA-256 chains across instances and cleanly remapping/rehashing on same-instance re-import.
+- [x] **Out-of-band webhook alerts.** Dispatch Slack, Discord, ntfy, and generic JSON alerts for pending approvals, new Critical/High findings, offline workers, and budget breaches, with secret isolation in `~/.riftor/secrets.json` (`0600`) and `POST /api/notifications/test`.
+- [x] **Budget guardrails in Mission Control.** Surface `Budget 80%+` warnings and `Budget Exceeded` critical alerts in the Attention Queue against engagement `budgetUsd`.
+- [x] **Expanded `/mcp` server and bundle code-splitting.** Expand `/mcp` from 6 to 12 tools (enforcing `needs_review` and always-redacted report exports) and split secondary web views + `OrchestrationMap` via `React.lazy` / `Suspense`.
+- [x] **Standalone binary packaging & release workflow.** Add executable-adjacent asset resolution, `scripts/build-binaries.ts` (`bun run build:binary`), and `.github/workflows/release.yml` for Linux/macOS standalone tarballs.
+
+## Next · v1.2 backlog
+
+### P0 · Release verification & field dogfooding
+
+- [x] **Fix release asset upload without `.git` checkout.** Pass `--repo "${GITHUB_REPOSITORY}"` to `gh release view|create|upload` in `.github/workflows/release.yml` so the `publish` job succeeds after downloading workflow artifacts.
+- [ ] **Publish standalone release tarballs & clean up old pre-release.** Re-run release packaging on the next patch/minor tag (`v1.1.1` or `v1.2.0`) so `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, and `SHA256SUMS.txt` attach cleanly to GitHub Releases; archive or delete the stale pre-monorepo `v5.0.0-alpha.0` pre-release.
+- [ ] **Dogfood `v1.1` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, finding review, and HTML/PDF handoff, capturing real-world friction.
+
+### P1 · Analyst workflow & guardrails
+
+- [ ] **Assisted finding deduplication & receipt merging.** Surface likely duplicates (matching endpoint, CWE, or normalized title) in [FindingsView](packages/web/src/components/FindingsView.tsx) and let operators merge supporting evidence receipts into a canonical finding.
+- [ ] **Active budget enforcement in runtime.** Wire `budgetUsd` into [SessionManager](packages/server/src/runtime/sessionManager.ts) / [EngagementOrchestrator](packages/server/src/runtime/orchestrator.ts) to pause or require explicit operator approval before starting new turns once an engagement hits its budget cap.
+- [ ] **Remote node credential expiry diagnostics.** Extend local `pi` OAuth expiry inspection in [readiness.ts](packages/server/src/runtime/readiness.ts) to remote `riftor node join` daemons (`ctrl.probe`) so Kali/VPS nodes flag expired logins before launch.
+- [ ] **Per-engagement notification routing & quiet controls.** Allow per-engagement webhook overrides and rate-limit/cooldown windows for chatty runs in [webhookNotifier.ts](packages/server/src/network/webhookNotifier.ts).
+
+### P2 · CI hardening, maintainability & distribution
+
+- [ ] **Headless Playwright E2E smoke suite in CI.** Automate the `#21` release matrix (desktop + 390px mobile, Paper Light + Warm Ink Dark, keyboard dialog focus/Escape, and `viewer` read-only enforcement) against the seeded sample engagement in `.github/workflows/ci.yml`.
+- [ ] **Split large Mission Control components.** Decompose [OpsConsole](packages/web/src/components/OpsConsole.tsx) and [OrchestrationMap](packages/web/src/components/OrchestrationMap.tsx) into focused subcomponents for readability and conflict-free edits.
+- [ ] **Package-manager distribution.** Add a Homebrew formula and/or `bunx`/npm installer wrapper fetching signed release tarballs.
