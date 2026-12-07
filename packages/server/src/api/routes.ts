@@ -26,7 +26,7 @@ import {
   type SessionProviderBinary,
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
-import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
+import { loadSecrets, saveSecrets, type EngagementWebhookOverride, type RiftorConfig } from "../config.ts";
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { seedSampleEngagement } from "../db/sampleEngagement.ts";
@@ -1225,13 +1225,24 @@ export function createHttpHandler(deps: RouteDeps) {
       // ── Secrets metadata (never returns raw values) ──
       if (path === "/api/secrets" && method === "GET") {
         const s = loadSecrets(config.dataDir);
+        const defaultEvents = s.webhookEvents ?? [...DEFAULT_WEBHOOK_EVENTS];
+        const engagementWebhooksMeta: Record<string, { configured: boolean; events: string[]; cooldownSec?: number }> = {};
+        for (const [engId, entry] of Object.entries(s.engagementWebhooks ?? {})) {
+          engagementWebhooksMeta[engId] = {
+            configured: Boolean(entry.url?.trim()),
+            events: entry.events !== undefined ? entry.events : [...defaultEvents],
+            ...(entry.cooldownSec !== undefined ? { cooldownSec: entry.cooldownSec } : {}),
+          };
+        }
         return json({
           caidoUrl: s.caidoUrl,
           caidoTokenConfigured: Boolean(s.caidoToken),
           shodanConfigured: Boolean(s.shodanApiKey),
           githubConfigured: Boolean(s.githubToken),
           webhookConfigured: Boolean(s.webhookUrl),
-          webhookEvents: s.webhookEvents ?? [...DEFAULT_WEBHOOK_EVENTS],
+          webhookEvents: defaultEvents,
+          webhookCooldownSec: s.webhookCooldownSec ?? 0,
+          engagementWebhooksMeta,
         });
       }
       if (path === "/api/secrets" && method === "PUT") {
@@ -1242,10 +1253,72 @@ export function createHttpHandler(deps: RouteDeps) {
           githubToken?: string;
           webhookUrl?: string;
           webhookEvents?: string[];
+          webhookCooldownSec?: number;
+          engagementWebhook?: {
+            engagementId: string;
+            url?: string;
+            events?: string[] | null;
+            cooldownSec?: number | null;
+            clear?: boolean;
+          };
         }>(req);
         const webhookEvents = Array.isArray(body.webhookEvents)
           ? body.webhookEvents.filter((e): e is string => typeof e === "string" && VALID_WEBHOOK_EVENTS.has(e))
           : undefined;
+        const webhookCooldownSec =
+          typeof body.webhookCooldownSec === "number" && Number.isFinite(body.webhookCooldownSec)
+            ? Math.max(0, body.webhookCooldownSec)
+            : undefined;
+        let engagementWebhooksUpdate: Record<string, EngagementWebhookOverride> | undefined;
+        if (body.engagementWebhook && typeof body.engagementWebhook === "object") {
+          const engId =
+            typeof body.engagementWebhook.engagementId === "string"
+              ? body.engagementWebhook.engagementId.trim()
+              : "";
+          if (!engId) {
+            return errJson("engagementWebhook.engagementId is required", 400);
+          }
+          const current = loadSecrets(config.dataDir);
+          const nextMap: Record<string, EngagementWebhookOverride> = { ...(current.engagementWebhooks ?? {}) };
+          if (body.engagementWebhook.clear === true) {
+            delete nextMap[engId];
+          } else {
+            const nextEntry: EngagementWebhookOverride = { ...(nextMap[engId] ?? {}) };
+            if (body.engagementWebhook.url !== undefined) {
+              const trimmedUrl = typeof body.engagementWebhook.url === "string" ? body.engagementWebhook.url.trim() : "";
+              if (trimmedUrl) {
+                nextEntry.url = trimmedUrl;
+              } else {
+                delete nextEntry.url;
+              }
+            }
+            if (body.engagementWebhook.events === null) {
+              delete nextEntry.events;
+            } else if (Array.isArray(body.engagementWebhook.events)) {
+              nextEntry.events = body.engagementWebhook.events.filter(
+                (e): e is string => typeof e === "string" && VALID_WEBHOOK_EVENTS.has(e),
+              );
+            }
+            if (body.engagementWebhook.cooldownSec === null) {
+              delete nextEntry.cooldownSec;
+            } else if (
+              typeof body.engagementWebhook.cooldownSec === "number" &&
+              Number.isFinite(body.engagementWebhook.cooldownSec)
+            ) {
+              nextEntry.cooldownSec = Math.max(0, body.engagementWebhook.cooldownSec);
+            }
+            if (
+              nextEntry.url !== undefined ||
+              nextEntry.events !== undefined ||
+              nextEntry.cooldownSec !== undefined
+            ) {
+              nextMap[engId] = nextEntry;
+            } else {
+              delete nextMap[engId];
+            }
+          }
+          engagementWebhooksUpdate = nextMap;
+        }
         saveSecrets(config.dataDir, {
           caidoUrl: body.caidoUrl,
           caidoToken: body.caidoToken,
@@ -1253,12 +1326,19 @@ export function createHttpHandler(deps: RouteDeps) {
           githubToken: body.githubToken,
           webhookUrl: body.webhookUrl,
           ...(webhookEvents !== undefined ? { webhookEvents } : {}),
+          ...(webhookCooldownSec !== undefined ? { webhookCooldownSec } : {}),
+          ...(engagementWebhooksUpdate !== undefined ? { engagementWebhooks: engagementWebhooksUpdate } : {}),
         });
         return json({ ok: true });
       }
       if (path === "/api/notifications/test" && method === "POST") {
         if (!webhookNotifier) return errJson("Webhook notifier unavailable", 500);
-        const res = await webhookNotifier.sendTest();
+        const body = await readJsonBody<{ engagementId?: string }>(req);
+        const engagementId =
+          typeof body.engagementId === "string" && body.engagementId.trim()
+            ? body.engagementId.trim()
+            : undefined;
+        const res = await webhookNotifier.sendTest(engagementId);
         return json(res, res.ok ? 200 : 400);
       }
 

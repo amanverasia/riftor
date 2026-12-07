@@ -22,6 +22,23 @@ const WEBHOOK_EVENT_OPTIONS = [
   { id: "budget.exceeded", label: "Budget exceeded" },
 ] as const;
 
+interface EngagementWebhookMeta {
+  configured: boolean;
+  events: string[];
+  cooldownSec?: number;
+}
+
+interface SecretsMeta {
+  caidoUrl?: string;
+  caidoTokenConfigured?: boolean;
+  shodanConfigured?: boolean;
+  githubConfigured?: boolean;
+  webhookConfigured?: boolean;
+  webhookEvents?: string[];
+  webhookCooldownSec?: number;
+  engagementWebhooksMeta?: Record<string, EngagementWebhookMeta>;
+}
+
 export function SettingsView({
   engagement,
   findings,
@@ -40,16 +57,17 @@ export function SettingsView({
     "machine.offline",
     "budget.exceeded",
   ]);
+  const [webhookCooldownSec, setWebhookCooldownSec] = useState("0");
   const [webhookBusy, setWebhookBusy] = useState(false);
   const [webhookStatus, setWebhookStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [secretsMeta, setSecretsMeta] = useState<{
-    caidoUrl?: string;
-    caidoTokenConfigured?: boolean;
-    shodanConfigured?: boolean;
-    githubConfigured?: boolean;
-    webhookConfigured?: boolean;
-    webhookEvents?: string[];
-  }>({});
+  const [engWebhookUrl, setEngWebhookUrl] = useState("");
+  const [engWebhookEvents, setEngWebhookEvents] = useState<string[]>(
+    WEBHOOK_EVENT_OPTIONS.map((o) => o.id),
+  );
+  const [engWebhookCooldown, setEngWebhookCooldown] = useState("");
+  const [engWebhookBusy, setEngWebhookBusy] = useState(false);
+  const [engWebhookStatus, setEngWebhookStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [secretsMeta, setSecretsMeta] = useState<SecretsMeta>({});
   const [caidoExpanded, setCaidoExpanded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [archiveBusy, setArchiveBusy] = useState(false);
@@ -57,25 +75,33 @@ export function SettingsView({
 
   useEffect(() => {
     if (!isAdmin) return;
-    void apiFetch<{
-      caidoUrl?: string;
-      caidoTokenConfigured?: boolean;
-      shodanConfigured?: boolean;
-      githubConfigured?: boolean;
-      webhookConfigured?: boolean;
-      webhookEvents?: string[];
-    }>("/api/secrets")
+    void apiFetch<SecretsMeta>("/api/secrets")
       .then((res) => {
         setSecretsMeta(res);
         if (Array.isArray(res.webhookEvents)) {
           setWebhookEvents(res.webhookEvents);
         }
+        setWebhookCooldownSec(String(res.webhookCooldownSec ?? 0));
         if (res.caidoTokenConfigured || res.caidoUrl) {
           setCaidoExpanded(true);
         }
       })
       .catch(() => {});
   }, [isAdmin]);
+
+  useEffect(() => {
+    setEngWebhookStatus(null);
+  }, [engagement?.id]);
+
+  useEffect(() => {
+    if (!engagement) return;
+    const override = secretsMeta.engagementWebhooksMeta?.[engagement.id];
+    setEngWebhookUrl("");
+    setEngWebhookEvents(
+      override?.events ?? secretsMeta.webhookEvents ?? WEBHOOK_EVENT_OPTIONS.map((o) => o.id),
+    );
+    setEngWebhookCooldown(override?.cooldownSec !== undefined ? String(override.cooldownSec) : "");
+  }, [engagement?.id, secretsMeta]);
 
   function selectTheme(next: ThemeMode) {
     setThemeMode(next);
@@ -103,21 +129,28 @@ export function SettingsView({
     setWebhookEvents((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
+  function toggleEngWebhookEvent(id: string) {
+    setEngWebhookEvents((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
   async function saveWebhookSettings(e: React.FormEvent) {
     e.preventDefault();
     setWebhookBusy(true);
     setWebhookStatus(null);
+    const cooldownVal = Math.max(0, Math.floor(Number(webhookCooldownSec) || 0));
     try {
       await apiFetch("/api/secrets", {
         method: "PUT",
         body: JSON.stringify({
           ...(webhookUrl.trim() ? { webhookUrl: webhookUrl.trim() } : {}),
           webhookEvents,
+          webhookCooldownSec: cooldownVal,
         }),
       });
       setWebhookUrl("");
-      const meta = await apiFetch<typeof secretsMeta>("/api/secrets");
+      const meta = await apiFetch<SecretsMeta>("/api/secrets");
       setSecretsMeta(meta);
+      setWebhookCooldownSec(String(meta.webhookCooldownSec ?? 0));
       setWebhookStatus({ kind: "ok", text: "Webhook settings saved cleanly to secrets.json (0600)." });
     } catch (err) {
       setWebhookStatus({ kind: "error", text: err instanceof Error ? err.message : String(err) });
@@ -135,7 +168,7 @@ export function SettingsView({
         body: JSON.stringify({ webhookUrl: "" }),
       });
       setWebhookUrl("");
-      const meta = await apiFetch<typeof secretsMeta>("/api/secrets");
+      const meta = await apiFetch<SecretsMeta>("/api/secrets");
       setSecretsMeta(meta);
       setWebhookStatus({ kind: "ok", text: "Webhook URL cleared." });
     } catch (err) {
@@ -162,6 +195,92 @@ export function SettingsView({
       setWebhookBusy(false);
     }
   }
+
+  async function saveEngagementWebhook(e: React.FormEvent) {
+    e.preventDefault();
+    if (!engagement) return;
+    setEngWebhookBusy(true);
+    setEngWebhookStatus(null);
+    const trimmedCooldown = engWebhookCooldown.trim();
+    const cooldownSec =
+      trimmedCooldown === "" ? null : Math.max(0, Math.floor(Number(trimmedCooldown) || 0));
+    try {
+      await apiFetch("/api/secrets", {
+        method: "PUT",
+        body: JSON.stringify({
+          engagementWebhook: {
+            engagementId: engagement.id,
+            ...(engWebhookUrl.trim() ? { url: engWebhookUrl.trim() } : {}),
+            events: engWebhookEvents,
+            cooldownSec,
+          },
+        }),
+      });
+      setEngWebhookUrl("");
+      const meta = await apiFetch<SecretsMeta>("/api/secrets");
+      setSecretsMeta(meta);
+      setEngWebhookStatus({
+        kind: "ok",
+        text: `Engagement override for "${engagement.name}" saved cleanly to secrets.json (0600).`,
+      });
+    } catch (err) {
+      setEngWebhookStatus({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setEngWebhookBusy(false);
+    }
+  }
+
+  async function sendTestEngagementWebhook() {
+    if (!engagement) return;
+    setEngWebhookBusy(true);
+    setEngWebhookStatus(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; status?: number; error?: string }>("/api/notifications/test", {
+        method: "POST",
+        body: JSON.stringify({ engagementId: engagement.id }),
+      });
+      setEngWebhookStatus({
+        kind: res.ok ? "ok" : "error",
+        text: res.ok
+          ? `Test notification for "${engagement.name}" delivered (HTTP ${res.status ?? 200}).`
+          : res.error || "Test failed",
+      });
+    } catch (err) {
+      setEngWebhookStatus({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setEngWebhookBusy(false);
+    }
+  }
+
+  async function clearEngagementWebhook() {
+    if (!engagement) return;
+    setEngWebhookBusy(true);
+    setEngWebhookStatus(null);
+    try {
+      await apiFetch("/api/secrets", {
+        method: "PUT",
+        body: JSON.stringify({
+          engagementWebhook: {
+            engagementId: engagement.id,
+            clear: true,
+          },
+        }),
+      });
+      setEngWebhookUrl("");
+      const meta = await apiFetch<SecretsMeta>("/api/secrets");
+      setSecretsMeta(meta);
+      setEngWebhookStatus({
+        kind: "ok",
+        text: `Engagement override for "${engagement.name}" cleared; using global webhook defaults.`,
+      });
+    } catch (err) {
+      setEngWebhookStatus({ kind: "error", text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setEngWebhookBusy(false);
+    }
+  }
+
+  const currentEngOverride = engagement ? secretsMeta.engagementWebhooksMeta?.[engagement.id] : undefined;
 
   async function handleExportArchive() {
     if (!engagement || readOnly) return;
@@ -373,21 +492,35 @@ export function SettingsView({
             </div>
           )}
 
-          <form onSubmit={saveWebhookSettings} className="space-y-3">
-            <label className="block text-xs text-ink-2">
-              Webhook URL
-              <input
-                type="password"
-                value={webhookUrl}
-                onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder={
-                  secretsMeta.webhookConfigured
-                    ? "•••••••• (configured — enter to replace)"
-                    : "https://hooks.slack.com/... or https://discord.com/api/webhooks/..."
-                }
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink"
-              />
-            </label>
+          <form onSubmit={saveWebhookSettings} className="space-y-3 min-w-0">
+            <div className="grid gap-3 md:grid-cols-[1fr_11rem] min-w-0">
+              <label className="block text-xs text-ink-2 min-w-0">
+                Webhook URL
+                <input
+                  type="password"
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder={
+                    secretsMeta.webhookConfigured
+                      ? "•••••••• (configured — enter to replace)"
+                      : "https://hooks.slack.com/... or https://discord.com/api/webhooks/..."
+                  }
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink"
+                />
+              </label>
+
+              <label className="block text-xs text-ink-2 min-w-0">
+                Cooldown (seconds)
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={webhookCooldownSec}
+                  onChange={(e) => setWebhookCooldownSec(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink"
+                />
+              </label>
+            </div>
 
             <div className="flex flex-wrap gap-3 text-xs text-ink-2">
               {WEBHOOK_EVENT_OPTIONS.map((opt) => (
@@ -430,6 +563,116 @@ export function SettingsView({
               )}
             </div>
           </form>
+
+          {engagement && (
+            <div className="rounded-lg border border-border bg-canvas p-4 space-y-3 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <div className="min-w-0">
+                  <h3 className="text-xs font-bold text-ink break-words">
+                    Override for current engagement: {engagement.name}
+                  </h3>
+                  <p className="text-[11px] text-ink-muted">
+                    Route alerts for this engagement to a dedicated channel or tighten quiet controls without affecting global settings.
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                    currentEngOverride
+                      ? "border-accent/30 bg-accent-surface text-accent-ink"
+                      : "border-border bg-surface text-ink-muted"
+                  }`}
+                >
+                  {currentEngOverride ? "Override active" : "Using global defaults"}
+                </span>
+              </div>
+
+              {engWebhookStatus && (
+                <div
+                  role={engWebhookStatus.kind === "error" ? "alert" : "status"}
+                  className={`rounded-lg border px-3 py-2 text-xs break-words ${
+                    engWebhookStatus.kind === "error"
+                      ? "border-danger/30 bg-danger-surface text-danger"
+                      : "border-accent/30 bg-accent-surface text-accent-ink"
+                  }`}
+                >
+                  {engWebhookStatus.text}
+                </div>
+              )}
+
+              <form onSubmit={saveEngagementWebhook} className="space-y-3 min-w-0">
+                <div className="grid gap-3 md:grid-cols-[1fr_11rem] min-w-0">
+                  <label className="block text-xs text-ink-2 min-w-0">
+                    Override Webhook URL
+                    <input
+                      type="password"
+                      value={engWebhookUrl}
+                      onChange={(e) => setEngWebhookUrl(e.target.value)}
+                      placeholder={
+                        currentEngOverride?.configured
+                          ? "•••••••• (configured — enter to replace)"
+                          : "Optional — leave blank to use global URL"
+                      }
+                      className="mt-1 w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                    />
+                  </label>
+
+                  <label className="block text-xs text-ink-2 min-w-0">
+                    Cooldown (seconds)
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={engWebhookCooldown}
+                      onChange={(e) => setEngWebhookCooldown(e.target.value)}
+                      placeholder={`Inherit (${secretsMeta.webhookCooldownSec ?? 0}s)`}
+                      className="mt-1 w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap gap-3 text-xs text-ink-2">
+                  {WEBHOOK_EVENT_OPTIONS.map((opt) => (
+                    <label key={opt.id} className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={engWebhookEvents.includes(opt.id)}
+                        onChange={() => toggleEngWebhookEvent(opt.id)}
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={engWebhookBusy}
+                    className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
+                  >
+                    Save Override
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      engWebhookBusy || (!currentEngOverride?.configured && !secretsMeta.webhookConfigured)
+                    }
+                    onClick={() => void sendTestEngagementWebhook()}
+                    className="rounded-lg border border-border bg-surface px-3 py-2 text-xs font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
+                  >
+                    Test Override
+                  </button>
+                  <button
+                    type="button"
+                    disabled={engWebhookBusy || !currentEngOverride}
+                    onClick={() => void clearEngagementWebhook()}
+                    className="rounded-lg border border-danger/30 bg-danger-surface px-3 py-2 text-xs font-semibold text-danger hover:opacity-90 disabled:opacity-50"
+                  >
+                    Clear Override
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </section>
       )}
 
