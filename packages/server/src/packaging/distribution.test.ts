@@ -1,0 +1,388 @@
+import { afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { arch as osArch, platform as osPlatform, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { resolveBundledAssetPaths } from "../config.ts";
+import { parseSha256Sums, renderHomebrewFormula } from "../../../../scripts/generate-homebrew-formula.ts";
+
+const REPO_ROOT = resolve(import.meta.dir, "../../../..");
+const FORMULA_PATH = join(REPO_ROOT, "Formula/riftor.rb");
+const INSTALL_SH_PATH = join(REPO_ROOT, "install.sh");
+const INSTALL_MJS_PATH = join(REPO_ROOT, "scripts/riftor-install.mjs");
+
+const V120_CHECKSUMS = {
+  "riftor-darwin-arm64.tar.gz": "f069093bb871100cd1dc95600d420e07ce3ff5257661097f3d52f4941b95365b",
+  "riftor-darwin-x64.tar.gz": "aab55af7665155b77d42103a1dde1b7d21f0f0dd9e7c99c96a442ab4aad48945",
+  "riftor-linux-arm64.tar.gz": "7aae5e9b2aae48bff22c8e401b2fde07f9454654077ac7da336eeeb10a55fb3c",
+  "riftor-linux-x64.tar.gz": "cf130af47305ec8e6dadfecdabe21b7e71ccda970b8f43322392406fcfa1c4fc",
+} as const;
+
+const tempDirs: string[] = [];
+const servers: Array<{ stop: (closeActiveConnections?: boolean) => void }> = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function runCmd(cmd: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
+function getHostTarget(): { os: "darwin" | "linux"; arch: "arm64" | "x64"; stem: string; archiveName: string } {
+  const p = osPlatform();
+  const a = osArch();
+  if (p !== "darwin" && p !== "linux") {
+    throw new Error(`Unsupported test host OS: ${p}`);
+  }
+  if (a !== "arm64" && a !== "x64") {
+    throw new Error(`Unsupported test host arch: ${a}`);
+  }
+  const stem = `riftor-${p}-${a}`;
+  return { os: p, arch: a, stem, archiveName: `${stem}.tar.gz` };
+}
+
+function buildSyntheticTarball(workDir: string, stem: string, marker: string): Uint8Array {
+  const srcRoot = join(workDir, `src-${marker}`);
+  const bundleDir = join(srcRoot, stem);
+  mkdirSync(join(bundleDir, "web-dist"), { recursive: true });
+
+  const binPath = join(bundleDir, "riftor");
+  writeFileSync(
+    binPath,
+    [
+      "#!/bin/sh",
+      `printf "MARKER=${marker}\\nEXT=%s\\nWEB=%s\\nARGS=%s\\n" "\${RIFTOR_EXTENSION_PATH:-}" "\${RIFTOR_WEB_DIST:-}" "$*"`,
+      "",
+    ].join("\n"),
+    { encoding: "utf8", mode: 0o755 },
+  );
+  chmodSync(binPath, 0o755);
+  writeFileSync(join(bundleDir, "riftor-extension.mjs"), `// ${marker}\nexport default {};\n`, "utf8");
+  writeFileSync(join(bundleDir, "web-dist/index.html"), `<html><body>${marker}</body></html>\n`, "utf8");
+
+  const outArchive = join(workDir, `${stem}-${marker}.tar.gz`);
+  const tarRes = Bun.spawnSync(["tar", "-C", srcRoot, "-czf", outArchive, stem], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (tarRes.exitCode !== 0) {
+    throw new Error(`tar failed: ${tarRes.stderr.toString()}`);
+  }
+  return readFileSync(outArchive);
+}
+
+function startFixtureServer() {
+  const { stem, archiveName } = getHostTarget();
+  const fixtureDir = makeTempDir("riftor-dist-fixture-");
+  const validArchive = buildSyntheticTarball(fixtureDir, stem, "valid");
+  const tamperedArchive = buildSyntheticTarball(fixtureDir, stem, "tampered");
+  const validSha = createHash("sha256").update(validArchive).digest("hex");
+  const shaSumsText = `${validSha}  ${archiveName}\n`;
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/valid/SHA256SUMS.txt" || path === "/tampered/SHA256SUMS.txt") {
+        return new Response(shaSumsText, { headers: { "Content-Type": "text/plain" } });
+      }
+      if (path === `/valid/${archiveName}`) {
+        return new Response(validArchive, { headers: { "Content-Type": "application/gzip" } });
+      }
+      if (path === `/tampered/${archiveName}`) {
+        return new Response(tamperedArchive, { headers: { "Content-Type": "application/gzip" } });
+      }
+      return new Response("Not Found", { status: 404 });
+    },
+  });
+  servers.push(server);
+
+  return {
+    baseUrl: `http://127.0.0.1:${server.port}`,
+    archiveName,
+    validSha,
+  };
+}
+
+afterAll(() => {
+  for (const srv of servers) {
+    srv.stop(true);
+  }
+  for (const dir of tempDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("parseSha256Sums handles standard formats, normalization, and validation errors", () => {
+  const parsed = parseSha256Sums(`
+# Comment line
+${V120_CHECKSUMS["riftor-darwin-arm64.tar.gz"].toUpperCase()}  ./riftor-darwin-arm64.tar.gz
+${V120_CHECKSUMS["riftor-darwin-x64.tar.gz"]} *dist/riftor-darwin-x64.tar.gz
+${V120_CHECKSUMS["riftor-linux-arm64.tar.gz"]}  riftor-linux-arm64.tar.gz
+${V120_CHECKSUMS["riftor-linux-x64.tar.gz"]}  riftor-linux-x64.tar.gz
+`);
+
+  expect(parsed).toEqual(V120_CHECKSUMS);
+  expect(() => parseSha256Sums("not-a-valid-hash  riftor-linux-x64.tar.gz")).toThrow();
+  expect(() => parseSha256Sums(`${"a".repeat(63)}  riftor-linux-x64.tar.gz`)).toThrow();
+  expect(() =>
+    parseSha256Sums(
+      `${"a".repeat(64)}  riftor-linux-x64.tar.gz\n${"b".repeat(64)}  riftor-linux-x64.tar.gz`,
+    ),
+  ).toThrow();
+});
+
+test("renderHomebrewFormula validates targets/hashes and matches committed Formula/riftor.rb", () => {
+  const rendered = renderHomebrewFormula({
+    version: "v1.2.0",
+    repo: "amanverasia/riftor",
+    checksums: { ...V120_CHECKSUMS },
+  });
+
+  const committed = readFileSync(FORMULA_PATH, "utf8");
+  expect(rendered).toBe(committed);
+  expect(rendered).toContain('libexec.install "riftor", "riftor-extension.mjs", "web-dist"');
+  expect(rendered).toContain('bin.write_env_script libexec/"riftor"');
+  expect(rendered).toContain('RIFTOR_EXTENSION_PATH: libexec/"riftor-extension.mjs"');
+  expect(rendered).toContain('RIFTOR_WEB_DIST:       libexec/"web-dist"');
+  expect(rendered).toContain('shell_output("#{bin}/riftor --help")');
+
+  expect(() =>
+    renderHomebrewFormula({
+      version: "1.2.0",
+      checksums: {
+        "riftor-darwin-arm64.tar.gz": V120_CHECKSUMS["riftor-darwin-arm64.tar.gz"],
+      },
+    }),
+  ).toThrow();
+
+  expect(() =>
+    renderHomebrewFormula({
+      version: "1.2.0",
+      checksums: {
+        ...V120_CHECKSUMS,
+        "riftor-linux-x64.tar.gz": "deadbeef",
+      },
+    }),
+  ).toThrow();
+
+  expect(() =>
+    renderHomebrewFormula({
+      version: "not-semver",
+      checksums: { ...V120_CHECKSUMS },
+    }),
+  ).toThrow();
+
+  const rubyBin = Bun.which("ruby");
+  if (rubyBin) {
+    const check = Bun.spawnSync([rubyBin, "-c", FORMULA_PATH], { stdout: "pipe", stderr: "pipe" });
+    expect(check.exitCode).toBe(0);
+  }
+});
+
+test("install.sh passes POSIX syntax check, installs valid bundles, and rejects tampered tarballs", async () => {
+  const syntax = await runCmd(["sh", "-n", INSTALL_SH_PATH]);
+  expect(syntax.exitCode).toBe(0);
+
+  const help = await runCmd(["sh", INSTALL_SH_PATH, "--help"]);
+  expect(help.exitCode).toBe(0);
+  expect(help.stdout).toContain("Usage: install.sh");
+
+  const { baseUrl } = startFixtureServer();
+  const root = makeTempDir("riftor-sh-install-");
+  const installDir = join(root, "share/riftor");
+  const binDir = join(root, "bin");
+
+  const validRun = await runCmd([
+    "sh",
+    INSTALL_SH_PATH,
+    "--base-url",
+    `${baseUrl}/valid`,
+    "--install-dir",
+    installDir,
+    "--bin-dir",
+    binDir,
+  ]);
+  expect(validRun.exitCode).toBe(0);
+  expect(existsSync(join(installDir, "riftor"))).toBe(true);
+  expect(existsSync(join(installDir, "riftor-extension.mjs"))).toBe(true);
+  expect(existsSync(join(installDir, "web-dist/index.html"))).toBe(true);
+  expect(existsSync(join(binDir, "riftor"))).toBe(true);
+
+  const wrapperRun = await runCmd([join(binDir, "riftor"), "--help"]);
+  expect(wrapperRun.exitCode).toBe(0);
+  const wrapperOut = wrapperRun.stdout;
+  expect(wrapperOut).toContain("MARKER=valid");
+  expect(wrapperOut).toContain(`EXT=${join(installDir, "riftor-extension.mjs")}`);
+  expect(wrapperOut).toContain(`WEB=${join(installDir, "web-dist")}`);
+  expect(wrapperOut).toContain("ARGS=--help");
+
+  const tamperedInstallDir = join(root, "tampered-share/riftor");
+  const tamperedBinDir = join(root, "tampered-bin");
+  const tamperedRun = await runCmd([
+    "sh",
+    INSTALL_SH_PATH,
+    "--base-url",
+    `${baseUrl}/tampered`,
+    "--install-dir",
+    tamperedInstallDir,
+    "--bin-dir",
+    tamperedBinDir,
+  ]);
+  expect(tamperedRun.exitCode).not.toBe(0);
+  expect(tamperedRun.stderr).toContain("checksum mismatch");
+  expect(existsSync(tamperedInstallDir)).toBe(false);
+  expect(existsSync(join(tamperedBinDir, "riftor"))).toBe(false);
+});
+
+test("scripts/riftor-install.mjs supports --dry-run, verified install, and checksum rejection", async () => {
+  const { baseUrl } = startFixtureServer();
+  const root = makeTempDir("riftor-mjs-install-");
+  const dryInstallDir = join(root, "dry-share/riftor");
+  const dryBinDir = join(root, "dry-bin");
+
+  const runtimes = [process.execPath];
+  const nodeBin = Bun.which("node");
+  if (nodeBin) {
+    runtimes.push(nodeBin);
+  }
+
+  for (const runtime of runtimes) {
+    const dryRun = await runCmd([
+      runtime,
+      INSTALL_MJS_PATH,
+      "--dry-run",
+      "--base-url",
+      `${baseUrl}/valid`,
+      "--install-dir",
+      dryInstallDir,
+      "--bin-dir",
+      dryBinDir,
+    ]);
+    expect(dryRun.exitCode).toBe(0);
+    const dryOut = dryRun.stdout;
+    expect(dryOut).toContain(`${baseUrl}/valid`);
+    expect(dryOut).toContain(dryInstallDir);
+    expect(existsSync(dryInstallDir)).toBe(false);
+    expect(existsSync(join(dryBinDir, "riftor"))).toBe(false);
+  }
+
+  const installDir = join(root, "real-share/riftor");
+  const binDir = join(root, "real-bin");
+  const validRun = await runCmd([
+    process.execPath,
+    INSTALL_MJS_PATH,
+    "--base-url",
+    `${baseUrl}/valid`,
+    "--install-dir",
+    installDir,
+    "--bin-dir",
+    binDir,
+  ]);
+  expect(validRun.exitCode).toBe(0);
+
+  const wrapperRun = await runCmd([join(binDir, "riftor"), "--help"]);
+  expect(wrapperRun.exitCode).toBe(0);
+  expect(wrapperRun.stdout).toContain(`EXT=${join(installDir, "riftor-extension.mjs")}`);
+  expect(wrapperRun.stdout).toContain(`WEB=${join(installDir, "web-dist")}`);
+
+  const tamperedInstallDir = join(root, "tampered-share/riftor");
+  const tamperedBinDir = join(root, "tampered-bin");
+  const tamperedRun = await runCmd([
+    process.execPath,
+    INSTALL_MJS_PATH,
+    "--base-url",
+    `${baseUrl}/tampered`,
+    "--install-dir",
+    tamperedInstallDir,
+    "--bin-dir",
+    tamperedBinDir,
+  ]);
+  expect(tamperedRun.exitCode).not.toBe(0);
+  expect(tamperedRun.stderr).toContain("checksum mismatch");
+  expect(existsSync(tamperedInstallDir)).toBe(false);
+  expect(existsSync(join(tamperedBinDir, "riftor"))).toBe(false);
+});
+
+test("resolveBundledAssetPaths resolves symlinked binaries, adjacent assets, broken realpath, and env overrides", () => {
+  const root = realpathSync(makeTempDir("riftor-asset-paths-"));
+  const emptyRepoRoot = join(root, "empty-repo");
+  const releaseDir = join(root, "libexec");
+  const binDir = join(root, "bin");
+  mkdirSync(emptyRepoRoot, { recursive: true });
+  mkdirSync(join(releaseDir, "web-dist"), { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+
+  const targetBinary = join(releaseDir, "riftor");
+  const symlinkBinary = join(binDir, "riftor");
+  const bundledExt = join(releaseDir, "riftor-extension.mjs");
+  const bundledWeb = join(releaseDir, "web-dist");
+
+  writeFileSync(targetBinary, "", "utf8");
+  writeFileSync(bundledExt, "", "utf8");
+  symlinkSync(targetBinary, symlinkBinary);
+
+  // Symlinked executable resolves adjacent assets via realpathSync
+  const viaSymlink = resolveBundledAssetPaths(symlinkBinary, emptyRepoRoot, { env: {} });
+  expect(viaSymlink.extensionBundlePath).toBe(resolve(bundledExt));
+  expect(viaSymlink.webDistPath).toBe(resolve(bundledWeb));
+
+  // Direct non-symlink executable resolves executable-adjacent assets
+  const viaDirect = resolveBundledAssetPaths(targetBinary, emptyRepoRoot, { env: {} });
+  expect(viaDirect.extensionBundlePath).toBe(resolve(bundledExt));
+  expect(viaDirect.webDistPath).toBe(resolve(bundledWeb));
+
+  // Throwing realpathSync falls back cleanly without crashing
+  const fallback = resolveBundledAssetPaths(symlinkBinary, emptyRepoRoot, {
+    env: {},
+    realpath: () => {
+      throw new Error("ENOENT");
+    },
+  });
+  expect(fallback.extensionBundlePath).toBe(
+    resolve(join(emptyRepoRoot, "packages/extension/dist/riftor-extension.mjs")),
+  );
+  expect(fallback.webDistPath).toBe(resolve(join(emptyRepoRoot, "packages/web/dist")));
+
+  // Repo build takes precedence over bundled assets when env overrides are unset
+  const builtRepoRoot = join(root, "built-repo");
+  const repoExt = join(builtRepoRoot, "packages/extension/dist/riftor-extension.mjs");
+  const repoWeb = join(builtRepoRoot, "packages/web/dist");
+  mkdirSync(join(builtRepoRoot, "packages/extension/dist"), { recursive: true });
+  mkdirSync(repoWeb, { recursive: true });
+  writeFileSync(repoExt, "", "utf8");
+
+  const fromRepo = resolveBundledAssetPaths(symlinkBinary, builtRepoRoot, { env: {} });
+  expect(fromRepo.extensionBundlePath).toBe(resolve(repoExt));
+  expect(fromRepo.webDistPath).toBe(resolve(repoWeb));
+
+  // Env overrides take highest precedence
+  const fromEnv = resolveBundledAssetPaths(symlinkBinary, builtRepoRoot, {
+    env: {
+      RIFTOR_EXTENSION_PATH: join(root, "override/ext.mjs"),
+      RIFTOR_WEB_DIST: join(root, "override/web"),
+    },
+  });
+  expect(fromEnv.extensionBundlePath).toBe(resolve(join(root, "override/ext.mjs")));
+  expect(fromEnv.webDistPath).toBe(resolve(join(root, "override/web")));
+});

@@ -83,6 +83,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -95,6 +103,14 @@ jobs:
           sha256sum *.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate Homebrew formula
+        run: |
+          bun run scripts/generate-homebrew-formula.ts \
+            --version "${GITHUB_REF_NAME#v}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --checksums artifacts/SHA256SUMS.txt \
+            --out artifacts/riftor.rb
+
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,4 +118,4 @@ jobs:
           if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release create "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --title "Riftor ${GITHUB_REF_NAME}" --generate-notes
           fi
-          gh release upload "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" artifacts/*.tar.gz artifacts/SHA256SUMS.txt --clobber
+          gh release upload "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" artifacts/*.tar.gz artifacts/SHA256SUMS.txt artifacts/riftor.rb --clobber
