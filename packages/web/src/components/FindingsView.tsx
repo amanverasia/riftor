@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentSession, Asset, AuthPrincipal, Engagement, Evidence, Finding, FindingSeverity, Machine } from "@riftor/contracts";
-import { Download, FileCheck2, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { Download, FileCheck2, GitMerge, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import type { FindingsFilter } from "../lib/attentionQueue.ts";
 import { EvidenceComparePanel } from "./EvidenceComparePanel.tsx";
@@ -23,6 +23,27 @@ interface Props {
   assets?: Asset[];
   onFindingUpserted: (f: Finding) => void;
   onFindingDeleted: (id: string) => void;
+}
+
+interface DuplicateCandidate {
+  findingId: string;
+  findingNumber: number;
+  title: string;
+  severity: FindingSeverity;
+  endpoint?: string;
+  cwe?: string;
+  score: number;
+  reasons: string[];
+}
+
+interface DuplicateGroup {
+  canonicalId: string;
+  canonicalNumber: number;
+  canonicalTitle: string;
+  canonicalSeverity: FindingSeverity;
+  canonicalEndpoint?: string;
+  canonicalCwe?: string;
+  candidates: DuplicateCandidate[];
 }
 
 function initialSeverity(filter?: FindingsFilter): string {
@@ -62,6 +83,38 @@ export function FindingsView({
   const [assetFilter, setAssetFilter] = useState("");
   const [fetchedReadOnly, setFetchedReadOnly] = useState(true);
   const readOnly = providedReadOnly ?? fetchedReadOnly;
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
+  const [mergeBusyId, setMergeBusyId] = useState<string | null>(null);
+  const [mergeFeedback, setMergeFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const findingsSignature = findings
+    .map((f) => `${f.id}:${f.updatedAt}:${f.status}:${f.reviewState ?? ""}`)
+    .join("|");
+
+  const loadDuplicates = useCallback(async (signal?: { active: boolean }) => {
+    try {
+      const res = await apiFetch<{ groups: DuplicateGroup[] }>(
+        `/api/engagements/${engagement.id}/findings/duplicates`,
+      );
+      if (!signal || signal.active) {
+        setDuplicateGroups(res.groups);
+      }
+    } catch {
+      if (!signal || signal.active) {
+        setDuplicateGroups([]);
+      }
+    }
+  }, [engagement.id]);
+
+  useEffect(() => {
+    const signal = { active: true };
+    void loadDuplicates(signal);
+    return () => { signal.active = false; };
+  }, [loadDuplicates, findingsSignature]);
+
+  useEffect(() => {
+    setMergeFeedback(null);
+  }, [engagement.id]);
 
   useEffect(() => {
     if (providedReadOnly !== undefined) return;
@@ -152,6 +205,54 @@ export function FindingsView({
     onFindingUpserted(finding);
   }
 
+  async function mergeFindings(canonicalId: string, duplicateId: string, switchToCanonical: boolean) {
+    setMergeBusyId(duplicateId);
+    setMergeFeedback(null);
+    try {
+      const res = await apiFetch<{ canonical: Finding; duplicate: Finding }>(
+        `/api/engagements/${engagement.id}/findings/${canonicalId}/merge`,
+        { method: "POST", body: JSON.stringify({ duplicateId }) },
+      );
+      onFindingUpserted(res.canonical);
+      onFindingUpserted(res.duplicate);
+      if (switchToCanonical) {
+        setSelectedFindingId(res.canonical.id);
+      }
+      const receiptCount = res.canonical.evidenceIds.length;
+      setMergeFeedback({
+        kind: "ok",
+        text: `Merged #${res.duplicate.number} into #${res.canonical.number}. Linked ${receiptCount} receipt${receiptCount === 1 ? "" : "s"} without modifying stored evidence records.`,
+      });
+      await loadDuplicates();
+    } catch (error) {
+      setMergeFeedback({
+        kind: "error",
+        text: error instanceof Error ? error.message : "Could not merge findings.",
+      });
+    } finally {
+      setMergeBusyId(null);
+    }
+  }
+
+  const duplicateFindingIds = new Set<string>();
+  for (const group of duplicateGroups) {
+    duplicateFindingIds.add(group.canonicalId);
+    for (const candidate of group.candidates) {
+      duplicateFindingIds.add(candidate.findingId);
+    }
+  }
+
+  const selectedDuplicateGroup = selected
+    ? duplicateGroups.find(
+        (group) =>
+          group.canonicalId === selected.id ||
+          group.candidates.some((candidate) => candidate.findingId === selected.id),
+      )
+    : undefined;
+  const selectedAsCandidate = selected && selectedDuplicateGroup && selectedDuplicateGroup.canonicalId !== selected.id
+    ? selectedDuplicateGroup.candidates.find((candidate) => candidate.findingId === selected.id)
+    : undefined;
+
   const counts = {
     critical: findings.filter((f) => f.severity === "critical").length,
     high: findings.filter((f) => f.severity === "high").length,
@@ -221,16 +322,26 @@ export function FindingsView({
             matching.map((f) => (
               <button
                 key={f.id}
-                onClick={() => setSelectedFindingId(f.id)}
-                className={`w-full px-4 py-3 text-left transition ${
+                onClick={() => {
+                  setMergeFeedback(null);
+                  setSelectedFindingId(f.id);
+                }}
+                className={`w-full min-w-0 px-4 py-3 text-left transition ${
                   selected?.id === f.id ? "bg-accent-surface/60" : "hover:bg-surface-hover"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${SEV_COLOR[f.severity]}`}>
-                    {f.severity}
-                  </span>
-                  <span className="font-mono text-[11px] text-ink-muted">
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${SEV_COLOR[f.severity]}`}>
+                      {f.severity}
+                    </span>
+                    {duplicateFindingIds.has(f.id) && (
+                      <span className="rounded border border-warn/35 bg-warn-surface px-1.5 py-0.5 text-[10px] font-medium text-warn">
+                        Possible duplicate
+                      </span>
+                    )}
+                  </div>
+                  <span className="min-w-0 break-words font-mono text-[11px] text-ink-muted">
                     #{f.number} · {f.status} · {REVIEW_LABELS[f.reviewState ?? "needs_review"]}
                   </span>
                 </div>
@@ -246,7 +357,7 @@ export function FindingsView({
         <div className={`min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border bg-surface p-4 shadow-xs lg:col-span-3 ${selected ? "" : "hidden lg:block"}`}>
           {selected ? (
             <div className="min-w-0 space-y-4 break-words">
-              <button type="button" onClick={() => setSelectedFindingId(null)}
+              <button type="button" onClick={() => { setMergeFeedback(null); setSelectedFindingId(null); }}
                 className="rounded-lg border border-border px-2 py-1.5 text-xs text-ink lg:hidden">
                 Back to Findings
               </button>
@@ -274,6 +385,150 @@ export function FindingsView({
                   <Trash2 className="h-4 w-4" />
                 </button>}
               </div>
+
+              {mergeFeedback && (
+                <div
+                  role={mergeFeedback.kind === "error" ? "alert" : "status"}
+                  className={`flex min-w-0 flex-wrap items-start justify-between gap-2 overflow-hidden rounded-lg border p-3 text-xs ${
+                    mergeFeedback.kind === "error"
+                      ? "border-danger/35 bg-danger-surface text-danger"
+                      : "border-accent/35 bg-accent-surface text-accent-ink"
+                  }`}
+                >
+                  <p className="min-w-0 flex-1 break-words">{mergeFeedback.text}</p>
+                  <button
+                    type="button"
+                    onClick={() => setMergeFeedback(null)}
+                    className="shrink-0 rounded border border-current/25 px-2 py-0.5 text-[11px] font-medium hover:bg-surface/60"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              {selectedDuplicateGroup && (
+                <section
+                  aria-label="Possible duplicate findings"
+                  className="min-w-0 space-y-2.5 overflow-hidden rounded-lg border border-warn/35 bg-warn-surface/70 p-3 text-xs text-ink"
+                >
+                  <div className="flex min-w-0 items-start gap-2">
+                    <GitMerge className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warn" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      {selectedDuplicateGroup.canonicalId === selected.id ? (
+                        <h4 className="break-words font-semibold text-ink">
+                          Possible duplicate findings ({selectedDuplicateGroup.candidates.length})
+                        </h4>
+                      ) : (
+                        <h4 className="break-words font-semibold text-ink">
+                          Possible duplicate of #{selectedDuplicateGroup.canonicalNumber}: {selectedDuplicateGroup.canonicalTitle}
+                        </h4>
+                      )}
+                      <p className="break-words text-[11px] text-ink-2">
+                        Merging copies unique evidence receipts, assets, tags, and references into the canonical finding and marks the duplicate rejected without modifying stored evidence records.
+                      </p>
+                    </div>
+                  </div>
+
+                  {selectedDuplicateGroup.canonicalId === selected.id ? (
+                    <div className="min-w-0 space-y-2">
+                      {selectedDuplicateGroup.candidates.map((cand) => (
+                        <div
+                          key={cand.findingId}
+                          className="min-w-0 space-y-2 overflow-hidden rounded-lg border border-border bg-surface p-2.5"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0 flex-1 break-words font-medium text-ink">
+                              <span className="font-mono text-ink-muted">#{cand.findingNumber}</span>{" "}
+                              {cand.title}
+                            </div>
+                            <span className="shrink-0 rounded border border-warn/35 bg-warn-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn">
+                              {Math.round(cand.score * 100)}% match
+                            </span>
+                          </div>
+                          <p className="break-words text-[11px] text-ink-2">
+                            {cand.reasons.join(" · ")}
+                            {cand.endpoint ? ` · ${cand.endpoint}` : ""}
+                          </p>
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMergeFeedback(null);
+                                setSelectedFindingId(cand.findingId);
+                              }}
+                              className="rounded-lg border border-border bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-surface-hover"
+                            >
+                              Inspect #{cand.findingNumber}
+                            </button>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                disabled={mergeBusyId !== null}
+                                onClick={() => void mergeFindings(selected.id, cand.findingId, false)}
+                                className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
+                              >
+                                {mergeBusyId === cand.findingId
+                                  ? `Merging #${cand.findingNumber}…`
+                                  : `Merge #${cand.findingNumber} into this finding`}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="min-w-0 space-y-2 overflow-hidden rounded-lg border border-border bg-surface p-2.5">
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 break-words text-[11px] text-ink-2">
+                          {selectedAsCandidate ? selectedAsCandidate.reasons.join(" · ") : "Similar endpoint, CWE, or title"}
+                          {selectedDuplicateGroup.canonicalEndpoint ? ` · ${selectedDuplicateGroup.canonicalEndpoint}` : ""}
+                        </div>
+                        {selectedAsCandidate && (
+                          <span className="shrink-0 rounded border border-warn/35 bg-warn-surface px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn">
+                            {Math.round(selectedAsCandidate.score * 100)}% match
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMergeFeedback(null);
+                            setSelectedFindingId(selectedDuplicateGroup.canonicalId);
+                          }}
+                          className="rounded-lg border border-border bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-surface-hover"
+                        >
+                          Inspect #{selectedDuplicateGroup.canonicalNumber}
+                        </button>
+                        {!readOnly && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={mergeBusyId !== null}
+                              onClick={() => void mergeFindings(selectedDuplicateGroup.canonicalId, selected.id, true)}
+                              className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
+                            >
+                              {mergeBusyId === selected.id
+                                ? `Merging into #${selectedDuplicateGroup.canonicalNumber}…`
+                                : `Merge into #${selectedDuplicateGroup.canonicalNumber}`}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={mergeBusyId !== null}
+                              onClick={() => void mergeFindings(selected.id, selectedDuplicateGroup.canonicalId, false)}
+                              className="rounded-lg border border-border bg-canvas px-2.5 py-1 text-[11px] font-medium text-ink hover:bg-surface-hover disabled:opacity-50"
+                            >
+                              {mergeBusyId === selectedDuplicateGroup.canonicalId
+                                ? `Merging #${selectedDuplicateGroup.canonicalNumber}…`
+                                : `Merge #${selectedDuplicateGroup.canonicalNumber} into this finding`}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
 
               <div className="space-y-2 text-xs text-ink-2">
                 <h4 className="font-bold uppercase tracking-wider text-ink-muted">Description</h4>

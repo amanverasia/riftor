@@ -28,6 +28,7 @@ import {
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
+import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../db/findingDedup.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { seedSampleEngagement } from "../db/sampleEngagement.ts";
 import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
@@ -563,6 +564,40 @@ export function createHttpHandler(deps: RouteDeps) {
           });
           wsHub.broadcast({ type: "finding.upserted", finding: res.finding });
           return json(res, 201);
+        }
+
+        if (sub === "findings/duplicates" && method === "GET") {
+          const groups = findCandidateDuplicates(stores.listFindings(engId));
+          return json({ groups });
+        }
+
+        const findingMergeMatch = sub.match(/^findings\/([^/]+)\/merge$/);
+        if (findingMergeMatch && method === "POST") {
+          if (!principal || (principal.role !== "admin" && principal.role !== "operator")) {
+            return errJson("Forbidden: operator or admin token required to merge findings", 403);
+          }
+          const canonicalId = decodeURIComponent(findingMergeMatch[1]!);
+          const body = await readJsonBody<{ duplicateId?: unknown }>(req);
+          if (typeof body.duplicateId !== "string" || !body.duplicateId.trim()) {
+            return errJson("duplicateId is required", 400);
+          }
+          try {
+            const { canonical, duplicate } = mergeDuplicateFinding(
+              stores,
+              engId,
+              canonicalId,
+              body.duplicateId.trim(),
+              principal.label,
+            );
+            wsHub.broadcast({ type: "finding.upserted", finding: canonical });
+            wsHub.broadcast({ type: "finding.upserted", finding: duplicate });
+            return json({ canonical, duplicate });
+          } catch (err) {
+            if (err instanceof FindingMergeError) {
+              return errJson(err.message, err.statusCode);
+            }
+            throw err;
+          }
         }
 
         const findingIdMatch = sub.match(/^findings\/([^/]+)$/);
