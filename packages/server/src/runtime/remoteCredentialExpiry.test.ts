@@ -309,6 +309,7 @@ describe("POST /api/machines/:id/readiness remote_daemon credential expiry", () 
         ...probedCaps,
         providers: { pi: probedCaps.providers.pi || piStub },
         tools: ["nmap"],
+        brokenTools: undefined,
       };
 
       const machineId = registerSimulatedNode(srv, {
