@@ -57,3 +57,14 @@ export function buildWsUrl(): string | null {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
 }
+
+/** Fetch a binary resource with the operator token and return an object URL (for <img src>). */
+export async function apiFetchBlobUrl(path: string): Promise<string> {
+  const token = getStoredToken();
+  const res = await fetch(path, {
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
