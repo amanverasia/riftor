@@ -132,6 +132,8 @@ export type EvidenceKind =
   | "poc_script"
   | "command_output"
   | "screenshot"
+  | "browser_probe"
+  | "dom_audit"
   | "file";
 
 export type EvidenceSource = "caido" | "http" | "agent" | "manual";

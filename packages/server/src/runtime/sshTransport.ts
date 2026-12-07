@@ -270,6 +270,14 @@ export async function probeLocalMachine(): Promise<MachineCapabilities> {
     }
   }
 
+  const browserPath = findBrowserBinary();
+  const stealthDir = process.env.CAMOUFOX_INSTALL_DIR ?? join(process.env.HOME ?? "", ".cache", "camoufox");
+  const stealthBrowser = existsSync(join(stealthDir, "browsers", "official"))
+    ? { ready: true, engine: "camoufox", detail: "provisioned Camoufox build" }
+    : existsSync("/usr/bin/firefox")
+      ? { ready: true, engine: "camoufox", detail: "system firefox present; run provision for the patched build" }
+      : { ready: false, engine: "camoufox", detail: "Camoufox not provisioned (riftor start provisions it)" };
+
   return {
     hostname: host,
     os: `${process.platform}/${process.arch}`,
@@ -280,7 +288,19 @@ export async function probeLocalMachine(): Promise<MachineCapabilities> {
     wordlists,
     caidoDetected,
     ...(providerAuthStatus ? { providerAuthStatus } : {}),
+    ...(browserPath ? { browserPath } : {}),
+    stealthBrowser,
   };
+}
+
+function findBrowserBinary(): string | undefined {
+  const explicit = process.env.RIFTOR_BROWSER_PATH;
+  if (explicit && existsSync(explicit)) return explicit;
+  for (const name of ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"]) {
+    const hit = Bun.which(name);
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 function baseSshArgs(machine: Machine): string[] {
@@ -318,6 +338,7 @@ OMP=$(command -v omp 2>/dev/null || true)
 PI=$(command -v pi 2>/dev/null || true)
 CLAUDE=$(command -v claude 2>/dev/null || true)
 CODEX=$(command -v codex 2>/dev/null || true)
+BROWSER=$(command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null || command -v google-chrome 2>/dev/null || true)
 TOOLS=""
 BROKEN=""
 for t in ${tools.join(" ")}; do
@@ -337,7 +358,7 @@ for t in ${tools.join(" ")}; do
   esac
   TOOLS="$TOOLS $t"
 done
-printf '{"hostname":"%s","os":"%s","isKali":%s,"providers":{"omp":"%s","pi":"%s","claude":"%s","codex":"%s"},"tools":"%s","broken":"%s"}\\n' "$HN" "$OS" "$([ $KALI -eq 1 ] && echo true || echo false)" "$OMP" "$PI" "$CLAUDE" "$CODEX" "$TOOLS" "$BROKEN"
+printf '{"hostname":"%s","os":"%s","isKali":%s,"providers":{"omp":"%s","pi":"%s","claude":"%s","codex":"%s"},"tools":"%s","broken":"%s","browserPath":"%s"}\\n' "$HN" "$OS" "$([ $KALI -eq 1 ] && echo true || echo false)" "$OMP" "$PI" "$CLAUDE" "$CODEX" "$TOOLS" "$BROKEN" "$BROWSER"
 `;
 }
 
@@ -375,6 +396,7 @@ export function parseRemoteProbeOutput(stdout: string, fallbackHostname: string)
     providers?: Record<string, string>;
     tools?: string;
     broken?: string;
+    browserPath?: string;
   };
   const providers: MachineProviders = {
     omp: parsed.providers?.omp || undefined,
@@ -392,6 +414,7 @@ export function parseRemoteProbeOutput(stdout: string, fallbackHostname: string)
     ...(brokenTools.length > 0 ? { brokenTools } : {}),
     wordlists: [],
     caidoDetected: false,
+    ...(parsed.browserPath ? { browserPath: parsed.browserPath } : {}),
   };
 }
 

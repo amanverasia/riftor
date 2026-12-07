@@ -29,6 +29,10 @@ export interface MachineCapabilities {
   brokenTools?: BrokenToolInfo[];
   wordlists: string[];
   caidoDetected: boolean;
+  /** Resolved Chromium/Chrome executable used by `riftor_browser` when `engine=chromium`. */
+  browserPath?: string;
+  /** Stealth browser availability: the provisioned Camoufox build, or a system Firefox. */
+  stealthBrowser?: { ready: boolean; engine: string; detail: string };
   tailscaleIp?: string;
   nodeVersion?: string;
   providerAuthStatus?: Partial<Record<SessionProviderBinary, ProviderAuthExpiryStatus>>;

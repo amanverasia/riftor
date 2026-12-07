@@ -12,6 +12,7 @@ import { SessionManager } from "./runtime/sessionManager.ts";
 import { probeLocalMachine } from "./runtime/sshTransport.ts";
 import { ActivityRecorder } from "./activity/activityRecorder.ts";
 import { WebhookNotifier } from "./network/webhookNotifier.ts";
+import { provisionBrowserRuntimeInBackground } from "./browser/runtime.ts";
 
 export * from "./config.ts";
 export * from "./db/archive.ts";
@@ -32,6 +33,7 @@ export * from "./runtime/sessionManager.ts";
 export * from "./runtime/orchestrator.ts";
 export * from "./caido/caidoClient.ts";
 export * from "./mcp/mcpServer.ts";
+export * from "./browser/runtime.ts";
 
 export interface RiftorServerHandle {
   config: RiftorConfig;
@@ -71,6 +73,7 @@ export async function startRiftorServer(
 
   const localCaps = await probeLocalMachine();
   stores.upsertLocalMachine(localCaps);
+  void provisionBrowserRuntimeInBackground(config.browserRuntimePath);
 
   const secrets = loadSecrets(config.dataDir);
   const caido = new CaidoClient({

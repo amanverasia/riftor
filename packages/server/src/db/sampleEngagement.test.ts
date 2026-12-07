@@ -196,6 +196,7 @@ describe("POST /api/engagements/sample", () => {
     authToken: "test-only-admin-token-not-a-secret",
     extensionBundlePath: "",
     webDistPath: "",
+    browserRuntimePath: "",
   };
 
   beforeEach(() => {

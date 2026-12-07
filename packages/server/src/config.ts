@@ -30,6 +30,8 @@ export interface RiftorConfig {
   authToken: string;
   extensionBundlePath: string;
   webDistPath: string;
+  /** Playwright install directory used by the browser tools. */
+  browserRuntimePath: string;
 }
 
 interface PersistedConfigFile {
@@ -96,6 +98,8 @@ export function loadConfig(
         ? repoWebDistPath
         : bundledWebDistPath),
   );
+  // Playwright runtime for `riftor_browser` / `riftor_dom_audit`; created on first start if missing.
+  const browserRuntimePath = resolve(process.env.RIFTOR_BROWSER_DIR || join(dataDir, "browser-runtime"));
 
   const envTailscale = process.env.RIFTOR_TAILSCALE === "1" || process.env.RIFTOR_TAILSCALE === "true";
   const wantTailscale = Boolean(overrides.tailscale || envTailscale || overrides.bindMode === "tailscale");
@@ -117,6 +121,7 @@ export function loadConfig(
     authToken: token,
     extensionBundlePath,
     webDistPath,
+    browserRuntimePath,
   };
 }
 

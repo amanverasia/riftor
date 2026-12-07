@@ -311,6 +311,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         ...process.env,
         ...spec.env,
         RIFTOR_API_URL: httpUrl,
+        RIFTOR_BROWSER_DIR: spec.env?.RIFTOR_BROWSER_DIR ?? join(homedir(), ".riftor", "browser-runtime"),
       },
       handlers: {
         onFrame: (f) => sendNodeFrame({ type: "node.session.frame", sessionId: spec.sessionId, frame: f }),

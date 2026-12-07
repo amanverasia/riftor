@@ -1,18 +1,30 @@
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync } from "node:fs";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   assertSafeTarget,
+  buildLeadCards,
   DEFAULT_METHODOLOGY_ITEMS,
+  DOM_SINK_PATTERNS,
+  DOM_SOURCE_PATTERNS,
+  DOM_XSS_PAYLOADS,
   evaluateScopeHost,
+  firstEntryForSource,
   extractCaidoHosts,
   extractHostsFromCommand,
   isInfraHost,
   RECON_TASK_CHECKS,
   stripWildcardPrefix,
+  urlWithEntry,
   type AgentRole,
   type AssetKind,
+  type BrowserEngine,
+  type BrowserEngineInfo,
+  type BrowserFingerprint,
+  type DomAuditReport,
+  type DomEntry,
+  type DomSinkProbe,
   type EngagementSnapshot,
   type NoiseProfile,
   type Scope,
@@ -128,7 +140,446 @@ const FINDING_TEMPLATES: Record<string, Record<string, unknown>> = {
   idor: { title: "Insecure Direct Object Reference (IDOR)", severity: "medium", cwe: "CWE-639", description: "Direct object identifiers can be manipulated to read or mutate another principal's resource.", impact: "Unauthorized horizontal or vertical data access.", remediation: "Verify object-level ownership and role authorization on every request." },
   rce: { title: "Remote Code Execution (RCE)", severity: "critical", cwe: "CWE-94", description: "Attacker-controlled input reaches code/command execution sinks.", impact: "Complete host compromise and lateral movement.", remediation: "Eliminate shell/eval execution of user input and validate strictly." },
   auth_bypass: { title: "Authentication Bypass", severity: "critical", cwe: "CWE-287", description: "Authentication checks can be bypassed or spoofed.", impact: "Unauthorized administrative or account access.", remediation: "Fail closed on auth middleware and validate tokens server-side." },
+  dom_xss: { title: "DOM-based Cross-Site Scripting (XSS)", severity: "high", cwe: "CWE-79", description: "An untrusted URL or postMessage source reaches a dangerous DOM sink, so attacker-controlled markup executes as script in the victim's browser.", impact: "Script execution in the target origin: session/token theft, account takeover, actions on behalf of the victim.", remediation: "Use context-aware sinks (textContent, setAttribute), sanitize with a vetted HTML sanitizer, restrict postMessage origins, and enforce a strict Content-Security-Policy." },
+  html_injection: { title: "HTML Injection", severity: "low", cwe: "CWE-79", description: "Untrusted input is written into the DOM as markup, and the injection point is not exploitable for script execution at this time.", impact: "Page defacement, phishing content, and content spoofing inside the trusted origin. Escalate if a later gadget restores script execution.", remediation: "Encode untrusted input before inserting into the DOM; prefer textContent over innerHTML." },
 };
+
+const DOM_XSS_STEPS = [
+  "Identify the tainted source in the URL: fragment, path segment, or query parameter.",
+  "Locate the DOM sink the source reaches (innerHTML, document.write, jQuery .html(), eval, ...).",
+  "Open the PoC URL in a fresh private window and compare against the negative-control URL that must not execute.",
+  "Capture the browser console alert, console timeline, and DOM snapshot into the evidence vault.",
+];
+
+const BROWSER_CANDIDATES = [
+  "chromium",
+  "chromium-browser",
+  "google-chrome",
+  "google-chrome-stable",
+  "msedge",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+];
+
+/** Locate a Chromium-family browser once per process: explicit env, then PATH, then Playwright's cache. */
+let browserPathCache: { value: string | null } | null = null;
+async function resolveBrowserPath(pi: ExtensionApi): Promise<string | null> {
+  if (browserPathCache) return browserPathCache.value;
+  let found: string | null = null;
+  const explicit = process.env.RIFTOR_BROWSER_PATH;
+  if (explicit && existsSync(explicit)) {
+    found = explicit;
+  } else if (!explicit) {
+    try {
+      const res = await pi.exec("bash", ["-lc", BROWSER_CANDIDATES.map((c) => `command -v '${c}'`).join("; "), "2>/dev/null"], {
+        timeout: 10_000,
+      });
+      found = res.stdout.split("\n").map((l) => l.trim()).find((l) => l && existsSync(l)) ?? null;
+      if (!found && process.env.RIFTOR_BROWSER_DIR) {
+        const res2 = await pi.exec(
+          "bash",
+          ["-lc", `find '${shq(process.env.RIFTOR_BROWSER_DIR)}' -maxdepth 3 -type f \\( -name headless_shell -o -name chrome \\) -perm -u+x 2>/dev/null | head -1`],
+          { timeout: 10_000 },
+        );
+        const hit = res2.stdout.trim();
+        if (hit && existsSync(hit)) found = hit;
+      }
+    } catch {
+      found = null;
+    }
+  }
+  browserPathCache = { value: found };
+  return found;
+}
+
+/** Split a URL into the components an attacker can control. */
+function urlParts(rawUrl: string): { base: string; origin: string; path: string; query: string; hash: string } {
+  const u = new URL(rawUrl);
+  return {
+    base: `${u.origin}${u.pathname}`,
+    origin: u.origin,
+    path: u.pathname,
+    query: u.search.replace(/^\?/, ""),
+    hash: u.hash.replace(/^#/, ""),
+  };
+}
+
+function snippetIndexed(text: string, start: number, end: number): string {
+  const from = Math.max(0, start - 30);
+  const to = Math.min(text.length, end + 30);
+  return text.slice(from, to).replace(/\s+/g, " ");
+}
+
+/**
+ * Build lead cards from captured JavaScript. `texts` are concatenated script
+ * bodies; postMessage listeners are detected per file so they can be reported
+ * as their own entry point.
+ */
+function domAuditReport(target: string, texts: string[], warnings: string[] = []): DomAuditReport {
+  const corpus = texts.join("\n");
+  const sourceCounts = new Map<string, number>();
+  const sinkCounts = new Map<string, { count: number; snippets: string[] }>();
+
+  for (const pattern of DOM_SOURCE_PATTERNS) {
+    let n = 0;
+    for (let m = pattern.re.exec(corpus); m !== null; m = pattern.re.exec(corpus)) {
+      n++;
+      if (pattern.re.lastIndex === m.index) pattern.re.lastIndex++;
+    }
+    if (n > 0) sourceCounts.set(pattern.id, n);
+  }
+  for (const pattern of DOM_SINK_PATTERNS) {
+    let n = 0;
+    const snippets: string[] = [];
+    for (let m = pattern.re.exec(corpus); m !== null; m = pattern.re.exec(corpus)) {
+      n++;
+      if (snippets.length < 3) snippets.push(snippetIndexed(corpus, m.index, m.index + m[0].length));
+      if (pattern.re.lastIndex === m.index) pattern.re.lastIndex++;
+    }
+    if (n > 0) sinkCounts.set(pattern.id, { count: n, snippets });
+  }
+
+  const sources = DOM_SOURCE_PATTERNS.filter((p) => sourceCounts.has(p.id));
+  const sinks = DOM_SINK_PATTERNS.filter((p) => sinkCounts.has(p.id));
+  const cards = buildLeadCards(sources, sinks);
+  const executableSinks = new Set(
+    DOM_SINK_PATTERNS.filter((p) => p.tag === "sink").map((p) => p.id),
+  );
+  const payload = DOM_XSS_PAYLOADS[0] ?? { payload: "<img src=x onerror=alert(1)>", name: "img-onerror", executable: true };
+  const probes: DomSinkProbe[] = cards.map((card, index) => ({
+    index,
+    src: card.source.id,
+    sink: card.sink.id,
+    entrySource: card.source.id,
+    payload: payload.payload,
+    executable: executableSinks.has(card.sink.id),
+    url: urlWithEntry(target, firstEntryForSource(card.source.id), payload.payload),
+    verdict: "unverified",
+  }));
+
+  return {
+    target,
+    scripts: texts.length,
+    pairs: probes.length,
+    probes,
+    confirmed: 0,
+    sources: [...sourceCounts.entries()].map(([id, count]) => ({ id, count })),
+    sinks: [...sinkCounts.entries()].map(([id, v]) => ({ id, count: v.count })),
+    warnings,
+  };
+}
+
+interface JxscoutArtifact {
+  scripts?: Array<{ url?: string; content?: string; code?: string; body?: string }>;
+  requests?: Array<{ url?: string; content?: string }>;
+  target?: string;
+  url?: string;
+  warnings?: string[];
+}
+
+/** Parse jxscout output: an in-memory export, a JSON object, or a directory of captured files. */
+interface JxscoutCorpus {
+  texts: string[];
+  warnings: string[];
+  ok: boolean;
+}
+
+async function readJxscoutCorpus(pi: ExtensionApi, artifactPath: string, target: string): Promise<JxscoutCorpus> {
+  const texts: string[] = [];
+  const warnings: string[] = [];
+  let isFile = false;
+  let exists = false;
+  try {
+    const st = await stat(artifactPath);
+    exists = true;
+    isFile = st.isFile();
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    warnings.push(`jxscout artifact "${artifactPath}" not found; auditing the target's own script tags instead.`);
+  } else if (isFile) {
+    const raw = await readFile(artifactPath, "utf8");
+    try {
+      const parsed = JSON.parse(raw) as JxscoutArtifact;
+      for (const script of parsed.scripts ?? []) {
+        const body = script.content ?? script.code ?? script.body;
+        if (body) texts.push(body);
+      }
+      for (const req of parsed.requests ?? []) {
+        if (req.content) texts.push(req.content);
+      }
+      if (texts.length === 0) texts.push(raw);
+    } catch {
+      texts.push(raw);
+    }
+  } else {
+    const res = await pi.exec("bash", ["-lc", `find '${shq(artifactPath)}' -type f \\( -name '*.js' -o -name '*.json' \\) -size -4M | head -2000 | xargs -r cat`], {
+      timeout: 60_000,
+    });
+    if (res.stdout.trim()) texts.push(res.stdout);
+    else warnings.push(`No .js/.json files under jxscout artifact "${artifactPath}".`);
+  }
+  return { texts, warnings, ok: texts.length > 0 };
+}
+
+
+interface BrowserProbeResult {
+  url: string;
+  controlUrl?: string;
+  title: string;
+  verdict: "confirmed" | "no-execution" | "blocked" | "error";
+  markerPresent: boolean;
+  alertFired: boolean;
+  controlClean: boolean;
+  note: string;
+  capturedAt: string;
+  engine?: BrowserEngineInfo;
+  fingerprint?: BrowserFingerprint;
+}
+
+export interface BrowserConfirmOptions {
+  /** URL that already carries the payload in the entry component under test. */
+  probeUrl: string;
+  /** Same page with no payload; a marker already present here invalidates the probe. */
+  controlUrl: string;
+  payload: string;
+  entry: DomEntry;
+  timeoutMs?: number;
+  engine?: BrowserEngine;
+  headless?: "true" | "virtual";
+  humanize?: boolean;
+  geoip?: boolean;
+  proxy?: string;
+  profileDir?: string;
+}
+
+function browserRuntimeDir(): string {
+  return process.env.RIFTOR_BROWSER_DIR || join(process.cwd(), ".riftor", "browser");
+}
+
+/**
+ * Environment for the browser child process. The agent's session token, engagement id and
+ * the optional OSINT API keys are stripped: a stealth browser runs untrusted page JavaScript,
+ * so it must never be able to read Riftor's credentials from its own environment.
+ */
+const SCRUBBED_ENV_KEYS = [
+  "RIFTOR_SESSION_TOKEN",
+  "RIFTOR_API_URL",
+  "RIFTOR_ENGAGEMENT_ID",
+  "RIFTOR_SESSION_ID",
+  "RIFTOR_NONCE",
+  "SHODAN_API_KEY",
+  "GITHUB_TOKEN",
+  "GITHUB_PAT",
+  "CAIDO_TOKEN",
+];
+
+export /**
+ * Camoufox resolves its build through the user cache dir. Point that at the Riftor
+ * runtime only when a build is actually provisioned there; otherwise keep the host
+ * cache (a build may already exist) and never force an online fetch mid-probe.
+ */
+function camoufoxCacheHome(): string | null {
+  const runtimeCache = join(browserRuntimeDir(), "cache");
+  if (existsSync(join(runtimeCache, "camoufox", "browsers", "official"))) return runtimeCache;
+  const hostCache = join(process.env.HOME ?? "", ".cache");
+  if (existsSync(join(hostCache, "camoufox", "browsers", "official"))) return hostCache;
+  return null;
+}
+
+export function browserEnvPrefix(browserPath: string | null, profileDir: string): string {
+  const dir = browserRuntimeDir();
+  // `env` parses its options before any assignment, so `-u` must come first; this
+  // coreutils build rejects a `--` terminator, so none is emitted (nothing can glue).
+  const unset = SCRUBBED_ENV_KEYS.map((key) => `-u ${key}`).join(" ");
+  const assignments = [
+    `PLAYWRIGHT_BROWSERS_PATH='${shq(join(dir, "browsers"))}'`,
+    // camoufox resolves its build from the user cache dir; XDG_CACHE_HOME redirects it.
+    ...(camoufoxCacheHome() ? [`XDG_CACHE_HOME='${shq(camoufoxCacheHome()!)}'`] : []),
+    `RIFTOR_PROFILE_DIR='${shq(profileDir)}'`,
+  ];
+  if (browserPath) assignments.push(`RIFTOR_BROWSER_PATH='${shq(browserPath)}'`);
+  return `env ${unset} ${assignments.join(" ")} `;
+}
+
+/** Per-engagement profile so an authenticated walk stays authenticated across probes. */
+function engagementProfileDir(): string {
+  const eng = process.env.RIFTOR_ENGAGEMENT_ID || "local";
+  return join(browserRuntimeDir(), "profiles", eng.replace(/[^a-zA-Z0-9_-]/g, "_"));
+}
+
+/**
+ * Firefox refuses to start on a profile another instance holds. A stealth browser must
+ * keep one profile (cookie/login state is the point), so probes queue on a per-profile
+ * lock instead of racing, and a profile left behind by a killed process is reclaimed.
+ *//**
+ * Firefox refuses to start on a profile another instance holds, and a killed browser
+ * leaves `lock`/`.parentlock` behind. The kernel owns the lock instead of our own
+ * bookkeeping: flock is released the moment the holding process dies, so no staleness
+ * heuristic (and no `pgrep` whose pattern matches its own command line) is needed.
+ */
+function profileLockCommand(profileDir: string, cmd: string): string {
+  const lockPath = join(profileDir, ".riftor.lock");
+  mkdirSync(profileDir, { recursive: true });
+  return `flock -w 180 '${shq(lockPath)}' -c '${shq(cmd)}'`;
+}
+
+
+
+/** Generated probe script; exported so a test can prove it parses for both engines. */
+export function confirmScript(options: BrowserConfirmOptions): string {
+  const script = `import { chromium } from "playwright";
+
+const probeUrl = ${JSON.stringify(options.probeUrl)};
+const controlUrl = ${JSON.stringify(options.controlUrl)};
+const entry = ${JSON.stringify(options.entry)};
+const payload = ${JSON.stringify(options.payload)};
+const timeout = ${String(options.timeoutMs ?? 15_000)};
+
+// Markup the payload introduces. A marker only counts when it is absent from the clean control page.
+const marker = (payload.match(/onerror=|onload=|ontoggle=|srcdoc|<iframe|<script|javascript:/i) || ["<img"])[0];
+const engine = ${JSON.stringify(options.engine ?? "camoufox")};
+const profileDir = ${JSON.stringify(options.profileDir ?? "")};
+const humanize = ${options.humanize !== false};
+const headless = ${JSON.stringify(options.headless ?? "true")};
+const proxy = ${JSON.stringify(options.proxy ?? "")};
+
+// Launch through a helper so both engines expose the same { browser, context }.
+async function launch() {
+  if (engine === "chromium") {
+    const { chromium } = await import("playwright");
+    const browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.RIFTOR_BROWSER_PATH || undefined,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    return { browser, context: await browser.newContext({ ignoreHTTPSErrors: true }), version: browser.version() };
+  }
+  const { Camoufox } = await import("camoufox");
+  const launchOpts = {
+    headless: headless === "virtual" ? "virtual" : true,
+    humanize,
+    geoip: ${JSON.stringify(options.geoip !== false)},
+    os: "linux",
+    ...(proxy ? { proxy: { server: proxy } } : {}),
+    ...(profileDir
+      ? { persistent_context: true, user_data_dir: profileDir }
+      : {}),
+  };
+  const ctx = await Camoufox(launchOpts);
+  // With a persistent profile Camoufox returns the context itself.
+  const context = profileDir ? ctx : await ctx.newContext({ ignoreHTTPSErrors: true });
+  const browser = profileDir ? context.browser() : ctx;
+  return { browser, context, version: browser ? browser.version() : "camoufox" };
+}
+
+async function probe(context, url, inject) {
+  const page = await context.newPage();
+  let alertFired = false;
+  page.on("dialog", async (d) => { alertFired = true; await d.dismiss(); });
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout });
+    if (inject) {
+      if (entry === "postmessage") {
+        await page.evaluate((p) => window.dispatchEvent(new MessageEvent("message", { data: p, origin: location.origin })), payload);
+      } else if (entry === "hash") {
+        await page.evaluate(() => window.dispatchEvent(new HashChangeEvent("hashchange")));
+      } else if (entry === "popstate") {
+        await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
+      }
+    }
+    await page.waitForTimeout(1500);
+    const state = await page.evaluate((m) => {
+      const html = String(document.documentElement.innerHTML || "");
+      return {
+        markerPresent: html.includes(m),
+        scriptCount: document.scripts.length,
+        title: document.title,
+      };
+    }, marker);
+    return { ...state, alertFired, error: null };
+  } catch (error) {
+    return { markerPresent: false, scriptCount: 0, title: "", alertFired, error: String(error && error.message || error) };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+let browser = null;
+try {
+  const launched = await launch();
+  browser = launched.browser;
+  const { context, version } = launched;
+  const main = await probe(context, probeUrl, true);
+  const control = await probe(context, controlUrl, false);
+
+  // A page that already ships the marker cannot attribute it to the payload.
+  const controlClean = !control.markerPresent;
+  let verdict = "no-execution";
+  let note = "No DOM execution observed.";
+  if (main.alertFired && controlClean) {
+    verdict = "confirmed";
+    note = "alert() fired on the payload URL; the control page stayed silent.";
+  } else if (!controlClean) {
+    verdict = "blocked";
+    note = "The clean control page already contains the marker, so the behavior is page-wide, not payload-specific.";
+  } else if (main.markerPresent && main.scriptCount > 1) {
+    verdict = "confirmed";
+    note = "Payload markup landed in the DOM and spawned a script element; the control page stayed clean.";
+  } else if (main.markerPresent) {
+    note = "Payload landed as markup but did not execute; possible HTML injection or a CSP-protected sink.";
+  } else if (main.error) {
+    verdict = "error";
+    note = main.error;
+  }
+  const fingerprintPage = await context.newPage();
+  await fingerprintPage.goto("about:blank");
+  const fingerprint = await fingerprintPage.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl");
+    const dbg = gl && gl.getExtension("WEBGL_debug_renderer_info");
+    return {
+      userAgent: navigator.userAgent,
+      webdriver: navigator.webdriver,
+      plugins: navigator.plugins.length,
+      languages: navigator.languages.join(","),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      screen: screen.width + "x" + screen.height,
+      webglVendor: dbg && gl ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) + " / " + gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : "none",
+      headlessHint: /HeadlessChrome|Headless/i.test(navigator.userAgent),
+    };
+  });
+  await fingerprintPage.close();
+
+  console.log(JSON.stringify({
+    url: probeUrl,
+    controlUrl,
+    title: main.title,
+    verdict,
+    markerPresent: main.markerPresent,
+    alertFired: main.alertFired,
+    controlClean,
+    note,
+    engine: { engine, version, spoofed: engine === "camoufox" },
+    fingerprint,
+  }));
+} catch (error) {
+  console.log(JSON.stringify({ url: probeUrl, verdict: "error", note: String(error && error.message || error) }));
+} finally {
+  // Closing a persistent Camoufox context can hang; the result is already printed,
+  // so bound the cleanup and exit explicitly rather than blocking the caller.
+  if (browser) {
+    await Promise.race([
+      browser.close().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 5000)),
+    ]);
+  }
+  process.exit(0);
+}
+`;
+  return script;
+}
 
 export default function riftorExtension(pi: ExtensionApi) {
   const role = ((process.env.RIFTOR_ROLE || "operator") as AgentRole);
@@ -230,6 +681,33 @@ export default function riftorExtension(pi: ExtensionApi) {
       }
     }
 
+    const browserTargets =
+      event.toolName === "riftor_browser"
+        ? [input.url, input.controlUrl]
+        : event.toolName === "riftor_dom_audit"
+          ? [input.target]
+          : [];
+    for (const raw of browserTargets) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      let host: string;
+      try {
+        host = new URL(raw).hostname;
+      } catch {
+        return { block: true, reason: `Blocked ${event.toolName}: "${raw}" is not a valid http(s) URL.` };
+      }
+      if (!scope) continue;
+      const verdict = evaluateScopeHost(host, scope);
+      if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+        const reason = `Blocked ${event.toolName}: ${verdict.message}`;
+        if (!ctx.hasUI) return { block: true, reason };
+        const ok = await ctx.ui.confirm(
+          verdict.verdict === "out_of_scope" ? "Out-of-Scope Browser Target" : "Unlisted Browser Target",
+          `${event.toolName} will load "${host}" in a headless browser.\n${verdict.message}\n\nAllow anyway?`,
+        );
+        if (!ok) return { block: true, reason };
+      }
+    }
+
     if (event.toolName === "bash" && typeof input.command === "string") {
       const cmd = input.command;
       if (isSubagentPollingCommand(cmd)) {
@@ -293,6 +771,12 @@ export default function riftorExtension(pi: ExtensionApi) {
       }
     } else if (event.toolName === "riftor_http") {
       toTick.push("Security headers review");
+    } else if (event.toolName === "riftor_browser" && input.probe !== false) {
+      toTick.push("DOM-based XSS");
+    } else if (event.toolName === "riftor_dom_audit") {
+      toTick.push("DOM source/sink audit");
+      if (input.confirm === true) toTick.push("DOM-based XSS");
+      if (input.entry === "postmessage") toTick.push("Postmessage vulnerabilities");
     }
 
     for (const itemName of new Set(toTick)) {
@@ -657,6 +1141,303 @@ export default function riftorExtension(pi: ExtensionApi) {
       return {
         content: [{ type: "text", text: wrapUntrusted(rawOutput, nonce, `http:${method}:${params.url}`) }],
         details: { url: params.url, method, exitCode: res.code },
+      };
+    },
+  });
+
+  // 4b. Browser tool — real DOM navigation with Playwright, execution confirmation
+  pi.registerTool({
+    name: "riftor_browser",
+    label: "Browser",
+    description: "Drive a headless Chromium DOM: open scope-checked URLs, fire/detect DOM XSS sources (fragment, query, path, postMessage), and confirm script execution behind a negative control.",
+    promptGuidelines: [
+      "A DOM XSS claim is only real when riftor_browser reports verdict=confirmed on the payload URL while the control URL stays clean. HTML insertion or DevTools-console execution is not XSS.",
+    ],
+    parameters: objSchema({
+      url: strSchema("In-scope URL to load (http/https)"),
+      probe: boolSchema("Run DOM XSS confirmation against the URL (default true)", true),
+      payload: strSchema("Payload to inject (default <img src=x onerror=alert(1)>)", true),
+      entry: enumSchema(["hash", "path", "query", "postmessage", "none"], "Which URL component carries the payload (default hash)", true),
+      sink: strSchema("Sink being tested, e.g. innerHTML, eval (informational, stored in the report)", true),
+      controlUrl: strSchema("Negative-control URL without the payload (defaults to the clean base URL)", true),
+      engine: enumSchema(["camoufox", "chromium"], "Browser engine (default camoufox: patched Firefox, webdriver hidden)", true),
+      humanize: boolSchema("Human-like mouse/keyboard timing (camoufox only, default true)", true),
+      headless: enumSchema(["true", "virtual"], "true = headless; virtual = real window on Xvfb (camoufox only, default true)", true),
+      geoip: boolSchema("Derive timezone/locale/WebRTC from the egress IP (default true)", true),
+      proxy: strSchema("Proxy URL for the probe, e.g. http://user:pass@host:8080", true),
+      saveEvidenceTitle: strSchema("If set, store the probe transcript in the evidence vault", true),
+      findingId: strSchema("Optional finding ID to link saved evidence", true),
+    }),
+    async execute(_id, params, signal) {
+      await refreshSnapshot();
+      let host: string;
+      try {
+        host = new URL(params.url).hostname;
+      } catch {
+        throw new Error(`Invalid URL: ${params.url}`);
+      }
+      assertScopeForHost(host);
+
+      const entry: DomEntry = (params.entry as DomEntry) ?? "hash";
+      if (entry === "path") {
+        throw new Error("entry=path is not supported by riftor_browser; choose hash, query, or postmessage.");
+      }
+      const shouldProbe = params.probe !== false;
+      const payload = params.payload || DOM_XSS_PAYLOADS[0]?.payload || "<img src=x onerror=alert(1)>";
+      const probeUrl = shouldProbe && entry !== "none" ? urlWithEntry(params.url, entry, payload) : params.url;
+      const controlUrl = params.controlUrl || urlParts(params.url).base;
+      const engine: BrowserEngine = (params.engine as BrowserEngine) ?? "camoufox";
+      if (params.proxy) assertSafeTarget(new URL(params.proxy.replace(/^[a-z]+:\/\//i, "")).hostname);
+      const profileDir = engagementProfileDir();
+
+      const browserPath = engine === "chromium" ? await resolveBrowserPath(pi) : null;
+      const runtimeDir = browserRuntimeDir();
+      const scriptPath = join(runtimeDir, `probe-${randomBytes(6).toString("hex")}.mjs`);
+      const script = confirmScript({
+        probeUrl,
+        controlUrl,
+        payload,
+        entry,
+        timeoutMs: 20_000,
+        engine,
+        humanize: params.humanize,
+        headless: params.headless,
+        geoip: params.geoip,
+        proxy: params.proxy,
+        profileDir,
+      });
+      await writeFile(scriptPath, script, "utf8");
+
+      const cmd = `cd '${shq(runtimeDir)}' && ${browserEnvPrefix(browserPath, profileDir)}bun '${shq(scriptPath)}'`;
+      let res: ExtensionExecResult;
+      try {
+        res = await pi.exec("bash", ["-lc", profileLockCommand(profileDir, cmd)], { signal, timeout: 240_000 });
+      } finally {
+        await rm(scriptPath, { force: true }).catch(() => {});
+      }
+
+      const stdout = (res.stdout || "").trim();
+      let result: BrowserProbeResult;
+      try {
+        const parsed = JSON.parse(stdout.split("\n").filter(Boolean).pop() ?? "{}") as Partial<BrowserProbeResult>;
+        result = {
+          url: typeof parsed.url === "string" ? parsed.url : probeUrl,
+          controlUrl,
+          title: typeof parsed.title === "string" ? parsed.title : "",
+          verdict: (parsed.verdict as BrowserProbeResult["verdict"]) ?? "error",
+          markerPresent: Boolean(parsed.markerPresent),
+          alertFired: Boolean(parsed.alertFired),
+          controlClean: Boolean(parsed.controlClean),
+          note: typeof parsed.note === "string" ? parsed.note : "No structured output.",
+          capturedAt: new Date().toISOString(),
+          engine: parsed.engine,
+          fingerprint: parsed.fingerprint,
+        };
+      } catch {
+        result = {
+          url: probeUrl,
+          title: "",
+          verdict: "error",
+          markerPresent: false,
+          alertFired: false,
+          controlClean: false,
+          note: truncateText(`${stdout}\n${res.stderr || ""}`.trim() || "Browser produced no output.").slice(0, 1200),
+          capturedAt: new Date().toISOString(),
+        };
+      }
+
+      if (params.saveEvidenceTitle && client.isConnected) {
+        try {
+          await client.addEvidence({
+            findingId: params.findingId,
+            kind: "browser_probe",
+            title: params.saveEvidenceTitle,
+            rawRequest: [
+            `${entry.toUpperCase()} ${probeUrl}`,
+            `control: ${controlUrl}`,
+            `payload: ${payload}`,
+            `engine: ${result.engine?.engine ?? engine} ${result.engine?.version ?? ""} (spoofed=${result.engine?.spoofed ?? false})`,
+            `fingerprint: ${JSON.stringify(result.fingerprint ?? {})}`,
+          ].join("\n"),
+            rawResponse: JSON.stringify(result, null, 2),
+            curlCommand: `riftor_browser url=${probeUrl}`,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+
+      const summary = [
+        `verdict: ${result.verdict}${result.verdict === "confirmed" ? " (script execution reproduced)" : ""}`,
+        `probe: ${probeUrl}`,
+        `control: ${controlUrl}`,
+        `alert: ${result.alertFired} | payload markup in DOM: ${result.markerPresent} | control clean: ${result.controlClean} | title: ${result.title || "(none)"}`,
+        `note: ${result.note}`,
+        params.sink ? `sink under test: ${params.sink}` : "",
+      ].filter(Boolean).join("\n");
+
+      return {
+        content: [{ type: "text", text: wrapUntrusted(summary, nonce, `browser:${host}`) }],
+        details: result,
+      };
+    },
+  });
+
+  // 4c. DOM source/sink audit — lead cards from captured JavaScript
+  pi.registerTool({
+    name: "riftor_dom_audit",
+    label: "DOM Audit",
+    description: "Scan captured JavaScript (jxscout artifact, file, or the target's own script tags) for DOM XSS sources and sinks, emit prioritized source->sink lead cards, and optionally confirm leads with riftor_browser.",
+    promptGuidelines: [
+      "Feed leads to riftor_browser or delegated testers; only verdict=confirmed leads are findings.",
+      "Prefer a jxscout capture of the authenticated and unauthenticated walk over a single script-tag harvest.",
+    ],
+    parameters: objSchema({
+      target: strSchema("In-scope base URL to audit"),
+      artifactPath: strSchema("jxscout export directory or JSON file (default: scrape the target's own script tags)", true),
+      limit: numSchema("Max lead cards to probe or report (default 20, max 100)", true),
+      confirm: boolSchema("Confirm executable leads with a real browser (default false)", true),
+      engine: enumSchema(["camoufox", "chromium"], "Browser engine for confirmations (default camoufox)", true),
+      proxy: strSchema("Proxy URL applied to every confirmation", true),
+      entry: enumSchema(["hash", "path", "query", "postmessage", "none"], "Force one entry point for every probe", true),
+      saveEvidenceTitle: strSchema("If set, store the audit report in the evidence vault", true),
+      findingId: strSchema("Optional finding ID to link saved evidence", true),
+    }),
+    async execute(_id, params, signal) {
+      await refreshSnapshot();
+      let host: string;
+      try {
+        host = new URL(params.target).hostname;
+      } catch {
+        throw new Error(`Invalid target URL: ${params.target}`);
+      }
+      assertScopeForHost(host);
+
+      const limit = Math.min(100, Math.max(1, Number(params.limit ?? 20) || 20));
+      const corpus = await readJxscoutCorpus(pi, params.artifactPath ?? "", params.target);
+
+      let texts = corpus.texts;
+      if (texts.length === 0) {
+        const origin = new URL(params.target).origin;
+        const listed = await pi.exec("bash", ["-lc", `curl -s --max-time 15 -L '${shq(params.target)}' | grep -Eo 'src="[^"]+\\.js[^"]*"' | sed 's/src="//;s/"$//' | head -50`], {
+          signal,
+          timeout: 30_000,
+        });
+        const urls = listed.stdout
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(0, 50)
+          .map((u) => (u.startsWith("http") ? u : u.startsWith("/") ? `${origin}${u}` : `${origin}/${u}`));
+        if (urls.length > 0) {
+          const fetched = await pi.exec(
+            "bash",
+            ["-lc", urls.map((u) => `curl -s --max-time 20 -L '${shq(u)}'`).join("\n")],
+            { signal, timeout: 120_000 },
+          );
+          if (fetched.stdout.trim()) texts = [fetched.stdout];
+        }
+      }
+
+      const report = domAuditReport(params.target, texts, corpus.warnings);
+      const forcedEntry = (params.entry as DomEntry | undefined) ?? undefined;
+
+      const chosen = report.probes.slice(0, limit).map((probe) => {
+        const natural = firstEntryForSource(probe.src);
+        const entryToUse = forcedEntry && forcedEntry !== "none" ? forcedEntry : natural === "none" ? "hash" : natural;
+        const entrySource = natural === "none" || natural === entryToUse ? probe.src : `hash->${probe.sink}`;
+        return {
+          ...probe,
+          entrySource,
+          url: urlWithEntry(params.target, entryToUse, probe.payload),
+        };
+      });
+      for (const probe of chosen) {
+        try {
+          assertScopeForHost(new URL(probe.url ?? params.target).hostname);
+        } catch {
+          probe.verdict = "blocked";
+          probe.note = "Probe URL fell outside engagement scope.";
+        }
+      }
+
+      if (params.confirm) {
+        const engine: BrowserEngine = (params.engine as BrowserEngine) ?? "camoufox";
+        if (params.proxy) assertSafeTarget(new URL(params.proxy.replace(/^[a-z]+:\/\//i, "")).hostname);
+        const browserPath = engine === "chromium" ? await resolveBrowserPath(pi) : null;
+        const runtimeDir = browserRuntimeDir();
+        const profileDir = engagementProfileDir();
+        for (const probe of chosen) {
+          if (probe.verdict === "blocked" || !probe.executable || !probe.url) continue;
+          const scriptPath = join(runtimeDir, `audit-${randomBytes(6).toString("hex")}.mjs`);
+          const entry = forcedEntry && forcedEntry !== "none" ? forcedEntry : firstEntryForSource(probe.entrySource);
+          await writeFile(
+            scriptPath,
+            confirmScript({
+              probeUrl: probe.url,
+              payload: probe.payload,
+              entry,
+              controlUrl: urlParts(params.target).base,
+              timeoutMs: 15_000,
+              engine,
+              proxy: params.proxy,
+              profileDir,
+            }),
+            "utf8",
+          );
+          const res = await pi.exec(
+            "bash",
+            ["-lc", profileLockCommand(profileDir, `cd '${shq(runtimeDir)}' && ${browserEnvPrefix(browserPath, profileDir)}bun '${shq(scriptPath)}'`)],
+            { signal, timeout: 180_000 },
+          );
+          await rm(scriptPath, { force: true }).catch(() => {});
+          const last = (res.stdout || "").trim().split("\n").filter(Boolean).pop();
+          try {
+            const parsed = JSON.parse(last ?? "{}") as Partial<BrowserProbeResult>;
+            probe.verdict = (parsed.verdict as DomSinkProbe["verdict"]) ?? "error";
+            probe.note = parsed.note;
+            probe.title = parsed.title;
+            if (parsed.engine) report.engine = parsed.engine;
+            if (probe.verdict === "confirmed") report.confirmed++;
+          } catch {
+            probe.verdict = "error";
+            probe.note = truncateText((res.stderr || res.stdout || "no output").trim()).slice(0, 400);
+          }
+        }
+      }
+
+      report.pairs = chosen.length;
+      report.probes = chosen;
+
+      if (params.saveEvidenceTitle && client.isConnected) {
+        try {
+          await client.addEvidence({
+            findingId: params.findingId,
+            kind: "dom_audit",
+            title: params.saveEvidenceTitle,
+            rawRequest: `DOM audit ${params.target}${params.artifactPath ? ` from ${params.artifactPath}` : ""}`,
+            rawResponse: JSON.stringify(report, null, 2),
+            curlCommand: `riftor_dom_audit target=${params.target}`,
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+
+      const summary = [
+        `DOM audit ${report.target}: ${report.scripts} script bodies, ${report.sources.length} sources, ${report.sinks.length} sinks, ${report.pairs} lead cards, ${report.confirmed} confirmed`,
+        report.sources.length ? `sources: ${report.sources.map((s) => `${s.id}(${s.count})`).join(", ")}` : "sources: none",
+        report.sinks.length ? `sinks: ${report.sinks.map((s) => `${s.id}(${s.count})`).join(", ")}` : "sinks: none",
+        ...report.warnings.map((w) => `warning: ${w}`),
+        "",
+        ...report.probes.map(
+          (p) => `#${p.index} [${p.verdict}] ${p.src} -> ${p.sink}${p.executable ? "" : " (non-executable sink)"}\n    ${p.url}\n    ${p.note ?? ""}`,
+        ),
+      ].join("\n");
+
+      return {
+        content: [{ type: "text", text: wrapUntrusted(summary, nonce, `dom-audit:${host}`) }],
+        details: report,
       };
     },
   });

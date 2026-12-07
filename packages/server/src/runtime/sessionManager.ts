@@ -440,6 +440,7 @@ export class SessionManager {
         : `http://127.0.0.1:${this.actualServerPort}`;
 
     const injectedEnv: Record<string, string> = {
+      ...process.env,
       RIFTOR_API_URL: apiUrl,
       RIFTOR_SESSION_TOKEN: sessionToken,
       RIFTOR_ENGAGEMENT_ID: engagement.id,
@@ -447,6 +448,8 @@ export class SessionManager {
       RIFTOR_ROLE: session.role,
       RIFTOR_NOISE_PROFILE: engagement.noiseProfile,
       RIFTOR_NONCE: nonce,
+      RIFTOR_BROWSER_DIR: this.config.browserRuntimePath,
+      ...(machine.capabilities.browserPath ? { RIFTOR_BROWSER_PATH: machine.capabilities.browserPath } : {}),
       ...(secrets.shodanApiKey ? { SHODAN_API_KEY: secrets.shodanApiKey } : {}),
       ...(secrets.githubToken ? { GITHUB_TOKEN: secrets.githubToken } : {}),
     };
