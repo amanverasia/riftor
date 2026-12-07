@@ -1,4 +1,5 @@
 import type { MachineStatus, ServerWsEvent } from "@riftor/contracts";
+import type { EngagementWebhookOverride } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 
 export type WebhookEventType =
@@ -103,16 +104,31 @@ export function formatWebhookPayload(
   };
 }
 
+export interface WebhookNotifierConfig {
+  url?: string;
+  events?: string[];
+  cooldownSec?: number;
+  engagementWebhooks?: Record<string, EngagementWebhookOverride>;
+}
+
+export interface ResolvedWebhookConfig {
+  url?: string;
+  events: string[];
+  cooldownSec: number;
+}
+
 export class WebhookNotifier {
   private readonly seenFindings = new Set<string>();
   private readonly machineStatuses = new Map<string, MachineStatus>();
   private readonly budgetAlerted = new Set<string>();
+  private readonly lastSentAt = new Map<string, number>();
   private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
-    private readonly getConfig: () => { url?: string; events?: string[] },
+    private readonly getConfig: () => WebhookNotifierConfig,
     private readonly stores: RiftorStores,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly nowMs: () => number = Date.now,
   ) {
     for (const eng of stores.listEngagements()) {
       for (const f of stores.listFindings(eng.id)) {
@@ -207,17 +223,45 @@ export class WebhookNotifier {
     }
   }
 
-  async sendTest(): Promise<{ ok: boolean; status?: number; error?: string }> {
+  resolveConfig(engagementId?: string): ResolvedWebhookConfig {
     const cfg = this.getConfig();
-    const url = cfg.url?.trim();
-    if (!url) return { ok: false, error: "No webhook URL configured" };
+    const override = engagementId ? cfg.engagementWebhooks?.[engagementId] : undefined;
+    const url = override?.url?.trim() || cfg.url?.trim() || undefined;
+    const events =
+      override?.events !== undefined
+        ? override.events
+        : cfg.events && cfg.events.length > 0
+          ? cfg.events
+          : [...DEFAULT_WEBHOOK_EVENTS];
+    const rawCooldown = override?.cooldownSec !== undefined ? override.cooldownSec : cfg.cooldownSec;
+    const cooldownSec =
+      typeof rawCooldown === "number" && Number.isFinite(rawCooldown) && rawCooldown > 0
+        ? rawCooldown
+        : 0;
+    return { url, events, cooldownSec };
+  }
 
+  async sendTest(engagementId?: string): Promise<{ ok: boolean; status?: number; error?: string }> {
+    const resolved = this.resolveConfig(engagementId);
+    const url = resolved.url;
+    if (!url) {
+      return {
+        ok: false,
+        error: engagementId ? "No webhook URL configured for this engagement or globally" : "No webhook URL configured",
+      };
+    }
+
+    const eng = engagementId ? this.stores.getEngagement(engagementId) : undefined;
     const alert: WebhookAlert = {
       event: "test",
       severity: "info",
-      title: "Riftor webhook test notification",
-      message: "Webhook delivery from Riftor Mission Control is working.",
-      timestamp: new Date().toISOString(),
+      title: eng ? `Riftor webhook test notification (${eng.name})` : "Riftor webhook test notification",
+      message: eng
+        ? `Webhook delivery for engagement "${eng.name}" from Riftor Mission Control is working.`
+        : "Webhook delivery from Riftor Mission Control is working.",
+      ...(engagementId ? { engagementId } : {}),
+      ...(eng?.name ? { engagementName: eng.name } : {}),
+      timestamp: new Date(this.nowMs()).toISOString(),
     };
     const { headers, body } = formatWebhookPayload(url, alert);
     try {
@@ -238,11 +282,21 @@ export class WebhookNotifier {
   }
 
   private enqueue(alert: WebhookAlert): void {
-    const cfg = this.getConfig();
-    const url = cfg.url?.trim();
+    const resolved = this.resolveConfig(alert.engagementId);
+    const url = resolved.url;
     if (!url) return;
-    const allowed = new Set(cfg.events && cfg.events.length > 0 ? cfg.events : DEFAULT_WEBHOOK_EVENTS);
+    const allowed = new Set(resolved.events);
     if (alert.event !== "test" && !allowed.has(alert.event)) return;
+
+    if (alert.event !== "test" && resolved.cooldownSec > 0) {
+      const key = `${alert.engagementId ?? "global"}:${alert.event}`;
+      const now = this.nowMs();
+      const last = this.lastSentAt.get(key);
+      if (last !== undefined && now - last < resolved.cooldownSec * 1000) {
+        return;
+      }
+      this.lastSentAt.set(key, now);
+    }
 
     const { headers, body } = formatWebhookPayload(url, alert);
     const task = Promise.resolve(
