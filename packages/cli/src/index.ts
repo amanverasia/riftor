@@ -246,6 +246,7 @@ const READINESS_LABEL: Record<MachineReadiness["status"], string> = {
 
 const AUTH_LABEL: Record<MachineReadiness["providers"][number]["auth"], string> = {
   ok: "signed in",
+  expired: "EXPIRED (re-login needed)",
   missing: "NO CREDENTIALS",
   unknown: "check failed",
   not_checked: "not checked",

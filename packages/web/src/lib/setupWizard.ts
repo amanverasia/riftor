@@ -88,11 +88,13 @@ export function buildEngagementPayload(draft: ScopeDraft) {
   };
 }
 
-/** Prefer a signed-in provider; otherwise any installed one; otherwise null. */
+/** Prefer a signed-in provider; otherwise a usable/unverified one; otherwise any installed one. */
 export function pickDefaultProvider(readiness: MachineReadiness | null): SessionProviderBinary | null {
   if (!readiness) return null;
   const signedIn = readiness.providers.find((p) => p.installed && p.auth === "ok");
   if (signedIn) return signedIn.provider;
+  const usable = readiness.providers.find((p) => p.installed && p.auth !== "missing" && p.auth !== "expired");
+  if (usable) return usable.provider;
   return readiness.providers.find((p) => p.installed)?.provider ?? null;
 }
 
@@ -115,6 +117,12 @@ export function canLaunchSession(
   const p = readiness.providers.find((x) => x.provider === provider);
   if (!p?.installed) return { ok: false, reason: `${provider} is not installed on this machine.` };
   if (p.auth === "missing") return { ok: false, reason: `${provider} has no working model credentials.` };
+  if (
+    p.auth === "expired" &&
+    readiness.issues.some((i) => i.code === "provider_auth_expired" && i.provider === provider && i.severity === "blocker")
+  ) {
+    return { ok: false, reason: `${provider} credentials have expired.` };
+  }
   return { ok: true };
 }
 
@@ -126,6 +134,7 @@ export const READINESS_TEXT: Record<MachineReadiness["status"], string> = {
 
 export const AUTH_TEXT: Record<MachineReadiness["providers"][number]["auth"], string> = {
   ok: "Signed in",
+  expired: "Credentials expired",
   missing: "No credentials",
   unknown: "Could not verify",
   not_checked: "Not checked",

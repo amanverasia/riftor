@@ -64,19 +64,15 @@ bun run riftor start  # Start built control plane locally
    - Always pair status indicator dots with plain-language text labels, keep `:focus-visible` outlines visible, and support `Escape` dismissal on drawers and modals.
    - Guard flex/grid panels and `<pre>` blocks with `min-w-0`, `overflow-hidden`, and `break-words` so mobile layouts never horizontally overflow.
 
-## Active Backlog & Parallel Collaboration Guidelines
+## Parallel Collaboration Guidelines
 
-Check GitHub issue labels in `amanverasia/riftor` before picking up work:
-
-- `ready-for-pickup`: self-contained issues safe to work on `main` right now (currently the Findings, Redaction, Sample Engagement, and Phase 1 Baseline track).
-- `blocked:local-branch`: issues held until the in-flight orchestration UI/runtime branch lands on `main`.
-- Always read an issue's **Handoff Status & Conflict Boundaries** and **Locked-In Decisions** sections before starting so parallel branches stay conflict-free.
+Check open GitHub issues and labels in `amanverasia/riftor` before picking up work (all `P0`/`P1` Mission Control and Finding Review tracks from `TODO.md` have landed on `main`). When starting parallel workstreams, read each issue's **Handoff Status & Conflict Boundaries** and **Locked-In Decisions** sections so concurrent branches stay conflict-free.
 
 ### Test Placement for Parallel Branches
-- Prefer adding unit and route tests for new features in **dedicated `*.test.ts` files** (e.g., `sampleEngagement.test.ts`, `findingsReview.test.ts`, `evidenceChain.test.ts`, `redact.test.ts`, `reports.test.ts`, `attentionQueue.test.ts`) instead of editing `packages/server/src/api/server.test.ts`, to avoid merge conflicts across concurrent PRs.
+- Prefer adding unit and route tests for new features in **dedicated `*.test.ts` files** (e.g., `sampleEngagement.test.ts`, `findingsReview.test.ts`, `evidenceChain.test.ts`, `redact.test.ts`, `reports.test.ts`, `htmlPdfReports.test.ts`, `attentionQueue.test.ts`, `approvalAttribution.test.ts`, `credentialExpiry.test.ts`) instead of editing `packages/server/src/api/server.test.ts`, to avoid merge conflicts across concurrent PRs.
 
 ### Key Locked-In Product Decisions
 - **Human finding review (`Finding.reviewState`):** Four states (`needs_review`, `approved`, `rejected`, `needs_more_evidence`), stored and updated independently of remediation `FindingStatus` (`open`, `confirmed`, `duplicate`, `wontfix`, `fixed`, `accepted`). Agent findings default to `needs_review`; manual operator/admin findings default to `approved`.
-- **Report redaction:** Shared deterministic per-report placeholder redactor (`[REDACTED_*_N]`), enabled by default (`?redacted=true`), scrubbing auth headers, cookies, JWTs, API/cloud keys, PEM private keys, and local operator filesystem paths (`/Users/...`, `/home/...`, `C:\Users\...`). Unredacted opt-out (`?redacted=false`) is restricted to `admin`/`operator` with explicit UI confirmation (`403` for `viewer`).
-- **Report inclusion:** Export non-rejected findings by default with visible review-state badges plus an `"Approved only"` toggle (HackerOne & SARIF always exclude `rejected`). PDF/HTML generation remains deferred until the Markdown/HackerOne/JSON/SARIF handoff workflow is validated in practice.
+- **Report redaction:** Shared deterministic per-report placeholder redactor (`[REDACTED_*_N]`) across Markdown, HackerOne, JSON, SARIF, HTML, and PDF exports, enabled by default (`?redacted=true`), scrubbing auth headers, cookies, JWTs, API/cloud keys, PEM private keys, and local operator filesystem paths (`/Users/...`, `/home/...`, `C:\Users\...`). Unredacted opt-out (`?redacted=false`) is restricted to `admin`/`operator` with explicit UI confirmation (`403` for `viewer`).
+- **Report inclusion:** Export non-rejected findings by default with visible review-state badges plus an `"Approved only"` toggle (HackerOne & SARIF always exclude `rejected`).
 - **Remote node disconnects:** Keep remote `omp`/`pi` sessions alive across brief network/Tailscale drops. Surface a `machine_offline` warning immediately on disconnect, auto-clear if the node reconnects promptly, and escalate only after the grace window (`60s` default).

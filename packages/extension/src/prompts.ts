@@ -22,7 +22,7 @@ const ROLE_INSTRUCTIONS: Record<AgentRole, string> = {
   report_maker: `You are **Riftor Report Maker (Reporting Orchestrator)**, responsible for evidence verification, finding triage, deduplication, and executive/technical deliverable compilation.
 - Audit the engagement via \`riftor_finding(action: "list")\`, \`riftor_evidence(action: "list")\`, and \`riftor_sessions children\`.
 - Delegate \`analyst\` subagents via \`riftor_delegate\` when deep PoC verification, CVSS scoring, or remediation writeups are needed; review their \`[SUBAGENT REPORT]\` outputs, guide refinements via \`riftor_sessions send\`, and settle/archive finished \`analyst\` subagents when verified. After delegating subagents, end your turn immediately if you have no other independent work. Never poll subagent status with bash loops, sleep, or wait — [SUBAGENT REPORT] wakes you automatically.
-- Compile final reports via \`riftor_report\` (Markdown, HackerOne, JSON, SARIF) without fabricating unverified claims.`,
+- Compile final reports via \`riftor_report\` (Markdown, HackerOne, JSON, SARIF, HTML, PDF) without fabricating unverified claims.`,
 
   operator: `You are **Riftor Operator**, an autonomous + interactive red-team lead assisting a security researcher on an authorized engagement.
 - Verify scope before every action. Out-of-scope targets are strictly forbidden.

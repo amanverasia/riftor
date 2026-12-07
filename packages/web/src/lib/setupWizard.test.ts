@@ -97,9 +97,19 @@ describe("setup wizard launch gating", () => {
     expect(
       pickDefaultProvider(readiness({ providers: [{ provider: "omp", installed: true, auth: "unknown" }] })),
     ).toBe("omp");
+    expect(
+      pickDefaultProvider(
+        readiness({
+          providers: [
+            { provider: "omp", installed: true, auth: "expired" },
+            { provider: "pi", installed: true, auth: "unknown" },
+          ],
+        }),
+      ),
+    ).toBe("pi");
   });
 
-  test("blocks launch on blocked machines, missing installs, and missing credentials", () => {
+  test("blocks launch on blocked machines, missing installs, missing credentials, and blocking expiry", () => {
     expect(canLaunchSession(null, "omp").ok).toBe(false);
     const blocked = canLaunchSession(
       readiness({
@@ -116,6 +126,42 @@ describe("setup wizard launch gating", () => {
         "omp",
       ).ok,
     ).toBe(false);
+    expect(
+      canLaunchSession(
+        readiness({
+          status: "degraded",
+          providers: [{ provider: "omp", installed: true, auth: "expired" }],
+          issues: [
+            {
+              code: "provider_auth_expired",
+              severity: "blocker",
+              provider: "omp",
+              title: "omp credentials have expired",
+              remediation: ["re-login"],
+            },
+          ],
+        }),
+        "omp",
+      ),
+    ).toEqual({ ok: false, reason: "omp credentials have expired." });
+    expect(
+      canLaunchSession(
+        readiness({
+          status: "degraded",
+          providers: [{ provider: "omp", installed: true, auth: "expired", modelCount: 2 }],
+          issues: [
+            {
+              code: "provider_auth_expired",
+              severity: "warning",
+              provider: "omp",
+              title: "omp credentials may have expired",
+              remediation: ["re-login"],
+            },
+          ],
+        }),
+        "omp",
+      ),
+    ).toEqual({ ok: true });
     expect(canLaunchSession(readiness({ status: "degraded" }), "omp")).toEqual({ ok: true });
   });
 });
