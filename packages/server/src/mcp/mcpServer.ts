@@ -201,7 +201,7 @@ export class RiftorMcpServer {
         id,
         result: {
           protocolVersion: "2024-11-05",
-          serverInfo: { name: "riftor", version: "1.2.0" },
+          serverInfo: { name: "riftor", version: "1.3.0" },
           capabilities: { tools: {} },
         },
       };

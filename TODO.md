@@ -1,6 +1,6 @@
 # Riftor product backlog
 
-Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline), `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging), and `v1.2.0` capabilities (analyst workflow, runtime budget enforcement, remote credential diagnostics, webhook routing, and modular UI components) have landed on `main`. See **Next · v1.3 backlog** below for upcoming work.
+Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline), `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging), `v1.2.0` capabilities (analyst workflow, runtime budget enforcement, remote credential diagnostics, webhook routing, and modular UI components), and `v1.3.0` capabilities (Playwright E2E smoke CI and package-manager distribution) have landed on `main`. See **Next · Field dogfooding** below for upcoming work.
 
 ## What the comparison showed (`ee560d4` baseline)
 
@@ -67,14 +67,13 @@ Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source a
 - [x] **Per-engagement notification routing & quiet controls.** Allow per-engagement webhook URL, event-filter, and cooldown overrides plus global cooldown windows (`webhookCooldownSec` / `engagementWebhooks`) in [webhookNotifier.ts](packages/server/src/network/webhookNotifier.ts), [config.ts](packages/server/src/config.ts), and [SettingsView](packages/web/src/components/SettingsView.tsx).
 - [x] **Split large Mission Control components.** Decompose [OpsConsole](packages/web/src/components/OpsConsole.tsx) into `packages/web/src/components/ops/*` and [OrchestrationMap](packages/web/src/components/OrchestrationMap.tsx) into `packages/web/src/components/orchestration/*` for readability and conflict-free edits.
 
-## Next · v1.3 backlog
+## v1.3 · E2E CI & package-manager distribution
 
-### P0 · Release verification & field dogfooding
+- [x] **Publish standalone release tarballs & clean up old pre-release.** Published `v1.2.0` standalone tarballs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) + `SHA256SUMS.txt` cleanly via `.github/workflows/release.yml` and removed the stale `v5.0.0-alpha.0` pre-release and tag.
+- [x] **Headless Playwright E2E smoke suite in CI.** Automated the `#21` release matrix (`e2e/smoke.e2e.ts`: desktop + 390px mobile, Paper Light + Warm Ink Dark, keyboard dialog focus/Escape, and `viewer` read-only enforcement) against the seeded sample engagement with a dedicated `E2E Smoke` job in [.github/workflows/ci.yml](.github/workflows/ci.yml).
+- [x] **Package-manager distribution.** Added Homebrew formula & generator (`Formula/riftor.rb`, `scripts/generate-homebrew-formula.ts`), checksum-verified POSIX `install.sh` and zero-dependency `scripts/riftor-install.mjs`, symlink-safe bundled asset resolution in [config.ts](packages/server/src/config.ts), and automated `riftor.rb` release uploads in [.github/workflows/release.yml](.github/workflows/release.yml).
 
-- [ ] **Publish standalone release tarballs & clean up old pre-release.** Re-run release packaging on tag `v1.2.0` so `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, and `SHA256SUMS.txt` attach cleanly to GitHub Releases; archive or delete the stale pre-monorepo `v5.0.0-alpha.0` pre-release.
-- [ ] **Dogfood `v1.2` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, finding review, and HTML/PDF handoff, capturing real-world friction.
+## Next · Field dogfooding
 
-### P2 · CI hardening & distribution
-
-- [ ] **Headless Playwright E2E smoke suite in CI.** Automate the `#21` release matrix (desktop + 390px mobile, Paper Light + Warm Ink Dark, keyboard dialog focus/Escape, and `viewer` read-only enforcement) against the seeded sample engagement in `.github/workflows/ci.yml`.
-- [ ] **Package-manager distribution.** Add a Homebrew formula and/or `bunx`/npm installer wrapper fetching signed release tarballs.
+- [ ] **Dogfood `v1.3` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, finding review, and HTML/PDF handoff, capturing real-world friction.
+- [ ] **Update `Formula/riftor.rb` on `main` after `v1.3.0` release assets publish.** Regenerate committed `Formula/riftor.rb` from the published `v1.3.0` `SHA256SUMS.txt` via `scripts/generate-homebrew-formula.ts` so `main` tracks the latest release checksums.
