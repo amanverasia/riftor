@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { homedir, hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import type { BrokenToolInfo, Machine, MachineCapabilities, MachineProviders } from "@riftor/contracts";
+import { checkLocalPiCredentialExpiry } from "./readiness.ts";
 
 function shq(value: string): string {
   return String(value).replace(/'/g, "'\\''");
@@ -255,6 +256,19 @@ export async function probeLocalMachine(): Promise<MachineCapabilities> {
 
   const wordlists = WORDLIST_PATHS.filter((p) => existsSync(p));
   const caidoDetected = await checkTcpPort("127.0.0.1", 8080);
+  let providerAuthStatus: MachineCapabilities["providerAuthStatus"];
+  if (providers.pi) {
+    const piExpiry = checkLocalPiCredentialExpiry();
+    if (piExpiry.expired) {
+      providerAuthStatus = {
+        pi: {
+          expired: true,
+          expiredProviders: [...piExpiry.expiredProviders],
+          ...(piExpiry.detail ? { detail: piExpiry.detail } : {}),
+        },
+      };
+    }
+  }
 
   return {
     hostname: host,
@@ -265,6 +279,7 @@ export async function probeLocalMachine(): Promise<MachineCapabilities> {
     ...(brokenTools.length > 0 ? { brokenTools } : {}),
     wordlists,
     caidoDetected,
+    ...(providerAuthStatus ? { providerAuthStatus } : {}),
   };
 }
 

@@ -37,7 +37,7 @@ import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
-import { assessMachineReadiness, checkLocalPiCredentialExpiry, findRecentProviderAuthError, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
+import { assessMachineReadiness, findRecentProviderAuthError, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
 import { classifySessionError } from "../runtime/errorClassifier.ts";
 import { ReportRedactor } from "../security/redact.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
@@ -954,20 +954,24 @@ export function createHttpHandler(deps: RouteDeps) {
                   };
                   return;
                 }
+                const reportedAuth = probed.machine.capabilities.providerAuthStatus?.[p];
+                if (reportedAuth?.expired === true) {
+                  const expiredProviders = Array.isArray(reportedAuth.expiredProviders)
+                    ? reportedAuth.expiredProviders.filter((x): x is string => typeof x === "string" && x.length > 0)
+                    : [];
+                  authChecks[p] = {
+                    modelCount: res.models.length,
+                    expiredDetail:
+                      typeof reportedAuth.detail === "string" && reportedAuth.detail.trim().length > 0
+                        ? reportedAuth.detail
+                        : `Stored ${p} OAuth credential expired${expiredProviders.length > 0 ? ` (${expiredProviders.join(", ")})` : ""}.`,
+                    expiredSource: "stored_token",
+                  };
+                  return;
+                }
                 if (res.models.length === 0) {
                   authChecks[p] = { modelCount: 0 };
                   return;
-                }
-                if (probed.machine.kind === "local" && p === "pi") {
-                  const exp = checkLocalPiCredentialExpiry();
-                  if (exp.expired) {
-                    authChecks[p] = {
-                      modelCount: res.models.length,
-                      expiredDetail: exp.detail,
-                      expiredSource: "stored_token",
-                    };
-                    return;
-                  }
                 }
                 const recent = findRecentProviderAuthError(machineSessions, mId, p);
                 if (recent) {
