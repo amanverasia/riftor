@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { BindMode } from "@riftor/contracts";
@@ -45,6 +45,75 @@ function ensurePrivateFile(path: string, content: string) {
   }
 }
 
+export interface ResolveBundledAssetPathsOptions {
+  env?: Record<string, string | undefined>;
+  exists?: (path: string) => boolean;
+  realpath?: (path: string) => string;
+}
+
+export interface BundledAssetPaths {
+  extensionBundlePath: string;
+  webDistPath: string;
+}
+
+/**
+ * Resolves paths to the extension bundle and Web UI assets across env overrides,
+ * repository builds, executable-adjacent assets, and symlink-resolved executable dirs.
+ */
+export function resolveBundledAssetPaths(
+  execPath: string,
+  repoRoot: string,
+  opts: ResolveBundledAssetPathsOptions = {},
+): BundledAssetPaths {
+  const env = opts.env ?? process.env;
+  const exists = opts.exists ?? existsSync;
+  const realpath = opts.realpath ?? realpathSync;
+
+  const repoExtensionPath = join(repoRoot, "packages/extension/dist/riftor-extension.mjs");
+  const repoWebDistPath = join(repoRoot, "packages/web/dist");
+
+  const execDir = dirname(execPath);
+  const execDirs = [execDir];
+  try {
+    const realDir = dirname(realpath(execPath));
+    if (realDir !== execDir) {
+      execDirs.push(realDir);
+    }
+  } catch {
+    // Ignore broken or non-existent symlink targets
+  }
+
+  const findBundled = (relativeName: string): string | undefined => {
+    for (const dir of execDirs) {
+      const candidate = join(dir, relativeName);
+      if (exists(candidate)) {
+        return candidate;
+      }
+    }
+    return undefined;
+  };
+
+  const envExtensionPath = env.RIFTOR_EXTENSION_PATH?.trim();
+  const extensionBundlePath = resolve(
+    envExtensionPath
+      ? envExtensionPath
+      : exists(repoExtensionPath)
+        ? repoExtensionPath
+        : (findBundled("riftor-extension.mjs") ?? repoExtensionPath),
+  );
+
+  const envWebDistPath = env.RIFTOR_WEB_DIST?.trim();
+  const webDistPath = resolve(
+    envWebDistPath
+      ? envWebDistPath
+      : exists(repoWebDistPath)
+        ? repoWebDistPath
+        : (findBundled("web-dist") ?? repoWebDistPath),
+  );
+
+  return { extensionBundlePath, webDistPath };
+}
+
 export function loadConfig(
   overrides: Partial<{
     dataDir: string;
@@ -78,24 +147,7 @@ export function loadConfig(
   }
 
   const repoRoot = resolve(import.meta.dir, "../../..");
-  const execDir = dirname(process.execPath);
-  const repoExtensionPath = join(repoRoot, "packages/extension/dist/riftor-extension.mjs");
-  const repoWebDistPath = join(repoRoot, "packages/web/dist");
-  const bundledExtensionPath = join(execDir, "riftor-extension.mjs");
-  const bundledWebDistPath = join(execDir, "web-dist");
-
-  const extensionBundlePath = resolve(
-    process.env.RIFTOR_EXTENSION_PATH ||
-      (existsSync(repoExtensionPath) || !existsSync(bundledExtensionPath)
-        ? repoExtensionPath
-        : bundledExtensionPath),
-  );
-  const webDistPath = resolve(
-    process.env.RIFTOR_WEB_DIST ||
-      (existsSync(repoWebDistPath) || !existsSync(bundledWebDistPath)
-        ? repoWebDistPath
-        : bundledWebDistPath),
-  );
+  const { extensionBundlePath, webDistPath } = resolveBundledAssetPaths(process.execPath, repoRoot);
 
   const envTailscale = process.env.RIFTOR_TAILSCALE === "1" || process.env.RIFTOR_TAILSCALE === "true";
   const wantTailscale = Boolean(overrides.tailscale || envTailscale || overrides.bindMode === "tailscale");
