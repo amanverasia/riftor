@@ -897,27 +897,45 @@ export default function riftorExtension(pi: ExtensionApi) {
   pi.registerTool({
     name: "riftor_report",
     label: "Report",
-    description: "Export engagement findings as Markdown, HackerOne template, JSON, or SARIF 2.1.0.",
+    description: "Export engagement findings as Markdown, HackerOne template, JSON, SARIF 2.1.0, HTML, or PDF.",
     parameters: objSchema({
-      format: enumSchema(["markdown", "hackerone", "json", "sarif"], "Report format", true),
+      format: enumSchema(["markdown", "hackerone", "json", "sarif", "html", "pdf"], "Report format", true),
       outputPath: strSchema("Optional relative path inside workspace", true),
       write: boolSchema("Write report to disk (default true)", true),
     }),
     async execute(_id, params, _signal, _onUpdate, ctx) {
       if (!client.isConnected) throw new Error("riftor_report requires an active Riftor Control Plane connection.");
-      const format = (params.format ?? "markdown") as "markdown" | "hackerone" | "json" | "sarif";
-      const { content } = await client.exportReport(format);
+      const format = (params.format ?? "markdown") as "markdown" | "hackerone" | "json" | "sarif" | "html" | "pdf";
+      const { content, encoding } = await client.exportReport(format);
+      const bytes = encoding === "base64" ? Buffer.from(content, "base64") : content;
+      const byteLength = typeof bytes === "string" ? Buffer.byteLength(bytes, "utf8") : bytes.length;
       if (params.write === false) {
+        if (encoding === "base64") {
+          return {
+            content: [
+              { type: "text", text: `Generated ${format.toUpperCase()} report (${byteLength} bytes). Pass write=true to write it to disk.` },
+            ],
+          };
+        }
         return { content: [{ type: "text", text: content }] };
       }
-      const ext = format === "json" ? "json" : format === "sarif" ? "sarif.json" : "md";
+      const ext =
+        format === "json"
+          ? "json"
+          : format === "sarif"
+            ? "sarif.json"
+            : format === "html"
+              ? "html"
+              : format === "pdf"
+                ? "pdf"
+                : "md";
       const rel = String(params.outputPath || `reports/report-${format}.${ext}`).replace(/^\/+/, "").replace(/\.\.(\/|$)/g, "");
       const cwd = ctx.cwd || process.cwd();
       const full = join(cwd, rel);
       const dir = full.slice(0, full.lastIndexOf("/"));
       if (dir) await mkdir(dir, { recursive: true });
-      await writeFile(full, content, "utf8");
-      return { content: [{ type: "text", text: `Report (${format}) written to ${rel} (${content.length} bytes).` }] };
+      await writeFile(full, bytes);
+      return { content: [{ type: "text", text: `Report (${format}) written to ${rel} (${byteLength} bytes).` }] };
     },
   });
 

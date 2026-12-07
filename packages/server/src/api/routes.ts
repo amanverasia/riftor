@@ -35,7 +35,8 @@ import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
-import { assessMachineReadiness, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
+import { assessMachineReadiness, checkLocalPiCredentialExpiry, findRecentProviderAuthError, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
+import { classifySessionError } from "../runtime/errorClassifier.ts";
 import { ReportRedactor } from "../security/redact.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
@@ -665,7 +666,7 @@ export function createHttpHandler(deps: RouteDeps) {
 
         if (sub === "report" && method === "GET") {
           const formatParam = url.searchParams.get("format")?.toLowerCase() ?? "markdown";
-          if (!["markdown", "hackerone", "json", "sarif"].includes(formatParam)) {
+          if (!["markdown", "hackerone", "json", "sarif", "html", "pdf"].includes(formatParam)) {
             return errJson("Invalid report format");
           }
           const reviewFilter = url.searchParams.get("reviewFilter") ?? "non_rejected";
@@ -690,9 +691,21 @@ export function createHttpHandler(deps: RouteDeps) {
             redacted,
             redactor,
           });
+          if (format === "pdf" && url.searchParams.get("raw") === "1") {
+            const safeSlug = eng.slug.replace(/[^a-zA-Z0-9._-]/g, "-") || "engagement";
+            return new Response(Buffer.from(content, "ascii"), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/pdf",
+                "Content-Disposition": `attachment; filename="${safeSlug}-report.pdf"`,
+              },
+            });
+          }
           return json({
             format,
-            content,
+            ...(format === "pdf"
+              ? { encoding: "base64" as const, content: Buffer.from(content, "ascii").toString("base64") }
+              : { content }),
             redacted,
             redactionSummary: redactor?.summary ?? { totalReplacements: 0, byCategory: {} },
           });
@@ -905,10 +918,43 @@ export function createHttpHandler(deps: RouteDeps) {
           const probed = await runProbe();
           const authChecks: Partial<Record<SessionProviderBinary, ProviderModelCheck>> = {};
           if (probed.online && body.checkAuth !== false) {
+            const machineSessions = stores.listSessions().filter((s) => s.machineId === mId);
             await Promise.all(
               SESSION_PROVIDERS.filter((p) => Boolean(probed.machine.capabilities.providers[p])).map(async (p) => {
                 const res = await sessionManager.probeProviderModels(mId, p, Boolean(body.refresh));
-                authChecks[p] = res.error ? { modelCount: 0, error: res.error } : { modelCount: res.models.length };
+                if (res.error) {
+                  authChecks[p] = {
+                    modelCount: 0,
+                    error: res.error,
+                    ...(classifySessionError(res.error) === "provider_auth" ? { expiredSource: "probe" as const } : {}),
+                  };
+                  return;
+                }
+                if (res.models.length === 0) {
+                  authChecks[p] = { modelCount: 0 };
+                  return;
+                }
+                if (probed.machine.kind === "local" && p === "pi") {
+                  const exp = checkLocalPiCredentialExpiry();
+                  if (exp.expired) {
+                    authChecks[p] = {
+                      modelCount: res.models.length,
+                      expiredDetail: exp.detail,
+                      expiredSource: "stored_token",
+                    };
+                    return;
+                  }
+                }
+                const recent = findRecentProviderAuthError(machineSessions, mId, p);
+                if (recent) {
+                  authChecks[p] = {
+                    modelCount: res.models.length,
+                    expiredDetail: `Most recent ${p} session (${recent.sessionId}) failed authentication: ${recent.detail}`,
+                    expiredSource: "recent_session",
+                  };
+                  return;
+                }
+                authChecks[p] = { modelCount: res.models.length };
               }),
             );
           }
@@ -1099,6 +1145,7 @@ export function createHttpHandler(deps: RouteDeps) {
           value: body.value,
           note: body.note,
           allowHostForEngagement: Boolean(body.allowHostForEngagement),
+          resolvedBy: principal?.label,
         });
         return json({ approval });
       }

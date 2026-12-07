@@ -64,6 +64,7 @@ export type ReadinessIssueCode =
   | "ssh_unreachable"
   | "provider_missing"
   | "provider_auth_missing"
+  | "provider_auth_expired"
   | "provider_auth_unknown"
   | "tool_broken"
   | "no_security_tools";
@@ -83,13 +84,14 @@ export interface ReadinessIssue {
 }
 
 /**
- * `ok` — the provider lists at least one model with stored credentials (this cannot
- * detect a stored credential that has since expired); `missing` — it started but
- * listed no models with credentials; `unknown` — the check itself failed (some
- * runtimes exit instead of listing nothing when unconfigured); `not_checked` —
- * skipped (offline or opted out).
+ * `ok` — the provider lists at least one model with stored credentials;
+ * `expired` — stored credentials or recent runtime diagnostics indicate the
+ * token/login has expired and needs re-authentication; `missing` — it started
+ * but listed no models with credentials; `unknown` — the check itself failed
+ * (some runtimes exit instead of listing nothing when unconfigured);
+ * `not_checked` — skipped (offline or opted out).
  */
-export type ProviderAuthState = "ok" | "missing" | "unknown" | "not_checked";
+export type ProviderAuthState = "ok" | "expired" | "missing" | "unknown" | "not_checked";
 
 export interface ProviderReadiness {
   provider: SessionProviderBinary;

@@ -292,7 +292,7 @@ export class ActivityRecorder {
       {
         engagementId: apr.engagementId,
         type: "approval.resolved",
-        actor: apr.status === "expired" ? "Riftor" : "Operator",
+        actor: apr.status === "expired" ? "Riftor" : (apr.resolvedBy ?? "Operator"),
         actorKind: apr.status === "expired" ? "system" : "operator",
         sessionId: apr.sessionId,
         machineId: apr.machineId,

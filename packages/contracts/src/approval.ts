@@ -23,4 +23,5 @@ export interface ApprovalRequest {
   responseValue?: unknown;
   createdAt: string;
   resolvedAt?: string;
+  resolvedBy?: string;
 }

@@ -8,12 +8,12 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 
 ## Core Capabilities
 
-- **Multi-Machine Control Plane & Outbound Node Relay:** Connect local hosts and remote Kali/Linux boxes over Tailscale or NAT using `riftor node join` (outbound auto-reconnecting WebSocket daemon, zero SSH keys or inbound ports required) — plus optional SSH fallback. Riftor execution-verifies local pentest binaries (`brokenTools` detection prevents falsely advertising broken tools like Python `httpx`) and exposes `riftor_machines` and `riftor_sessions` directly to agents.
-- **Paper Light & Warm Ink Dark Mission Control:** T3-Code-inspired CSS token palette defaulting to **Paper Light** (with **Warm Ink Dark** and **System** modes), starting on an **Overview Dashboard** with live fleet health, KPI cards, exploration/methodology progress, full **Engagement Edit/Delete**, Markdown Ops Console, durable `--session-dir` **Session Resume**, and optional Caido integration tucked inside **Settings**.
-- **Tailscale Remote & Multi-User RBAC:** Expose Mission Control strictly to your Tailnet (`--tailscale`, with optional `--serve` HTTPS) and issue scoped multi-user access tokens (`admin` / `operator` / `viewer`, optional engagement restriction & expiry) from the CLI or **Tailscale & Access** tab.
-- **Hard Scope & Dangerous Command Gates:** Quote-aware, heredoc-safe scope matching skips non-network Riftor tools (`riftor_scope`, `riftor_asset`, `riftor_exploration`, etc.), local file commands, and OSINT infrastructure, while surfacing one-click **Allow Once** / **Allow Host for Engagement** / **Deny** approval controls.
+- **Multi-Machine Control Plane & Outbound Node Relay:** Connect local hosts and remote Kali/Linux boxes over Tailscale or NAT using `riftor node join` (outbound auto-reconnecting WebSocket daemon, zero SSH keys or inbound ports required) — plus optional SSH fallback. Riftor execution-verifies local pentest binaries (`brokenTools` detection prevents falsely advertising broken tools like Python `httpx`), runs pre-launch machine & credential readiness diagnostics (`POST /api/machines/:id/readiness`), and exposes `riftor_machines` and `riftor_sessions` directly to agents.
+- **Paper Light & Warm Ink Dark Mission Control:** T3-Code-inspired CSS token palette defaulting to **Paper Light** (with **Warm Ink Dark** and **System** modes), starting on an **Overview Dashboard** with a prioritized **Attention Queue**, actionable coverage/session/review KPI cards, live fleet health, **Guided First-Engagement Setup Wizard**, **Searchable Activity Timeline** & URL navigation state, grouped/searchable Markdown **Ops Console**, durable `--session-dir` **Session Resume**, full **Engagement Edit/Delete**, and optional Caido integration tucked inside **Settings**.
+- **Tailscale Remote & Multi-User RBAC:** Expose Mission Control strictly to your Tailnet (`--tailscale`, with optional `--serve` HTTPS) and issue scoped multi-user access tokens (`admin` / `operator` / `viewer`, optional engagement restriction & expiry) from the CLI or **Tailscale & Access** tab. Viewers are strictly read-only across both REST and UI.
+- **Hard Scope & Dangerous Command Gates:** Quote-aware, heredoc-safe scope matching skips non-network Riftor tools (`riftor_scope`, `riftor_asset`, `riftor_exploration`, etc.), local file commands, and OSINT infrastructure, while surfacing one-click **Allow Once** / **Allow Host for Engagement** / **Deny** approval controls with operator attribution.
 - **Dual-Graph Asset & Exploration Tracking:** Shared **Asset Graph** (`root_domain`, `subdomain`, `ip`, `cidr`, `service`, `app`, `endpoint`, `parameter`) with coverage states (`untested`, `in_progress`, `tested`, `out_of_scope`) + per-engagement **Exploration Graph** (`goal`, `intent`, `fact`, `finding`, `hint`).
-- **Evidence Receipts & Reports:** Every HTTP exchange, Caido request, and PoC artifact is linked into a SHA-256 hash chain per engagement (`verifyEvidenceChain`). Export reports as **Markdown**, **HackerOne**, **JSON**, or **SARIF 2.1.0**.
+- **Evidence Receipts, Human Finding Review & Redacted Reports:** Every HTTP exchange, Caido request, and PoC artifact is linked into a SHA-256 hash chain per engagement (`verifyEvidenceChain`) with provenance metadata. Triage findings in a searchable review queue (`needs_review`, `approved`, `rejected`, `needs_more_evidence`) with side-by-side receipt comparison, and preview/export redacted reports by default in **Markdown**, **HackerOne**, **JSON**, **SARIF 2.1.0**, **HTML**, and **PDF**.
 - **Zero Docker / Postgres Required:** Built with TypeScript + Bun + SQLite (`bun:sqlite` WAL).
 
 ---
@@ -107,9 +107,10 @@ riftor node token list
 riftor node token revoke <tokenId>
 riftor engagements list
 riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
+riftor engagements seed-sample
 riftor machines list
 riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor]
-riftor machines probe <machineId>
+riftor machines probe <machineId> [--no-auth] [--refresh] [--json]
 riftor attach <sessionId>
 riftor approvals [approve <id> | deny <id>]
 ```

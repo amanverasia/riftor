@@ -10,7 +10,7 @@ import {
 import type { ReportRedactor } from "./redact.ts";
 
 export type ReviewFilter = "non_rejected" | "approved" | "all";
-export type ReportFormat = "markdown" | "hackerone" | "json" | "sarif";
+export type ReportFormat = "markdown" | "hackerone" | "json" | "sarif" | "html" | "pdf";
 
 export interface ReportContext {
   engagement: Engagement;
@@ -44,6 +44,14 @@ export function generateSarifReport(engagement: Engagement, findings: Finding[])
   return generateReport("sarif", legacyContext(engagement, findings));
 }
 
+export function generateHtmlReport(engagement: Engagement, findings: Finding[], evidence: Evidence[] = []): string {
+  return generateReport("html", legacyContext(engagement, findings, evidence));
+}
+
+export function generatePdfReport(context: ReportContext): Uint8Array {
+  return new Uint8Array(Buffer.from(generateReport("pdf", context), "ascii"));
+}
+
 export function generateReport(format: ReportFormat, context: ReportContext): string {
   const findings = context.findings.filter((finding) => {
     if (context.reviewFilter === "approved") return finding.reviewState === "approved";
@@ -70,6 +78,8 @@ export function generateReport(format: ReportFormat, context: ReportContext): st
     case "hackerone": return renderHackerOne(sanitized);
     case "json": return renderJson(sanitized);
     case "sarif": return renderSarif(sanitized);
+    case "html": return renderHtml(sanitized);
+    case "pdf": return renderPdf(sanitized);
     case "markdown": return renderMarkdown(sanitized);
   }
 }
@@ -349,4 +359,501 @@ function renderSarif({ engagement, findings, evidence }: ReportContext): string 
     null,
     2,
   );
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function truncateExcerpt(excerpt: string): string {
+  const omitted = excerpt.length - MARKDOWN_EXCERPT_LIMIT;
+  return omitted > 0
+    ? excerpt.slice(0, MARKDOWN_EXCERPT_LIMIT) + "\n[truncated " + omitted + " characters]"
+    : excerpt;
+}
+
+function computeSummaryStats(context: ReportContext) {
+  const sorted = [...context.findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+  const counts = {
+    critical: sorted.filter((f) => f.severity === "critical").length,
+    high: sorted.filter((f) => f.severity === "high").length,
+    medium: sorted.filter((f) => f.severity === "medium").length,
+    low: sorted.filter((f) => f.severity === "low").length,
+    info: sorted.filter((f) => f.severity === "info").length,
+  };
+  const reviewStates = ["approved", "needs_review", "needs_more_evidence", "rejected"] as const;
+  const reviewCounts = reviewStates.map((state) => ({
+    state,
+    count: sorted.filter((finding) => reviewDetails(finding).reviewState === state).length,
+  }));
+  const highRisk = sorted.filter((finding) => finding.severity === "critical" || finding.severity === "high");
+  const categories = new Map<string, { checked: number; total: number }>();
+  for (const item of context.methodology) {
+    const category = categories.get(item.category) ?? { checked: 0, total: 0 };
+    category.total++;
+    category.checked += Number(item.checked);
+    categories.set(item.category, category);
+  }
+  return { sorted, counts, reviewCounts, highRisk, categories };
+}
+
+function renderHtml(context: ReportContext): string {
+  const { engagement, evidence, assets, methodology, chainValid, redacted } = context;
+  const { sorted, counts, reviewCounts, highRisk, categories } = computeSummaryStats(context);
+  const generatedDate = new Date().toISOString().split("T")[0]!;
+  const chainLabel = chainValid === undefined ? "Not verified" : chainValid ? "Verified" : "Integrity alert";
+
+  const severityRows = (["critical", "high", "medium", "low", "info"] as const)
+    .map((sev) => `<tr><td><span class="pill sev-${sev}">${sev.toUpperCase()}</span></td><td>${counts[sev]}</td></tr>`)
+    .join("");
+
+  const categoryItems = [...categories.entries()]
+    .map(([name, cat]) => `<li><strong>${escapeHtml(name)}:</strong> ${cat.checked} / ${cat.total}</li>`)
+    .join("");
+
+  const findingCards = sorted.length === 0
+    ? `<p class="muted">No matching findings for this report filter.</p>`
+    : sorted
+        .map((f) => {
+          const review = reviewDetails(f);
+          const attached = receiptsFor(f, evidence);
+          const metaLines = [
+            `<li><strong>Status:</strong> ${escapeHtml(f.status)} | <strong>Confidence:</strong> ${escapeHtml(f.confidence)}</li>`,
+            `<li><strong>Review state:</strong> ${escapeHtml(review.reviewState)}</li>`,
+            review.reviewedBy ? `<li><strong>Reviewer:</strong> ${escapeHtml(review.reviewedBy)}</li>` : "",
+            review.reviewedAt ? `<li><strong>Reviewed at:</strong> ${escapeHtml(review.reviewedAt)}</li>` : "",
+            review.reviewRationale ? `<li><strong>Rationale:</strong> ${escapeHtml(review.reviewRationale)}</li>` : "",
+            f.cvss ? `<li><strong>CVSS:</strong> ${escapeHtml(f.cvss)}</li>` : "",
+            f.cwe ? `<li><strong>CWE:</strong> ${escapeHtml(f.cwe)}</li>` : "",
+            f.endpoint ? `<li><strong>Endpoint:</strong> <code>${escapeHtml(f.endpoint)}</code></li>` : "",
+            f.tags.length ? `<li><strong>Tags:</strong> ${escapeHtml(f.tags.join(", "))}</li>` : "",
+          ].filter(Boolean).join("");
+
+          const stepsHtml = f.steps.length
+            ? `<h4>Steps to Reproduce</h4><ol>${f.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ol>`
+            : "";
+
+          const evidenceHtml = attached.length
+            ? `<h4>Evidence</h4><ul>${attached
+                .map((receipt) => {
+                  const d = cite(receipt);
+                  const provenance = [
+                    d.source,
+                    d.createdBySessionId && `session ${d.createdBySessionId}`,
+                    d.machineId && `machine ${d.machineId}`,
+                  ].filter(Boolean);
+                  const meta = [d.id, d.kind, d.createdAt, ...provenance, `SHA-256 ${d.sha256Prefix}`];
+                  const excerpt = d.excerpt ? `<pre>${escapeHtml(truncateExcerpt(d.excerpt))}</pre>` : "";
+                  return `<li><div><strong>${escapeHtml(d.title)}</strong> <span class="muted">(${escapeHtml(meta.join(", "))})</span></div>${excerpt}</li>`;
+                })
+                .join("")}</ul>`
+            : "";
+
+          const refsHtml = f.references.length
+            ? `<h4>References</h4><ul>${f.references.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>`
+            : "";
+
+          return `<article class="finding">
+  <h3>#${f.number} <span class="pill sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity.toUpperCase())}</span> ${escapeHtml(f.title)}</h3>
+  <ul class="meta">${metaLines}</ul>
+  <h4>Description</h4>
+  <p>${escapeHtml(f.description || "(none)")}</p>
+  ${stepsHtml}
+  ${f.impact ? `<h4>Impact</h4><p>${escapeHtml(f.impact)}</p>` : ""}
+  ${f.remediation ? `<h4>Remediation</h4><p>${escapeHtml(f.remediation)}</p>` : ""}
+  ${evidenceHtml}
+  ${refsHtml}
+</article>`;
+        })
+        .join("\n");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Security Assessment Report — ${escapeHtml(engagement.name)}</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0 auto; max-width: 920px; padding: 32px 24px 48px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #171717; background: #faf9f5; line-height: 1.55; }
+    h1, h2, h3, h4 { color: #111827; margin-top: 1.4em; margin-bottom: 0.5em; }
+    h1 { margin-top: 0; font-size: 1.75rem; border-bottom: 2px solid #e5e2d9; padding-bottom: 0.4rem; }
+    h2 { font-size: 1.25rem; border-bottom: 1px solid #e5e2d9; padding-bottom: 0.25rem; }
+    .header-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; background: #ffffff; border: 1px solid #e5e2d9; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; font-size: 0.9rem; }
+    table { border-collapse: collapse; width: 100%; max-width: 360px; margin: 12px 0 16px; background: #ffffff; }
+    th, td { border: 1px solid #e5e2d9; padding: 6px 10px; text-align: left; font-size: 0.9rem; }
+    th { background: #f3f1ea; }
+    .finding { background: #ffffff; border: 1px solid #e5e2d9; border-radius: 10px; padding: 16px 20px; margin: 16px 0; }
+    .finding h3 { margin-top: 0; }
+    .meta { list-style: none; padding: 0; margin: 8px 0 12px; font-size: 0.88rem; color: #374151; }
+    .meta li { margin: 2px 0; }
+    .muted { color: #525252; font-size: 0.88rem; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; }
+    pre { background: #f4f2ec; border: 1px solid #e5e2d9; border-radius: 6px; padding: 10px 12px; white-space: pre-wrap; word-break: break-word; overflow-x: auto; }
+    .pill { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em; border: 1px solid #d1d5db; }
+    .sev-critical { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
+    .sev-high { background: #ffedd5; color: #9a3412; border-color: #fed7aa; }
+    .sev-medium { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+    .sev-low { background: #dbeafe; color: #1e40af; border-color: #bfdbfe; }
+    .sev-info { background: #f3f4f6; color: #374151; border-color: #e5e7eb; }
+    p { white-space: pre-wrap; word-break: break-word; }
+    @media print {
+      body { background: #ffffff; padding: 0; max-width: none; }
+      .finding { break-inside: avoid-page; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Security Assessment Report — ${escapeHtml(engagement.name)}</h1>
+  <div class="header-meta">
+    <div><strong>Date:</strong> ${escapeHtml(generatedDate)}</div>
+    <div><strong>Target:</strong> ${escapeHtml(engagement.scope.target)}</div>
+    <div><strong>Platform:</strong> ${escapeHtml(engagement.scope.platform || "N/A")}</div>
+    <div><strong>Engagement status:</strong> ${escapeHtml(engagement.status)}</div>
+  </div>
+
+  <h2>Executive Summary</h2>
+  <p>Total findings: <strong>${sorted.length}</strong></p>
+  <table>
+    <thead><tr><th>Severity</th><th>Count</th></tr></thead>
+    <tbody>${severityRows}</tbody>
+  </table>
+  <p><strong>Review states:</strong> ${escapeHtml(reviewCounts.map((r) => `${r.state} ${r.count}`).join(", "))}</p>
+  <p><strong>High-risk findings:</strong> ${escapeHtml(highRisk.map((f) => `#${f.number} ${f.title}`).join(", ") || "None")}</p>
+  <p><strong>Stored evidence chain:</strong> ${escapeHtml(chainLabel)}</p>
+  ${redacted !== undefined ? `<p><strong>Report redaction:</strong> ${redacted ? "Enabled" : "Disabled"}</p>` : ""}
+
+  <h2>Scope &amp; Coverage</h2>
+  <p><strong>In scope:</strong> ${escapeHtml(engagement.scope.inScope.join(", ") || "(none)")}</p>
+  <p><strong>Out of scope:</strong> ${escapeHtml(engagement.scope.outOfScope.join(", ") || "(none)")}</p>
+  <p><strong>Assets tested:</strong> ${assets.filter((a) => a.coverageStatus === "tested").length} / ${assets.length}</p>
+  <p><strong>Methodology checked:</strong> ${methodology.filter((item) => item.checked).length} / ${methodology.length}</p>
+  ${categoryItems ? `<ul>${categoryItems}</ul>` : ""}
+
+  <h2>Findings</h2>
+  ${findingCards}
+</body>
+</html>
+`;
+}
+
+function toPdfAscii(text: string): string {
+  const normalized = text
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2022\u00B7]/g, "*")
+    .replace(/\u2192/g, "->")
+    .replace(/\u2026/g, "...")
+    .replace(/\t/g, "  ");
+  let out = "";
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (code === 10 || code === 13 || (code >= 0x20 && code <= 0x7e)) {
+      out += normalized[i];
+    } else {
+      out += "?";
+    }
+  }
+  return out;
+}
+
+function escapePdfLiteral(line: string): string {
+  return line
+    .replaceAll("\\", "\\\\")
+    .replaceAll("(", "\\(")
+    .replaceAll(")", "\\)");
+}
+
+function wrapPdfParagraph(text: string, maxChars: number): string[] {
+  const ascii = toPdfAscii(text);
+  const rawLines = ascii.split(/\r?\n/);
+  const wrapped: string[] = [];
+  for (const raw of rawLines) {
+    if (!raw) {
+      wrapped.push("");
+      continue;
+    }
+    const words = raw.split(/\s+/);
+    let current = "";
+    for (const word of words) {
+      if (!word) continue;
+      if (!current) {
+        if (word.length <= maxChars) {
+          current = word;
+        } else {
+          for (let i = 0; i < word.length; i += maxChars) {
+            const chunk = word.slice(i, i + maxChars);
+            if (chunk.length === maxChars && i + maxChars < word.length) wrapped.push(chunk);
+            else current = chunk;
+          }
+        }
+      } else if (current.length + 1 + word.length <= maxChars) {
+        current += " " + word;
+      } else {
+        wrapped.push(current);
+        if (word.length <= maxChars) {
+          current = word;
+        } else {
+          current = "";
+          for (let i = 0; i < word.length; i += maxChars) {
+            const chunk = word.slice(i, i + maxChars);
+            if (chunk.length === maxChars && i + maxChars < word.length) wrapped.push(chunk);
+            else current = chunk;
+          }
+        }
+      }
+    }
+    if (current) wrapped.push(current);
+  }
+  return wrapped.length > 0 ? wrapped : [""];
+}
+
+function wrapPdfCode(text: string, maxChars: number): string[] {
+  const ascii = toPdfAscii(text);
+  const out: string[] = [];
+  for (const raw of ascii.split(/\r?\n/)) {
+    if (!raw) {
+      out.push("");
+      continue;
+    }
+    for (let i = 0; i < raw.length; i += maxChars) {
+      out.push(raw.slice(i, i + maxChars));
+    }
+  }
+  return out.length > 0 ? out : [""];
+}
+
+function renderPdf(context: ReportContext): string {
+  const { engagement, evidence, assets, methodology, chainValid, redacted } = context;
+  const { sorted, counts, reviewCounts, highRisk, categories } = computeSummaryStats(context);
+  const generatedDate = new Date().toISOString().split("T")[0]!;
+  const chainLabel = chainValid === undefined ? "Not verified" : chainValid ? "Verified" : "Integrity alert";
+
+  const PAGE_TOP = 744;
+  const PAGE_BOTTOM = 56;
+  const LEFT_MARGIN = 48;
+  const RIGHT_X = 564;
+
+  const pageStreams: string[][] = [];
+  let ops: string[] = [];
+  let y = PAGE_TOP;
+
+  const flushPage = () => {
+    pageStreams.push(ops);
+    ops = [];
+    y = PAGE_TOP;
+  };
+
+  const ensureSpace = (height: number) => {
+    if (y - height < PAGE_BOTTOM) {
+      flushPage();
+    }
+  };
+
+  const writeText = (
+    text: string,
+    opts: {
+      font?: "F1" | "F2" | "F3";
+      size?: number;
+      leading?: number;
+      maxChars?: number;
+      indent?: number;
+      spaceAfter?: number;
+      code?: boolean;
+    } = {},
+  ) => {
+    const font = opts.font ?? "F1";
+    const size = opts.size ?? 10;
+    const leading = opts.leading ?? Math.round(size * 1.4);
+    const maxChars = opts.maxChars ?? (font === "F3" ? 82 : size >= 13 ? 62 : 86);
+    const indent = opts.indent ?? 0;
+    const lines = opts.code ? wrapPdfCode(text, maxChars) : wrapPdfParagraph(text, maxChars);
+
+    for (const line of lines) {
+      ensureSpace(leading);
+      if (line.length > 0) {
+        ops.push(`BT /${font} ${size} Tf 1 0 0 1 ${LEFT_MARGIN + indent} ${y} Tm (${escapePdfLiteral(line)}) Tj ET`);
+      }
+      y -= leading;
+    }
+    if (opts.spaceAfter) y -= opts.spaceAfter;
+  };
+
+  const drawRule = (spaceBefore = 2, spaceAfter = 8) => {
+    y -= spaceBefore;
+    ensureSpace(12);
+    ops.push(`q 0.5 w 0.80 0.82 0.85 RG ${LEFT_MARGIN} ${y} m ${RIGHT_X} ${y} l S Q`);
+    y -= spaceAfter;
+  };
+
+  writeText(`Security Assessment Report - ${engagement.name}`, {
+    font: "F2",
+    size: 16,
+    leading: 21,
+    maxChars: 54,
+    spaceAfter: 4,
+  });
+  writeText(`Date: ${generatedDate}  |  Target: ${engagement.scope.target}`, { size: 9.5, leading: 13 });
+  writeText(
+    `Platform: ${engagement.scope.platform || "N/A"}  |  Engagement status: ${engagement.status}`,
+    { size: 9.5, leading: 13, spaceAfter: 4 },
+  );
+  drawRule();
+
+  writeText("Executive Summary", { font: "F2", size: 13, leading: 18, spaceAfter: 2 });
+  writeText(`Total findings: ${sorted.length}`, { font: "F2", size: 10, leading: 14 });
+  writeText(
+    `Severity breakdown: Critical ${counts.critical}, High ${counts.high}, Medium ${counts.medium}, Low ${counts.low}, Info ${counts.info}`,
+  );
+  writeText(`Review states: ${reviewCounts.map((r) => `${r.state} ${r.count}`).join(", ")}`);
+  writeText(`High-risk findings: ${highRisk.map((f) => `#${f.number} ${f.title}`).join(", ") || "None"}`);
+  writeText(`Stored evidence chain: ${chainLabel}`);
+  if (redacted !== undefined) {
+    writeText(`Report redaction: ${redacted ? "Enabled" : "Disabled"}`);
+  }
+  drawRule(4, 8);
+
+  writeText("Scope & Coverage", { font: "F2", size: 13, leading: 18, spaceAfter: 2 });
+  writeText(`In scope: ${engagement.scope.inScope.join(", ") || "(none)"}`);
+  writeText(`Out of scope: ${engagement.scope.outOfScope.join(", ") || "(none)"}`);
+  writeText(`Assets tested: ${assets.filter((a) => a.coverageStatus === "tested").length} / ${assets.length}`);
+  writeText(`Methodology checked: ${methodology.filter((item) => item.checked).length} / ${methodology.length}`);
+  for (const [name, cat] of categories) {
+    writeText(`- ${name}: ${cat.checked} / ${cat.total}`, { indent: 10 });
+  }
+  drawRule(4, 8);
+
+  writeText("Findings", { font: "F2", size: 13, leading: 18, spaceAfter: 4 });
+  if (sorted.length === 0) {
+    writeText("No matching findings for this report filter.");
+  }
+
+  for (const f of sorted) {
+    const review = reviewDetails(f);
+    ensureSpace(48);
+    writeText(`#${f.number} [${f.severity.toUpperCase()}] ${f.title}`, {
+      font: "F2",
+      size: 11.5,
+      leading: 15,
+      maxChars: 72,
+      spaceAfter: 2,
+    });
+    writeText(`Status: ${f.status}  |  Confidence: ${f.confidence}  |  Review state: ${review.reviewState}`, {
+      size: 9.5,
+      leading: 13,
+      indent: 6,
+    });
+    if (review.reviewedBy) writeText(`Reviewer: ${review.reviewedBy}`, { size: 9.5, leading: 13, indent: 6 });
+    if (review.reviewedAt) writeText(`Reviewed at: ${review.reviewedAt}`, { size: 9.5, leading: 13, indent: 6 });
+    if (review.reviewRationale) writeText(`Rationale: ${review.reviewRationale}`, { size: 9.5, leading: 13, indent: 6 });
+    if (f.cvss) writeText(`CVSS: ${f.cvss}`, { size: 9.5, leading: 13, indent: 6 });
+    if (f.cwe) writeText(`CWE: ${f.cwe}`, { size: 9.5, leading: 13, indent: 6 });
+    if (f.endpoint) writeText(`Endpoint: ${f.endpoint}`, { size: 9.5, leading: 13, indent: 6 });
+    if (f.tags.length) writeText(`Tags: ${f.tags.join(", ")}`, { size: 9.5, leading: 13, indent: 6 });
+
+    writeText("Description", { font: "F2", size: 10, leading: 14, spaceAfter: 1 });
+    writeText(f.description || "(none)", { indent: 6, spaceAfter: 3 });
+
+    if (f.steps.length > 0) {
+      writeText("Steps to Reproduce", { font: "F2", size: 10, leading: 14, spaceAfter: 1 });
+      f.steps.forEach((step, idx) => writeText(`${idx + 1}. ${step}`, { indent: 10 }));
+      y -= 3;
+    }
+    if (f.impact) {
+      writeText("Impact", { font: "F2", size: 10, leading: 14, spaceAfter: 1 });
+      writeText(f.impact, { indent: 6, spaceAfter: 3 });
+    }
+    if (f.remediation) {
+      writeText("Remediation", { font: "F2", size: 10, leading: 14, spaceAfter: 1 });
+      writeText(f.remediation, { indent: 6, spaceAfter: 3 });
+    }
+
+    const attached = receiptsFor(f, evidence);
+    if (attached.length > 0) {
+      writeText("Evidence", { font: "F2", size: 10, leading: 14, spaceAfter: 1 });
+      for (const receipt of attached) {
+        const d = cite(receipt);
+        const provenance = [
+          d.source,
+          d.createdBySessionId && `session ${d.createdBySessionId}`,
+          d.machineId && `machine ${d.machineId}`,
+        ].filter(Boolean);
+        const meta = [d.id, d.kind, d.createdAt, ...provenance, `SHA-256 ${d.sha256Prefix}`];
+        writeText(`- ${d.title}`, { font: "F2", size: 9.5, leading: 13, indent: 8 });
+        writeText(`(${meta.join(", ")})`, { size: 9, leading: 12, indent: 14 });
+        if (d.excerpt) {
+          writeText(truncateExcerpt(d.excerpt), {
+            font: "F3",
+            size: 8.5,
+            leading: 11,
+            maxChars: 80,
+            indent: 14,
+            spaceAfter: 3,
+            code: true,
+          });
+        }
+      }
+    }
+
+    if (f.references.length > 0) {
+      writeText("References", { font: "F2", size: 10, leading: 14, spaceAfter: 1 });
+      for (const r of f.references) writeText(`- ${r}`, { indent: 10 });
+    }
+    drawRule(4, 8);
+  }
+
+  if (ops.length > 0 || pageStreams.length === 0) {
+    flushPage();
+  }
+
+  const totalPages = pageStreams.length;
+  const pageCount = totalPages;
+  const firstPageObj = 6;
+  const kidsRefs = Array.from({ length: pageCount }, (_, i) => `${firstPageObj + i * 2} 0 R`).join(" ");
+
+  const objects: Array<{ id: number; body: string }> = [
+    { id: 1, body: "<< /Type /Catalog /Pages 2 0 R >>" },
+    { id: 2, body: `<< /Type /Pages /Kids [${kidsRefs}] /Count ${pageCount} >>` },
+    { id: 3, body: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>" },
+    { id: 4, body: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>" },
+    { id: 5, body: "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>" },
+  ];
+
+  for (let i = 0; i < pageCount; i++) {
+    const pageId = firstPageObj + i * 2;
+    const contentId = pageId + 1;
+    const footer = `BT /F1 8 Tf 1 0 0 1 ${LEFT_MARGIN} 32 Tm (${escapePdfLiteral(`Page ${i + 1} of ${totalPages} - Riftor Security Assessment Report`)}) Tj ET`;
+    const stream = [...pageStreams[i]!, footer].join("\n");
+    objects.push({
+      id: pageId,
+      body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents ${contentId} 0 R >>`,
+    });
+    objects.push({
+      id: contentId,
+      body: `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    });
+  }
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets[obj.id] = pdf.length;
+    pdf += `${obj.id} 0 obj\n${obj.body}\nendobj\n`;
+  }
+
+  const xrefOffset = pdf.length;
+  const size = objects.length + 1;
+  pdf += `xref\n0 ${size}\n0000000000 65535 f \n`;
+  for (let id = 1; id <= objects.length; id++) {
+    pdf += `${String(offsets[id]!).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return pdf;
 }

@@ -258,8 +258,8 @@ export class RiftorApiClient {
     );
   }
 
-  async exportReport(format: "markdown" | "hackerone" | "json" | "sarif") {
-    return await this.request<{ format: string; content: string }>(
+  async exportReport(format: "markdown" | "hackerone" | "json" | "sarif" | "html" | "pdf") {
+    return await this.request<{ format: string; content: string; encoding?: "base64" }>(
       "GET",
       `/api/engagements/${encodeURIComponent(this.engagementId!)}/report?format=${format}`,
     );

@@ -873,7 +873,13 @@ export class SessionManager {
 
   resolveApproval(
     approvalId: string,
-    decision: { approved: boolean; value?: string; note?: string; allowHostForEngagement?: boolean },
+    decision: {
+      approved: boolean;
+      value?: string;
+      note?: string;
+      allowHostForEngagement?: boolean;
+      resolvedBy?: string;
+    },
   ): ApprovalRequest {
     const existing = this.stores.getApproval(approvalId);
     if (!existing) throw new Error(`Approval not found: ${approvalId}`);
@@ -900,6 +906,7 @@ export class SessionManager {
       decision.approved ? "approved" : "denied",
       decision.note,
       decision.value,
+      decision.resolvedBy,
     )!;
     this.wsHub.broadcast({ type: "approval.resolved", approval: resolved });
 
