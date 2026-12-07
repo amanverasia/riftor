@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -55,6 +55,11 @@ export function camoufoxStatus(runtimeDir: string): { ready: boolean; engine: st
 }
 
 export async function provisionBrowserRuntime(runtimeDir: string): Promise<BrowserRuntimeProvision> {
+  // Test suites boot the control plane repeatedly; downloading browsers there is
+  // wasted work and concurrent installs can corrupt the shared cache.
+  if (process.env.NODE_ENV === "test" || process.env.RIFTOR_SKIP_BROWSER_PROVISION === "1") {
+    return { runtimeDir, ready: false, detail: "browser provisioning skipped (test or RIFTOR_SKIP_BROWSER_PROVISION)" };
+  }
   const env = camoufoxEnv(runtimeDir);
   try {
     mkdirSync(runtimeDir, { recursive: true });
@@ -74,6 +79,19 @@ export async function provisionBrowserRuntime(runtimeDir: string): Promise<Brows
         ),
       );
     }
+    // Two control-plane processes sharing a data dir would install into one cache.
+    // Claim it atomically; a claim older than 15 minutes is treated as abandoned.
+    const claimPath = join(runtimeDir, ".provisioning");
+    try {
+      writeFileSync(claimPath, String(process.pid), { flag: "wx" });
+    } catch {
+      const held = existsSync(claimPath) ? Bun.file(claimPath).lastModified : 0;
+      if (held && Date.now() - held < 15 * 60_000) {
+        return { runtimeDir, ready: false, detail: "browser provisioning already running in another process" };
+      }
+      rmSync(claimPath, { force: true });
+    }
+    try {
     const install = async (): Promise<string | null> => {
       const proc = Bun.spawn(["bun", "install", "--no-save"], { cwd: runtimeDir, stdout: "pipe", stderr: "pipe", env });
       if ((await proc.exited) !== 0) return `bun install failed: ${(await new Response(proc.stderr).text()).slice(0, 300)}`;
@@ -103,6 +121,9 @@ export async function provisionBrowserRuntime(runtimeDir: string): Promise<Brows
     return notes.length === 0
       ? { runtimeDir, ready: true, detail: "Camoufox (default) + Playwright Chromium (fallback) ready" }
       : { runtimeDir, ready: false, detail: notes.join("; ") };
+    } finally {
+      rmSync(claimPath, { force: true });
+    }
   } catch (error) {
     return { runtimeDir, ready: false, detail: error instanceof Error ? error.message : String(error) };
   }
