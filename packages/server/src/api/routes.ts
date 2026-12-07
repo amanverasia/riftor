@@ -29,6 +29,7 @@ import {
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { type BurpMcpClient, burpCallTargets } from "../burp/burpMcpClient.ts";
+import type { LiveBrowserView } from "../browser/liveView.ts";
 import { loadSecrets, saveSecrets, type EngagementWebhookOverride, type RiftorConfig } from "../config.ts";
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
 import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../db/findingDedup.ts";
@@ -58,6 +59,7 @@ export interface RouteDeps {
   mcpServer: RiftorMcpServer;
   caido: CaidoClient;
   burp: BurpMcpClient;
+  liveView: LiveBrowserView;
   webhookNotifier?: WebhookNotifier;
 }
 
@@ -1218,6 +1220,62 @@ export function createHttpHandler(deps: RouteDeps) {
       }
 
       // ── Caido Integration ──
+      // ── Live browser view (frames from a worker) ──
+      if (path === "/api/browser/view" && method === "GET") {
+        return json({ streams: deps.liveView.listStatuses() });
+      }
+      if (path === "/api/browser/frame" && method === "GET") {
+        const machineId = url.searchParams.get("machineId") ?? "";
+        const frame = deps.liveView.getFrame(machineId);
+        if (!frame) return new Response("no frame", { status: 404 });
+        const bytes = Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0));
+        return new Response(bytes, {
+          headers: { "Content-Type": frame.mime, "Cache-Control": "no-store" },
+        });
+      }
+      if (path === "/api/browser/start" && method === "POST") {
+        const body = await readJsonBody<{ machineId?: string; url?: string; engine?: "camoufox" | "chromium"; engagementId?: string }>(req);
+        if (!body.machineId || !body.url) return errJson("machineId and url are required");
+        if (!deps.nodeHub?.isConnected(body.machineId)) return errJson("Machine is not a connected node", 409);
+        let host = "";
+        try {
+          host = new URL(body.url).hostname;
+        } catch {
+          return errJson("url must be an absolute http(s) URL");
+        }
+        const scopedEngagement = body.engagementId || sessionCtx?.engagementId;
+        const scope = scopedEngagement ? stores.getEngagement(scopedEngagement)?.scope : undefined;
+        if (scope && !isLoopbackHost(host) && !isInfraHost(host)) {
+          const verdict = evaluateScopeHost(host, scope);
+          if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+            return errJson(`Out of scope: ${verdict.message}`, 403);
+          }
+        }
+        const existing = deps.liveView.getStatus(body.machineId);
+        if (existing?.running) return errJson("A browser stream is already running on that machine", 409);
+        const streamId = `bs_${Math.random().toString(36).slice(2, 10)}`;
+        try {
+          await deps.nodeHub.startLiveBrowser(body.machineId, { streamId, url: body.url, engine: body.engine });
+          deps.liveView.setStatus(body.machineId, { streamId, running: true, url: body.url });
+          return json({ streamId, machineId: body.machineId, url: body.url }, 201);
+        } catch (error) {
+          return errJson(error instanceof Error ? error.message : String(error), 502);
+        }
+      }
+      if (path === "/api/browser/stop" && method === "POST") {
+        const body = await readJsonBody<{ machineId?: string }>(req);
+        if (!body.machineId) return errJson("machineId is required");
+        const status = deps.liveView.getStatus(body.machineId);
+        if (!status) return errJson("No browser stream for that machine", 404);
+        try {
+          await deps.nodeHub?.stopLiveBrowser(body.machineId, status.streamId);
+        } catch {
+          // the stream may already be gone
+        }
+        deps.liveView.setStatus(body.machineId, { ...status, running: false });
+        return json({ stopped: true, machineId: body.machineId });
+      }
+
       // ── Burp MCP ──
       if (path === "/api/burp/status" && method === "GET") {
         return json(await deps.burp.getStatus());

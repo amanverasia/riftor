@@ -66,6 +66,14 @@ export type ServerWsEvent =
       kind: "text" | "thinking";
       delta: string;
     }
+  | {
+      type: "browser.stream";
+      machineId: string;
+      streamId: string;
+      running: boolean;
+      url?: string;
+      error?: string;
+    }
   | { type: "approval.created"; approval: ApprovalRequest }
   | { type: "approval.resolved"; approval: ApprovalRequest }
   | { type: "finding.upserted"; finding: Finding }

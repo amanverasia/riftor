@@ -68,6 +68,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
 
   let capabilities: MachineCapabilities = await probeLocalMachine();
   const liveSessions = new Map<string, { client: PiRpcClient; stopped?: boolean }>();
+  let liveBrowser: { streamId: string; proc: ReturnType<typeof Bun.spawn> } | null = null;
 
   let ws: WebSocket | null = null;
   let stopped = false;
@@ -96,6 +97,98 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         clearTimeout(w.timer);
         w.resolve(machineId);
       }
+      return;
+    }
+
+    if (frame.type === "ctrl.browser.start") {
+      try {
+        if (liveBrowser) {
+          liveBrowser.proc.kill();
+          liveBrowser = null;
+        }
+        const browserRuntimeDir = process.env.RIFTOR_BROWSER_DIR || join(homedir(), ".riftor", "browser-runtime");
+        mkdirSync(browserRuntimeDir, { recursive: true });
+        // The streamer imports camoufox/playwright-core, so it must live beside the
+        // runtime's node_modules rather than in the Riftor checkout.
+        const sourcePath = join(import.meta.dir, "..", "browser", "liveStreamer.ts");
+        const scriptPath = join(browserRuntimeDir, "live-streamer.ts");
+        writeFileSync(scriptPath, readFileSync(sourcePath, "utf8"));
+
+        const proc = Bun.spawn(
+          ["bun", scriptPath, frame.url, frame.engine ?? "camoufox", String(frame.width ?? 1366), String(frame.height ?? 768)],
+          {
+            cwd: browserRuntimeDir,
+            env: { ...process.env, RIFTOR_BROWSER_DIR: browserRuntimeDir },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        liveBrowser = { streamId: frame.streamId, proc };
+        sendNodeFrame({ type: "node.browser.status", streamId: frame.streamId, running: true, url: frame.url });
+
+        void (async () => {
+          const decoder = new TextDecoder();
+          let buffer = "";
+          for await (const chunk of proc.stdout as ReadableStream<Uint8Array>) {
+            buffer += decoder.decode(chunk, { stream: true });
+            let idx = buffer.indexOf("\n");
+            while (idx >= 0) {
+              const line = buffer.slice(0, idx).trim();
+              buffer = buffer.slice(idx + 1);
+              if (line) {
+                try {
+                  const parsed = JSON.parse(line) as {
+                    ts?: number;
+                    mime?: string;
+                    data?: string;
+                    status?: string;
+                    detail?: string;
+                    url?: string;
+                  };
+                  if (parsed.status === "error") {
+                    sendNodeFrame({ type: "node.browser.status", streamId: frame.streamId, running: true, error: parsed.detail });
+                  } else if (parsed.ts && parsed.data) {
+                    sendNodeFrame({
+                      type: "node.browser.frame",
+                      streamId: frame.streamId,
+                      ts: parsed.ts,
+                      mime: "image/jpeg",
+                      data: parsed.data,
+                    });
+                  }
+                } catch {
+                  // ignore non-JSON output
+                }
+              }
+              idx = buffer.indexOf("\n");
+            }
+          }
+        })();
+
+        void proc.exited.then((code) => {
+          if (liveBrowser?.streamId === frame.streamId) liveBrowser = null;
+          sendNodeFrame({ type: "node.browser.status", streamId: frame.streamId, running: false, error: code === 0 ? undefined : `streamer exited ${code}` });
+        });
+
+        sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true });
+      } catch (error) {
+        sendNodeFrame({
+          type: "node.rpc.result",
+          requestId: frame.requestId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
+    if (frame.type === "ctrl.browser.stop") {
+      if (liveBrowser && liveBrowser.streamId === frame.streamId) {
+        liveBrowser.proc.kill();
+        liveBrowser = null;
+      }
+      sendNodeFrame({ type: "node.browser.status", streamId: frame.streamId, running: false });
+      sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true });
       return;
     }
 

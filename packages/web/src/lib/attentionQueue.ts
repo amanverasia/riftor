@@ -11,6 +11,7 @@ import type {
 export type NavTab =
   | "dashboard"
   | "ops"
+  | "browser"
   | "scope"
   | "findings"
   | "methodology"
@@ -36,6 +37,7 @@ export type NavIntent =
   | { tab: "activity"; query?: string; type?: string }
   | { tab: "methodology"; onlyRemaining?: boolean }
   | { tab: "machines"; highlightMachineId?: string }
+  | { tab: "browser" }
   | { tab: "tailscale" }
   | { tab: "settings" };
 
