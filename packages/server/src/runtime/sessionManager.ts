@@ -440,7 +440,10 @@ export class SessionManager {
         : `http://127.0.0.1:${this.actualServerPort}`;
 
     const injectedEnv: Record<string, string> = {
-      ...process.env,
+      // A local session inherits this host's environment (provider keys, PATH).
+      // A remote one must not: its daemon owns HOME/PATH, and shipping this
+      // host's home directory made `omp` look for natives under the wrong user.
+      ...(machine.kind === "local" ? process.env : {}),
       RIFTOR_API_URL: apiUrl,
       RIFTOR_SESSION_TOKEN: sessionToken,
       RIFTOR_ENGAGEMENT_ID: engagement.id,
