@@ -5,12 +5,17 @@ import { join } from "node:path";
 import {
   assertSafeTarget,
   buildLeadCards,
+  classifyProbeResult,
   DEFAULT_METHODOLOGY_ITEMS,
   DOM_SINK_PATTERNS,
   DOM_SOURCE_PATTERNS,
   DOM_XSS_PAYLOADS,
   evaluateScopeHost,
   firstEntryForSource,
+  PROBE_CLASS_CHECKS,
+  PROBE_CLASSES,
+  PROBE_LOCATIONS,
+  probeBaseValue,
   extractCaidoHosts,
   extractHostsFromCommand,
   isInfraHost,
@@ -27,10 +32,13 @@ import {
   type DomSinkProbe,
   type EngagementSnapshot,
   type NoiseProfile,
+  type ProbeClass,
+  type ProbeLocation,
+  type ProbeObservation,
   type Scope,
 } from "@riftor/contracts";
 import { RiftorApiClient } from "./apiClient.ts";
-import { getPayloads, PAYLOAD_CATEGORIES } from "./payloads.ts";
+import { getPayloads, PAYLOAD_CATEGORIES, payloadsFor } from "./payloads.ts";
 import { isSubagentPollingCommand } from "./pollingGuard.ts";
 import { buildRiftorSystemPrompt } from "./prompts.ts";
 import {
@@ -141,6 +149,10 @@ const FINDING_TEMPLATES: Record<string, Record<string, unknown>> = {
   rce: { title: "Remote Code Execution (RCE)", severity: "critical", cwe: "CWE-94", description: "Attacker-controlled input reaches code/command execution sinks.", impact: "Complete host compromise and lateral movement.", remediation: "Eliminate shell/eval execution of user input and validate strictly." },
   auth_bypass: { title: "Authentication Bypass", severity: "critical", cwe: "CWE-287", description: "Authentication checks can be bypassed or spoofed.", impact: "Unauthorized administrative or account access.", remediation: "Fail closed on auth middleware and validate tokens server-side." },
   dom_xss: { title: "DOM-based Cross-Site Scripting (XSS)", severity: "high", cwe: "CWE-79", description: "An untrusted URL or postMessage source reaches a dangerous DOM sink, so attacker-controlled markup executes as script in the victim's browser.", impact: "Script execution in the target origin: session/token theft, account takeover, actions on behalf of the victim.", remediation: "Use context-aware sinks (textContent, setAttribute), sanitize with a vetted HTML sanitizer, restrict postMessage origins, and enforce a strict Content-Security-Policy." },
+  nosql_injection: { title: "NoSQL Injection", severity: "high", cwe: "CWE-943", description: "Application input reaches a NoSQL query as an operator object or unescaped fragment, allowing query semantics to be changed.", impact: "Authentication bypass, unauthorised data access, and blind extraction of stored values.", remediation: "Reject non-scalar input for query fields, cast types explicitly, and never pass request objects into query operators." },
+  lfi: { title: "Local File Inclusion / Path Traversal", severity: "high", cwe: "CWE-22", description: "User-controlled path input reaches a filesystem read without canonicalisation, allowing traversal outside the intended directory.", impact: "Disclosure of configuration, credentials and source code; code execution through log poisoning or PHP wrappers.", remediation: "Resolve and canonicalise paths, allowlist accessible files, and never concatenate user input into filesystem paths." },
+  cmd_injection: { title: "OS Command Injection", severity: "critical", cwe: "CWE-78", description: "User input reaches a shell invocation, allowing additional commands to be executed.", impact: "Remote code execution as the application user, full host compromise.", remediation: "Avoid shells; use argument arrays with a fixed executable and validate allowlisted input." },
+  ssti: { title: "Server-Side Template Injection", severity: "critical", cwe: "CWE-1336", description: "User input is rendered as a template expression rather than data.", impact: "Code execution in the template engine, often escalating to host compromise.", remediation: "Render user data as data, use sandboxed logic-less templates, and never build template source from input." },
   html_injection: { title: "HTML Injection", severity: "low", cwe: "CWE-79", description: "Untrusted input is written into the DOM as markup, and the injection point is not exploitable for script execution at this time.", impact: "Page defacement, phishing content, and content spoofing inside the trusted origin. Escalate if a later gadget restores script execution.", remediation: "Encode untrusted input before inserting into the DOM; prefer textContent over innerHTML." },
 };
 
@@ -688,7 +700,9 @@ export default function riftorExtension(pi: ExtensionApi) {
         ? [input.url, input.controlUrl]
         : event.toolName === "riftor_dom_audit"
           ? [input.target]
-          : [];
+          : event.toolName === "riftor_probe"
+            ? [input.url]
+            : [];
     for (const raw of browserTargets) {
       if (typeof raw !== "string" || !raw.trim()) continue;
       let host: string;
@@ -775,6 +789,9 @@ export default function riftorExtension(pi: ExtensionApi) {
       toTick.push("Security headers review");
     } else if (event.toolName === "riftor_browser" && input.probe !== false) {
       toTick.push("DOM-based XSS");
+    } else if (event.toolName === "riftor_probe") {
+      const cls = input.vulnClass as ProbeClass | undefined;
+      if (cls) for (const item of PROBE_CLASS_CHECKS[cls] ?? []) toTick.push(item);
     } else if (event.toolName === "riftor_dom_audit") {
       toTick.push("DOM source/sink audit");
       if (input.confirm === true) toTick.push("DOM-based XSS");
@@ -1440,6 +1457,183 @@ export default function riftorExtension(pi: ExtensionApi) {
       return {
         content: [{ type: "text", text: wrapUntrusted(summary, nonce, `dom-audit:${host}`) }],
         details: report,
+      };
+    },
+  });
+
+  // 4d. Injection probe — SQL, NoSQL, LFI, SSRF, command, SSTI, CRLF
+  pi.registerTool({
+    name: "riftor_probe",
+    label: "Probe",
+    description: "Test one parameter for SQL injection, NoSQL injection, LFI/path traversal, SSRF, command injection, SSTI or CRLF injection. Each class is confirmed by its own oracle (database error, known file content, metadata keys, command output) with a negative control, never by response length alone.",
+    promptGuidelines: [
+      "A confirmed verdict means the class-specific oracle fired on the payload and stayed silent on the control value; report only those.",
+      "verdict=likely is a differential, not a vulnerability: inspect the response before claiming impact.",
+      "Time-based payloads (sqli_blind, command_injection_blind) only run with intrusive=true; ask before enabling them.",
+    ],
+    parameters: objSchema({
+      url: strSchema("In-scope URL accepting the parameter"),
+      vulnClass: enumSchema(["sqli", "nosql", "lfi", "ssrf", "cmd", "ssti", "crlf"], "Injection class to test"),
+      param: strSchema("Parameter/header/cookie name to inject into"),
+      location: enumSchema(["query", "body", "json", "header", "cookie"], "Where the parameter lives (default query)", true),
+      method: enumSchema(["GET", "POST"], "HTTP method (defaults to POST for body/json, GET otherwise)", true),
+      value: strSchema("Benign baseline value (class-dependent default)", true),
+      payloads: arrSchema(strSchema(), "Custom payloads; defaults come from the class pack", true),
+      intrusive: boolSchema("Also run time-based payloads (default false)", true),
+      maxPayloads: numSchema("Cap payloads per run (default 12, max 40)", true),
+      saveEvidenceTitle: strSchema("If set, store the confirmed exchange in the evidence vault", true),
+      findingId: strSchema("Optional finding ID to link saved evidence", true),
+    }),
+    async execute(_id, params, signal) {
+      await refreshSnapshot();
+      let host: string;
+      try {
+        host = new URL(params.url).hostname;
+      } catch {
+        throw new Error(`Invalid URL: ${params.url}`);
+      }
+      assertScopeForHost(host);
+
+      const probeClass = params.vulnClass as ProbeClass;
+      if (!PROBE_CLASSES.includes(probeClass)) throw new Error(`Unsupported vulnClass: ${params.vulnClass}`);
+      const location = ((params.location as ProbeLocation) ?? "query") satisfies ProbeLocation;
+      if (!PROBE_LOCATIONS.includes(location)) throw new Error(`Unsupported location: ${params.location}`);
+      const param = String(params.param || "").trim();
+      if (!param) throw new Error("param is required");
+      const method = (params.method as "GET" | "POST") ?? (location === "body" || location === "json" ? "POST" : "GET");
+      const limit = Math.min(40, Math.max(1, Number(params.maxPayloads ?? 12) || 12));
+
+      const pack = probeClass === "cmd" ? (params.intrusive ? "command_injection_blind" : "command_injection") : probeClass === "sqli" ? (params.intrusive ? "sqli_blind" : "sqli") : probeClass === "lfi" ? "path_traversal" : probeClass === "ssrf" ? "ssrf" : probeClass === "nosql" ? "nosql" : probeClass === "ssti" ? "ssti" : "crlf";
+      const supplied = Array.isArray(params.payloads) && params.payloads.length > 0 ? params.payloads : payloadsFor(pack);
+      const chosenPayloads = supplied.slice(0, limit);
+      if (chosenPayloads.length === 0) throw new Error(`No payloads available for ${probeClass} (${pack}).`);
+
+      const jsonValue = (raw: string) => (raw.trim().startsWith("{") || raw.trim().startsWith("[") ? raw : JSON.stringify(raw));
+
+      function buildCurl(value: string, captureHeaders: boolean): string {
+        const parts = ["curl -s"];
+        if (captureHeaders) parts.push("-D -");
+        if (location === "query" && probeClass === "crlf") {
+          // CRLF payloads must reach the query string verbatim; --data-urlencode would
+          // re-encode the %0d%0a sequence that the sink is supposed to decode.
+          const sep = params.url.includes("?") ? "&" : "?";
+          // Keep %0d%0a literal for the sink to decode, but a raw space would break the URL.
+          const rawValue = value.replace(/ /g, "%20");
+          parts.push(`'${shq(`${params.url}${sep}${param}=${rawValue}`)}'`);
+          parts.push("-w", "'\\n---RIFTOR_META---\\n%{http_code}\\n%{time_total}'");
+          return parts.join(" ");
+        }
+        if (location === "query") {
+          parts.push("-G", `--data-urlencode '${shq(`${param}=${value}`)}'`);
+        } else if (location === "body") {
+          parts.push("-X", method, `--data-urlencode '${shq(`${param}=${value}`)}'`);
+        } else if (location === "json") {
+          parts.push("-X", method, "-H", "'Content-Type: application/json'", `--data '${shq(`{"${param}":${jsonValue(value)}}`)}'`);
+        } else if (location === "header") {
+          parts.push("-H", `'${shq(`${param}: ${value}`)}'`);
+        } else {
+          parts.push("-b", `'${shq(`${param}=${value}`)}'`);
+        }
+        if (method === "GET" && location !== "query") parts.push("-X", "GET");
+        parts.push("-w", "'\\n---RIFTOR_META---\\n%{http_code}\\n%{time_total}'", `'${shq(params.url)}'`);
+        return parts.join(" ");
+      }
+
+      interface ProbeRun {
+        status: number;
+        body: string;
+        headers: string;
+        elapsedMs: number;
+      }
+
+      async function run(value: string, captureHeaders: boolean): Promise<ProbeRun> {
+        const res = await pi.exec("bash", ["-lc", buildCurl(value, captureHeaders)], { signal, timeout: 30_000 });
+        const raw = res.stdout || "";
+        const metaAt = raw.lastIndexOf("---RIFTOR_META---");
+        const head = metaAt >= 0 ? raw.slice(0, metaAt) : raw;
+        const meta = metaAt >= 0 ? raw.slice(metaAt + "---RIFTOR_META---".length).trim().split("\n") : [];
+        const status = Number(meta[0] ?? 0) || 0;
+        const elapsedMs = Math.round((Number(meta[1] ?? 0) || 0) * 1000);
+        const headerEnd = head.indexOf("\r\n\r\n");
+        const headers = captureHeaders && headerEnd > 0 ? head.slice(0, headerEnd) : "";
+        const body = captureHeaders && headerEnd > 0 ? head.slice(headerEnd + 4) : head;
+        return { status, body, headers, elapsedMs };
+      }
+
+      const asObservation = (r: ProbeRun): ProbeObservation => ({
+        status: r.status,
+        body: r.body,
+        bodyLength: r.body.length,
+        elapsedMs: r.elapsedMs,
+        headers: r.headers,
+      });
+
+      const baselineValue = params.value || probeBaseValue(probeClass);
+      const baseline = await run(baselineValue, false);
+      const controlValue = probeClass === "lfi" ? `riftor-control-${randomBytes(4).toString("hex")}.txt` : `riftor_control_${randomBytes(4).toString("hex")}`;
+      const control = await run(controlValue, probeClass === "crlf");
+
+      const baselineObs = { status: baseline.status, bodyLength: baseline.body.length, elapsedMs: baseline.elapsedMs };
+      const controlObs = asObservation(control);
+
+      const results: Array<{ payload: string; verdict: string; reason: string; signal?: string; status: number; length: number; elapsedMs: number; body: string }> = [];
+      for (const payload of chosenPayloads) {
+        const res = await run(payload, probeClass === "crlf");
+        const obs = asObservation(res);
+        const verdict = classifyProbeResult(probeClass, obs, baselineObs, controlObs, {
+          requestedPath: payload,
+          intrusive: Boolean(params.intrusive),
+        });
+        results.push({
+          payload,
+          verdict: verdict.verdict,
+          reason: verdict.reason,
+          signal: verdict.signal,
+          status: obs.status,
+          length: obs.bodyLength,
+          elapsedMs: obs.elapsedMs,
+          body: obs.body,
+        });
+        if (verdict.verdict === "confirmed" && params.saveEvidenceTitle && client.isConnected) {
+          try {
+            await client.addEvidence({
+              findingId: params.findingId,
+              kind: "http_exchange",
+              title: params.saveEvidenceTitle,
+              rawRequest: `${method} ${params.url}\n${location} ${param}=${payload}`,
+              rawResponse: `status: ${obs.status}\ntime: ${obs.elapsedMs}ms\nsignal: ${verdict.signal ?? ""}\n\n${truncateText(obs.body, 4000)}`,
+              curlCommand: buildCurl(payload, probeClass === "crlf"),
+            });
+          } catch {
+            // non-fatal
+          }
+          break;
+        }
+      }
+
+      const confirmed = results.filter((r) => r.verdict === "confirmed");
+      const likely = results.filter((r) => r.verdict === "likely");
+      const summary = [
+        `${probeClass.toUpperCase()} probe on ${host} (${location}:${param}) — ${confirmed.length} confirmed, ${likely.length} likely, ${results.length - confirmed.length - likely.length} no-signal`,
+        `baseline: status ${baseline.status}, ${baseline.body.length} bytes, ${baseline.elapsedMs}ms`,
+        `negative control: status ${control.status}, ${control.body.length} bytes`,
+        "",
+        ...results.map((r) => `[${r.verdict}] ${r.payload.slice(0, 80)}\n    ${r.reason}`),
+        confirmed.length > 0 ? `\nNext: log a finding with riftor_finding (template ${probeClass === "lfi" ? "lfi" : probeClass === "cmd" ? "cmd_injection" : probeClass === "nosql" ? "nosql_injection" : probeClass === "ssti" ? "ssti" : probeClass}), then attach the saved evidence.` : "",
+      ].filter(Boolean).join("\n");
+
+      return {
+        content: [{ type: "text", text: wrapUntrusted(summary, nonce, `probe:${probeClass}:${host}`) }],
+        details: {
+          probeClass,
+          location,
+          param,
+          baseline: { status: baseline.status, bodyLength: baseline.body.length, elapsedMs: baseline.elapsedMs },
+          control: { status: control.status, bodyLength: control.body.length },
+          confirmed: confirmed.map((r) => ({ payload: r.payload, signal: r.signal })),
+          likely: likely.map((r) => ({ payload: r.payload, reason: r.reason })),
+          results: results.map((r) => ({ payload: r.payload, verdict: r.verdict, reason: r.reason, status: r.status, length: r.length, elapsedMs: r.elapsedMs })),
+        },
       };
     },
   });
