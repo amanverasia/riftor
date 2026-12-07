@@ -65,6 +65,10 @@ export async function startRiftorServer(
   const db = openDatabase(config.dbPath);
   const stores = new RiftorStores(db, config.dataDir);
   stores.reconcileStaleOnStartup();
+  // Existing engagements pick up checklist items added by newer releases.
+  for (const engagement of stores.listEngagements()) {
+    stores.syncMethodologyDefaults(engagement.id);
+  }
 
   const wsHub = new WsHub();
   wsHub.setSessionEngagementResolver((sessionId) => stores.getSession(sessionId)?.engagementId);
