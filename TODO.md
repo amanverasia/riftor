@@ -1,6 +1,6 @@
 # Riftor product backlog
 
-Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline) and `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging) have landed on `main`. See **Next · v1.2 backlog** below for upcoming work.
+Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline), `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging), and `v1.2.0` capabilities (analyst workflow, runtime budget enforcement, remote credential diagnostics, webhook routing, and modular UI components) have landed on `main`. See **Next · v1.3 backlog** below for upcoming work.
 
 ## What the comparison showed (`ee560d4` baseline)
 
@@ -58,23 +58,23 @@ Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source a
 - [x] **Expanded `/mcp` server and bundle code-splitting.** Expand `/mcp` from 6 to 12 tools (enforcing `needs_review` and always-redacted report exports) and split secondary web views + `OrchestrationMap` via `React.lazy` / `Suspense`.
 - [x] **Standalone binary packaging & release workflow.** Add executable-adjacent asset resolution, `scripts/build-binaries.ts` (`bun run build:binary`), and `.github/workflows/release.yml` for Linux/macOS standalone tarballs.
 
-## Next · v1.2 backlog
+## v1.2 · Analyst workflow, runtime guardrails & modular UI
+
+- [x] **Fix release asset upload without `.git` checkout.** Pass `--repo "${GITHUB_REPOSITORY}"` to `gh release view|create|upload` in `.github/workflows/release.yml` so the `publish` job succeeds after downloading workflow artifacts.
+- [x] **Assisted finding deduplication & receipt merging.** Surface likely duplicates (matching endpoint, CWE, or normalized title via `findCandidateDuplicates` and `GET /api/engagements/:id/findings/duplicates`) in [FindingsView](packages/web/src/components/FindingsView.tsx) and let operators transactionally merge supporting evidence receipts into a canonical finding (`POST /api/engagements/:id/findings/:findingId/merge`) without mutating stored `evidence` rows.
+- [x] **Active budget enforcement in runtime.** Wire `budgetUsd` into [SessionManager](packages/server/src/runtime/sessionManager.ts) (`budget_limit` `ApprovalKind`, pre-turn spend check, single-turn operator override on approval) to pause turns awaiting explicit operator approval once an engagement hits its budget cap.
+- [x] **Remote node credential expiry diagnostics.** Extend `pi` OAuth expiry inspection into `probeLocalMachine()` (`providerAuthStatus`) in [sshTransport.ts](packages/server/src/runtime/sshTransport.ts) and inspect it across `local`, `remote_daemon`, and `ssh` nodes during `POST /api/machines/:id/readiness` without exposing secrets.
+- [x] **Per-engagement notification routing & quiet controls.** Allow per-engagement webhook URL, event-filter, and cooldown overrides plus global cooldown windows (`webhookCooldownSec` / `engagementWebhooks`) in [webhookNotifier.ts](packages/server/src/network/webhookNotifier.ts), [config.ts](packages/server/src/config.ts), and [SettingsView](packages/web/src/components/SettingsView.tsx).
+- [x] **Split large Mission Control components.** Decompose [OpsConsole](packages/web/src/components/OpsConsole.tsx) into `packages/web/src/components/ops/*` and [OrchestrationMap](packages/web/src/components/OrchestrationMap.tsx) into `packages/web/src/components/orchestration/*` for readability and conflict-free edits.
+
+## Next · v1.3 backlog
 
 ### P0 · Release verification & field dogfooding
 
-- [x] **Fix release asset upload without `.git` checkout.** Pass `--repo "${GITHUB_REPOSITORY}"` to `gh release view|create|upload` in `.github/workflows/release.yml` so the `publish` job succeeds after downloading workflow artifacts.
-- [ ] **Publish standalone release tarballs & clean up old pre-release.** Re-run release packaging on the next patch/minor tag (`v1.1.1` or `v1.2.0`) so `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, and `SHA256SUMS.txt` attach cleanly to GitHub Releases; archive or delete the stale pre-monorepo `v5.0.0-alpha.0` pre-release.
-- [ ] **Dogfood `v1.1` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, finding review, and HTML/PDF handoff, capturing real-world friction.
+- [ ] **Publish standalone release tarballs & clean up old pre-release.** Re-run release packaging on tag `v1.2.0` so `linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`, and `SHA256SUMS.txt` attach cleanly to GitHub Releases; archive or delete the stale pre-monorepo `v5.0.0-alpha.0` pre-release.
+- [ ] **Dogfood `v1.2` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, finding review, and HTML/PDF handoff, capturing real-world friction.
 
-### P1 · Analyst workflow & guardrails
-
-- [ ] **Assisted finding deduplication & receipt merging.** Surface likely duplicates (matching endpoint, CWE, or normalized title) in [FindingsView](packages/web/src/components/FindingsView.tsx) and let operators merge supporting evidence receipts into a canonical finding.
-- [ ] **Active budget enforcement in runtime.** Wire `budgetUsd` into [SessionManager](packages/server/src/runtime/sessionManager.ts) / [EngagementOrchestrator](packages/server/src/runtime/orchestrator.ts) to pause or require explicit operator approval before starting new turns once an engagement hits its budget cap.
-- [ ] **Remote node credential expiry diagnostics.** Extend local `pi` OAuth expiry inspection in [readiness.ts](packages/server/src/runtime/readiness.ts) to remote `riftor node join` daemons (`ctrl.probe`) so Kali/VPS nodes flag expired logins before launch.
-- [ ] **Per-engagement notification routing & quiet controls.** Allow per-engagement webhook overrides and rate-limit/cooldown windows for chatty runs in [webhookNotifier.ts](packages/server/src/network/webhookNotifier.ts).
-
-### P2 · CI hardening, maintainability & distribution
+### P2 · CI hardening & distribution
 
 - [ ] **Headless Playwright E2E smoke suite in CI.** Automate the `#21` release matrix (desktop + 390px mobile, Paper Light + Warm Ink Dark, keyboard dialog focus/Escape, and `viewer` read-only enforcement) against the seeded sample engagement in `.github/workflows/ci.yml`.
-- [ ] **Split large Mission Control components.** Decompose [OpsConsole](packages/web/src/components/OpsConsole.tsx) and [OrchestrationMap](packages/web/src/components/OrchestrationMap.tsx) into focused subcomponents for readability and conflict-free edits.
 - [ ] **Package-manager distribution.** Add a Homebrew formula and/or `bunx`/npm installer wrapper fetching signed release tarballs.

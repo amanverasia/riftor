@@ -42,7 +42,7 @@ describe("Expanded /mcp JSON-RPC server", () => {
 
   test("lists all 12 tools and enforces needs_review on riftor_finding_add", async () => {
     const init = await rpc("initialize");
-    expect((init.result as { serverInfo: { version: string } }).serverInfo.version).toBe("1.1.0");
+    expect((init.result as { serverInfo: { version: string } }).serverInfo.version).toBe("1.2.0");
 
     const listed = await rpc("tools/list");
     const tools = (listed.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
