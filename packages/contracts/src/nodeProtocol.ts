@@ -25,6 +25,8 @@ export type NodeToControlFrame =
   | { type: "node.session.ui_request"; sessionId: string; request: Record<string, unknown> }
   | { type: "node.session.stderr"; sessionId: string; chunk: string }
   | { type: "node.session.exit"; sessionId: string; code: number | null }
+  | { type: "node.browser.frame"; streamId: string; ts: number; mime: "image/jpeg"; data: string }
+  | { type: "node.browser.status"; streamId: string; running: boolean; url?: string; error?: string }
   | { type: "node.rpc.result"; requestId: string; ok: boolean; data?: unknown; error?: string };
 
 export interface NodeSessionStartSpec {
@@ -64,4 +66,15 @@ export type ControlToNodeFrame =
       cancelled?: boolean;
     }
   | { type: "ctrl.models.list"; requestId: string; provider: ProviderKind; binary?: string }
+  | {
+      type: "ctrl.browser.start";
+      requestId: string;
+      streamId: string;
+      url: string;
+      engine?: "camoufox" | "chromium";
+      width?: number;
+      height?: number;
+    }
+  | { type: "ctrl.browser.navigate"; requestId: string; streamId: string; url: string }
+  | { type: "ctrl.browser.stop"; requestId: string; streamId: string }
   | { type: "ctrl.probe"; requestId: string };

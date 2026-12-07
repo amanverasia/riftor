@@ -23,6 +23,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Menu,
+  Monitor,
   Moon,
   MoreHorizontal,
   Plus,
@@ -60,6 +61,9 @@ const MachinesView = lazy(() =>
 );
 const MethodologyView = lazy(() =>
   import("./components/MethodologyView.tsx").then((m) => ({ default: m.MethodologyView })),
+);
+const BrowserView = lazy(() =>
+  import("./components/BrowserView.tsx").then((m) => ({ default: m.BrowserView })),
 );
 const OpsConsole = lazy(() =>
   import("./components/OpsConsole.tsx").then((m) => ({ default: m.OpsConsole })),
@@ -780,6 +784,7 @@ export function App() {
     { id: "activity", label: "Activity", icon: History },
     { id: "scope", label: "Attack Surface", icon: Globe, badge: snapshot?.assets.length || undefined },
     { id: "findings", label: "Findings", icon: ShieldAlert, badge: snapshot?.findings.length || undefined },
+    { id: "browser", label: "Browser", icon: Monitor },
     { id: "methodology", label: "Methodology", icon: CheckSquare },
   ];
 
@@ -1307,6 +1312,9 @@ export function App() {
                     )
                   }
                 />
+              )}
+              {activeTab === "browser" && (
+                <BrowserView machines={machines} engagementId={activeEngagement?.id} />
               )}
               {activeTab === "machines" && machinesView}
               {activeTab === "tailscale" && tailscaleView}

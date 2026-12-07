@@ -10,6 +10,7 @@ import type {
   ProviderKind,
 } from "@riftor/contracts";
 import type { ServerWebSocket } from "bun";
+import type { LiveBrowserView } from "../browser/liveView.ts";
 import type { ServerWsData, WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
@@ -36,6 +37,7 @@ export class NodeHub {
   private readonly tokenToMachine = new Map<string, string>();
   private readonly pendingRpc = new Map<string, PendingRpc>();
   private sessionHandlers?: NodeSessionEventHandlers;
+  private liveView?: LiveBrowserView;
 
   constructor(
     private readonly stores: RiftorStores,
@@ -45,6 +47,26 @@ export class NodeHub {
 
   setSessionEventHandlers(handlers: NodeSessionEventHandlers): void {
     this.sessionHandlers = handlers;
+  }
+
+  setLiveView(view: LiveBrowserView): void {
+    this.liveView = view;
+  }
+
+  /** Ask a worker to open a live browser view and start streaming frames. */
+  startLiveBrowser(
+    machineId: string,
+    opts: { streamId: string; url: string; engine?: "camoufox" | "chromium"; width?: number; height?: number },
+  ): Promise<unknown> {
+    return this.requestToNode(
+      machineId,
+      (requestId) => ({ type: "ctrl.browser.start", requestId, ...opts }),
+      30_000,
+    );
+  }
+
+  stopLiveBrowser(machineId: string, streamId: string): Promise<unknown> {
+    return this.requestToNode(machineId, (requestId) => ({ type: "ctrl.browser.stop", requestId, streamId }), 15_000);
   }
 
   isConnected(machineId: string): boolean {
@@ -164,6 +186,40 @@ export class NodeHub {
       if (frame.capabilities) {
         const updated = this.stores.updateMachineProbe(machineId, "online", frame.capabilities);
         if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
+      }
+      return;
+    }
+
+    if (frame.type === "node.browser.frame") {
+      const machineId = ws.data.machineId;
+      if (machineId) {
+        this.liveView?.setFrame(machineId, {
+          streamId: frame.streamId,
+          ts: frame.ts,
+          mime: frame.mime,
+          data: frame.data,
+        });
+      }
+      return;
+    }
+
+    if (frame.type === "node.browser.status") {
+      const machineId = ws.data.machineId;
+      if (machineId) {
+        this.liveView?.setStatus(machineId, {
+          streamId: frame.streamId,
+          running: frame.running,
+          url: frame.url,
+          error: frame.error,
+        });
+        this.wsHub.broadcast({
+          type: "browser.stream",
+          machineId,
+          streamId: frame.streamId,
+          running: frame.running,
+          url: frame.url,
+          error: frame.error,
+        });
       }
       return;
     }

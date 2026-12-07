@@ -12,6 +12,7 @@ import { EngagementOrchestrator } from "./runtime/orchestrator.ts";
 import { SessionManager } from "./runtime/sessionManager.ts";
 import { probeLocalMachine } from "./runtime/sshTransport.ts";
 import { ActivityRecorder } from "./activity/activityRecorder.ts";
+import { LiveBrowserView } from "./browser/liveView.ts";
 import { WebhookNotifier } from "./network/webhookNotifier.ts";
 
 export * from "./config.ts";
@@ -34,6 +35,7 @@ export * from "./runtime/orchestrator.ts";
 export * from "./caido/caidoClient.ts";
 export * from "./burp/burpMcpClient.ts";
 export * from "./mcp/mcpServer.ts";
+export * from "./browser/liveView.ts";
 
 export interface RiftorServerHandle {
   config: RiftorConfig;
@@ -84,6 +86,7 @@ export async function startRiftorServer(
     url: secrets.caidoUrl || "http://127.0.0.1:8080",
     token: secrets.caidoToken,
   });
+  const liveBrowserView = new LiveBrowserView();
   const burp = new BurpMcpClient({
     url: secrets.burpMcpUrl || "",
     token: secrets.burpMcpToken,
@@ -114,8 +117,10 @@ export async function startRiftorServer(
     mcpServer,
     caido,
     burp,
+    liveView: liveBrowserView,
     webhookNotifier,
   });
+  nodeHub.setLiveView(liveBrowserView);
 
   const server = Bun.serve<ServerWsData>({
     hostname: config.host,

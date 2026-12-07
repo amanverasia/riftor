@@ -1,4 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
+  "exclude": ["src/browser/liveStreamer.ts"],
   "include": ["src/**/*.ts"]
 }
