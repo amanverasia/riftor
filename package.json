@@ -16,9 +16,11 @@
     "build:binary": "bun run scripts/build-binaries.ts",
     "typecheck": "bun run --cwd packages/contracts typecheck && bun run --cwd packages/extension typecheck && bun run --cwd packages/server typecheck && bun run --cwd packages/cli typecheck && bun run --cwd packages/web typecheck",
     "test": "bun test",
+    "test:e2e": "bunx playwright test",
     "riftor": "bun packages/cli/src/index.ts"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/bun": "latest",
     "typescript": "^5.9.3"
   }
