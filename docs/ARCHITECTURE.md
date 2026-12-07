@@ -15,7 +15,7 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 | Package | Path | Responsibility |
 | --- | --- | --- |
 | `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types, WebSocket event protocol, default 67-item OWASP checklist, and boundary-anchored scope engine (`scopeMatcher.ts`). |
-| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 17 `riftor_*` tools (including `riftor_browser`, `riftor_dom_audit`, `riftor_probe`, `riftor_machines` and `riftor_sessions`), role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
+| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 18 `riftor_*` tools (including `riftor_browser`, `riftor_dom_audit`, `riftor_probe`, `riftor_burp`, `riftor_machines` and `riftor_sessions`), role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
 | `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, `NodeHub` + `startRiftorNodeDaemon` (`/ws/node` relay), SSH fallback transport, `SessionManager`, `EngagementOrchestrator`, optional `CaidoClient`, and `/mcp` JSON-RPC 2.0 server. |
 | `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `tailscale`, `share`, `node`, `engagements`, `machines`, `attach`, `approvals`). |
 | `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA with T3-Code-style Paper Light (default) / Warm Ink Dark theme tokens. |
@@ -82,3 +82,23 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
 6. **Tailscale Access Guard & Scoped RBAC:**
    - `--tailscale` sets `bindMode: "tailscale"` (`0.0.0.0`), enforcing `isTailscaleOrLoopbackIp` (`127.0.0.0/8`, `::1`, Tailscale CGNAT `100.64.0.0/10`, and ULA `fd7a:115c:a1e0::/48`) on every HTTP and WebSocket request, with optional `tailscale serve` HTTPS termination (`--serve` / `/api/tailscale/serve`).
    - Multi-user `access_tokens` store only SHA-256 token digests (`token_hash`) with `role` (`admin` / `operator` / `viewer`), optional `engagement_id` pinning, `expires_at`, and `revoked_at`. REST routes, WebSocket snapshots, and WS broadcasts filter by `principal.engagementId`, viewers are restricted to read-only requests, engagement-scoped tokens cannot call global `/mcp`, and token/machine/secret management requires `admin`.
+
+## Burp Suite MCP Bridge
+
+`riftor_burp` exposes the operator's Burp project to agents through Burp's MCP
+server (PortSwigger's "Burp MCP Server" extension). The control plane speaks
+both transports: Streamable HTTP (`POST /mcp`) is tried first, then HTTP+SSE
+(`GET /sse` + `POST /message?sessionId=...`).
+
+Configuration (`BURP_MCP_URL`, optional `BURP_MCP_TOKEN`, or the same keys in
+`secrets.json`):
+
+- Local Burp: `BURP_MCP_URL=http://127.0.0.1:9876`
+- Burp on a worker host: tunnel the worker's MCP port to the control plane and
+  point `BURP_MCP_URL` at the tunnel. With an SSH tunnel:
+  `ssh -N -L 9876:127.0.0.1:9876 kali`, then `BURP_MCP_URL=http://127.0.0.1:9876`.
+
+Every `riftor_burp` call is scope-checked before it leaves the control plane:
+URLs, `Host:` headers and bare IPs inside the tool arguments are extracted and
+evaluated against the engagement scope, so an SSRF-style monitor or an
+out-of-scope host is rejected with HTTP 403.

@@ -2,6 +2,7 @@ import { isTailscaleOrLoopbackIp, type BindMode } from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler, extractBearerToken } from "./api/routes.ts";
 import { CaidoClient } from "./caido/caidoClient.ts";
+import { BurpMcpClient } from "./burp/burpMcpClient.ts";
 import { loadConfig, loadSecrets, type RiftorConfig } from "./config.ts";
 import { openDatabase } from "./db/database.ts";
 import { RiftorStores } from "./db/stores.ts";
@@ -32,6 +33,7 @@ export * from "./runtime/errorClassifier.ts";
 export * from "./runtime/sessionManager.ts";
 export * from "./runtime/orchestrator.ts";
 export * from "./caido/caidoClient.ts";
+export * from "./burp/burpMcpClient.ts";
 export * from "./mcp/mcpServer.ts";
 export * from "./browser/runtime.ts";
 
@@ -80,6 +82,10 @@ export async function startRiftorServer(
     url: secrets.caidoUrl || "http://127.0.0.1:8080",
     token: secrets.caidoToken,
   });
+  const burp = new BurpMcpClient({
+    url: secrets.burpMcpUrl || "",
+    token: secrets.burpMcpToken,
+  });
 
   const nodeHub = new NodeHub(stores, wsHub, config);
   const sessionManager = new SessionManager(stores, wsHub, config, nodeHub);
@@ -105,6 +111,7 @@ export async function startRiftorServer(
     orchestrator,
     mcpServer,
     caido,
+    burp,
     webhookNotifier,
   });
 

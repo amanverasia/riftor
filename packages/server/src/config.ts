@@ -13,6 +13,9 @@ export interface EngagementWebhookOverride {
 export interface RiftorSecrets {
   caidoUrl?: string;
   caidoToken?: string;
+  /** Burp Suite MCP server (PortSwigger extension), e.g. http://127.0.0.1:9876 */
+  burpMcpUrl?: string;
+  burpMcpToken?: string;
   shodanApiKey?: string;
   githubToken?: string;
   webhookUrl?: string;
@@ -169,6 +172,8 @@ export function loadSecrets(dataDir: string): RiftorSecrets {
   return {
     caidoUrl: process.env.CAIDO_URL || fromFile.caidoUrl || "http://127.0.0.1:8080",
     caidoToken: process.env.CAIDO_TOKEN || fromFile.caidoToken,
+    burpMcpUrl: process.env.BURP_MCP_URL || fromFile.burpMcpUrl,
+    burpMcpToken: process.env.BURP_MCP_TOKEN || fromFile.burpMcpToken,
     shodanApiKey: process.env.SHODAN_API_KEY || fromFile.shodanApiKey,
     githubToken: process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || fromFile.githubToken,
     webhookUrl: process.env.RIFTOR_WEBHOOK_URL || fromFile.webhookUrl,

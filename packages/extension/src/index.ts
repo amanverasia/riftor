@@ -370,6 +370,32 @@ function browserRuntimeDir(): string {
   return process.env.RIFTOR_BROWSER_DIR || join(process.cwd(), ".riftor", "browser");
 }
 
+
+/** Hosts referenced anywhere in a JSON argument tree, for scope checks before a Burp call. */
+function probeValueTargets(value: unknown, depth = 0): string[] {
+  const out: string[] = [];
+  if (depth > 4 || value == null) return out;
+  if (typeof value === "string") {
+    const url = /\bhttps?:\/\/[^\s"'<>]+/i.exec(value);
+    if (url) {
+      try {
+        out.push(new URL(url[0]).hostname);
+      } catch {
+        // ignore malformed
+      }
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) out.push(...probeValueTargets(item, depth + 1));
+    return out;
+  }
+  if (typeof value === "object") {
+    for (const item of Object.values(value as Record<string, unknown>)) out.push(...probeValueTargets(item, depth + 1));
+  }
+  return [...new Set(out)];
+}
+
 /**
  * Environment for the browser child process. The agent's session token, engagement id and
  * the optional OSINT API keys are stripped: a stealth browser runs untrusted page JavaScript,
@@ -1635,6 +1661,60 @@ export default function riftorExtension(pi: ExtensionApi) {
           results: results.map((r) => ({ payload: r.payload, verdict: r.verdict, reason: r.reason, status: r.status, length: r.length, elapsedMs: r.elapsedMs })),
         },
       };
+    },
+  });
+
+  // 4e. Burp MCP bridge — use the operator's Burp project (proxy history, Repeater, scanner)
+  pi.registerTool({
+    name: "riftor_burp",
+    label: "Burp MCP",
+    description: "Bridge to the operator's Burp Suite MCP server: inspect proxy history and scanner issues, send requests through Burp, and create Repeater tabs. Works against a local Burp or one running on a remote worker reached through a tunnel.",
+    promptGuidelines: [
+      "Use riftor_burp when the operator has Burp open: its proxy history is authenticated traffic and its scanner issues are already triaged by Burp.",
+      "Every call is scope-checked against the engagement; a destination in the tool arguments must be in scope.",
+    ],
+    parameters: objSchema({
+      action: enumSchema(["status", "tools", "call"], "status = connectivity, tools = list Burp tools, call = invoke one"),
+      toolName: strSchema("Burp tool name for action=call", true),
+      argsJson: strSchema("JSON object of tool arguments, or @/path/to/args.json", true),
+    }),
+    async execute(_id, params) {
+      if (!client.isConnected) throw new Error("riftor_burp requires an active Riftor Control Plane connection.");
+
+      if (params.action === "status") {
+        const status = await client.burpStatus();
+        return {
+          content: [{ type: "text", text: status.configured ? JSON.stringify(status, null, 2) : "Burp MCP is not configured. Set BURP_MCP_URL (e.g. http://127.0.0.1:9876) in the control plane environment or secrets.json." }],
+          details: status,
+        };
+      }
+
+      if (params.action === "tools") {
+        const { tools } = await client.burpTools();
+        const text = tools.length === 0 ? "Burp MCP returned no tools." : tools.map((t) => `- ${t.name}${t.description ? ` — ${t.description}` : ""}`).join("\n");
+        return { content: [{ type: "text", text }], details: { count: tools.length } };
+      }
+
+      if (params.action === "call") {
+        if (!params.toolName) throw new Error("toolName is required for action=call");
+        let args: Record<string, unknown> = {};
+        if (typeof params.argsJson === "string" && params.argsJson.trim()) {
+          const raw = params.argsJson.trim();
+          const jsonText = raw.startsWith("@") ? await readFile(raw.slice(1), "utf8") : raw;
+          const parsed = JSON.parse(jsonText) as unknown;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("argsJson must be a JSON object");
+          args = parsed as Record<string, unknown>;
+        }
+        // Local pre-check so an out-of-scope destination never leaves this machine.
+        for (const target of probeValueTargets(args)) assertScopeForHost(target);
+        const res = await client.burpCall(params.toolName, args);
+        return {
+          content: [{ type: "text", text: wrapUntrusted(truncateText(JSON.stringify(res.result, null, 2)), nonce, `burp:${params.toolName}`) }],
+          details: { tool: params.toolName },
+        };
+      }
+
+      throw new Error(`Unknown action: ${params.action}`);
     },
   });
 

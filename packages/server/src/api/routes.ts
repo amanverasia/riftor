@@ -26,6 +26,7 @@ import {
   type SessionProviderBinary,
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
+import { type BurpMcpClient, burpCallTargets } from "../burp/burpMcpClient.ts";
 import { loadSecrets, saveSecrets, type EngagementWebhookOverride, type RiftorConfig } from "../config.ts";
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
 import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../db/findingDedup.ts";
@@ -54,6 +55,7 @@ export interface RouteDeps {
   orchestrator: EngagementOrchestrator;
   mcpServer: RiftorMcpServer;
   caido: CaidoClient;
+  burp: BurpMcpClient;
   webhookNotifier?: WebhookNotifier;
 }
 
@@ -1214,6 +1216,46 @@ export function createHttpHandler(deps: RouteDeps) {
       }
 
       // ── Caido Integration ──
+      // ── Burp MCP ──
+      if (path === "/api/burp/status" && method === "GET") {
+        return json(await deps.burp.getStatus());
+      }
+      if (path === "/api/burp/tools" && method === "GET") {
+        try {
+          return json({ tools: await deps.burp.listTools() });
+        } catch (error) {
+          return errJson(error instanceof Error ? error.message : String(error), 502);
+        }
+      }
+      if (path === "/api/burp/call" && method === "POST") {
+        const body = await readJsonBody<{ name?: string; arguments?: Record<string, unknown>; engagementId?: string }>(req);
+        if (!body.name) return errJson("name is required");
+        const args = body.arguments ?? {};
+        // A proxy/active-scan tool acts on the destination inside its arguments.
+        const burpEngagementId = sessionCtx?.engagementId || body.engagementId;
+        const scope = burpEngagementId ? stores.getEngagement(burpEngagementId)?.scope : undefined;
+        if (scope) {
+          for (const target of burpCallTargets(args)) {
+            let host = "";
+            try {
+              host = new URL(target.includes("://") ? target : `http://${target}`).hostname;
+            } catch {
+              continue;
+            }
+            if (!host) continue;
+            const verdict = evaluateScopeHost(host, scope);
+            if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+              return errJson(`Blocked Burp call: ${verdict.message}`, 403);
+            }
+          }
+        }
+        try {
+          return json({ result: await deps.burp.callTool(body.name, args) });
+        } catch (error) {
+          return errJson(error instanceof Error ? error.message : String(error), 502);
+        }
+      }
+
       if (path === "/api/caido/status" && method === "GET") {
         return json(await caido.getStatus());
       }
