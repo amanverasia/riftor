@@ -22,6 +22,13 @@ const height = Number(heightArg) || 768;
 const fps = Math.max(0.5, Math.min(4, Number(fpsArg) || 1));
 const runtimeDir = process.env.RIFTOR_BROWSER_DIR || join(homedir(), ".riftor", "browser-runtime");
 
+// Camoufox resolves its build through the user cache dir; point that at the
+// provisioned build so a launch never falls back to a GitHub download.
+const cacheDir = join(runtimeDir, "cache");
+if (existsSync(join(cacheDir, "camoufox", "browsers", "official"))) {
+  process.env.XDG_CACHE_HOME = cacheDir;
+}
+
 function chromiumExecutable(): string | undefined {
   const explicit = process.env.RIFTOR_BROWSER_PATH;
   if (explicit && existsSync(explicit)) return explicit;
