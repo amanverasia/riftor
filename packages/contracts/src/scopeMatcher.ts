@@ -205,6 +205,32 @@ export const INFRA_HOSTS = [
  * node's own services are addressed this way during a normal engagement. It is
  * exempt from operator approval (the scope check still applies to every real host).
  */
+/**
+ * Common TLDs and all two-letter ccTLDs. Used before a host is written into an
+ * engagement's in-scope list: the command parser also yields bare tokens such as
+ * `json.load` or `m.group`, which are syntactically hostname-shaped but are code,
+ * not destinations.
+ */
+const KNOWN_TLDS = new Set([
+  "com", "net", "org", "io", "dev", "app", "ai", "co", "me", "info", "biz", "xyz",
+  "cloud", "site", "online", "tech", "shop", "store", "blog", "page", "link",
+  "gov", "edu", "mil", "int", "museum", "travel", "name", "pro", "mobi", "asia",
+  "local", "internal", "test", "example", "invalid", "localhost",
+]);
+
+/** Whether a token is a real destination worth adding to an engagement's scope. */
+export function isAddableHost(host: string): boolean {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(h)) return true;
+  if (h.includes(":")) return true;
+  const labels = h.split(".");
+  if (labels.length < 2) return false;
+  const tld = labels[labels.length - 1] ?? "";
+  if (tld.length === 2) return true;
+  return KNOWN_TLDS.has(tld);
+}
+
 export function isLoopbackHost(host: string): boolean {
   const h = normalizeHost(host);
   if (!h) return false;

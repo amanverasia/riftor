@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+  isAddableHost,
   isMeaninglessAssistantFiller,
+  normalizeHost,
   type AgentRole,
   type AgentSession,
   type ApprovalKind,
@@ -894,7 +896,10 @@ export class SessionManager {
     if (existing.status !== "pending") return existing;
 
     if (decision.approved && decision.allowHostForEngagement) {
-      const host = typeof existing.details?.host === "string" ? existing.details.host.trim() : "";
+      const rawHost = typeof existing.details?.host === "string" ? existing.details.host.trim() : "";
+      // The parser also produces code fragments; only a real destination is written
+      // into the engagement's scope.
+      const host = isAddableHost(rawHost) ? normalizeHost(rawHost) : "";
       if (host) {
         const eng = this.stores.getEngagement(existing.engagementId);
         if (eng) {

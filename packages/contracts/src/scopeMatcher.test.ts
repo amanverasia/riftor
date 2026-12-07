@@ -3,6 +3,7 @@ import type { Scope } from "./engagement.ts";
 import {
   assertSafeTarget,
   evaluateScopeHost,
+  isAddableHost,
   isLoopbackHost,
   extractCaidoHosts,
   extractHostsFromCommand,
@@ -187,6 +188,20 @@ describe("loopback exemption", () => {
   test("does not treat a third-party host as loopback", () => {
     for (const h of ["api.example.com", "example.com", "cjh.new", "10.0.0.5"]) {
       expect(isLoopbackHost(h)).toBe(false);
+    }
+  });
+});
+
+describe("scope additions are destinations, not code", () => {
+  test("accepts real hosts, IPs and wildcards", () => {
+    for (const h of ["app.example.com", "api.mytaxprepoffice.com", "10.0.0.5", "::1", "evil.example"]) {
+      expect(isAddableHost(h)).toBe(true);
+    }
+  });
+
+  test("rejects Python and shell fragments the parser also yields", () => {
+    for (const h of ["json.load", "m.group", "ta.hdr", "d.items", "glob.glob", "re.finditer", "routes.add"]) {
+      expect(isAddableHost(h)).toBe(false);
     }
   });
 });
