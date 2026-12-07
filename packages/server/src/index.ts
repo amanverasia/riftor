@@ -84,7 +84,12 @@ export async function startRiftorServer(
   const mcpServer = new RiftorMcpServer(stores, sessionManager, wsHub);
   const webhookNotifier = new WebhookNotifier(() => {
     const cur = loadSecrets(config.dataDir);
-    return { url: cur.webhookUrl, events: cur.webhookEvents };
+    return {
+      url: cur.webhookUrl,
+      events: cur.webhookEvents,
+      cooldownSec: cur.webhookCooldownSec,
+      engagementWebhooks: cur.engagementWebhooks,
+    };
   }, stores);
   wsHub.addListener((event) => webhookNotifier.observe(event));
 
