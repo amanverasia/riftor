@@ -75,9 +75,13 @@ export function normalizeHost(input: string): string {
       s = s.slice(1, close);
     }
   } else {
-    s = s.replace(/:\d+$/, "");
+    // Take the authority up to the first colon: this handles ":443", a
+    // "--resolve host:port:ip" split, and a shell variable like ":\$port",
+    // none of which should survive as part of the hostname.
+    s = s.split(":")[0] ?? "";
   }
   s = s.replace(/\.$/, "");
+  if (!s || s.includes("$") || s.includes("{") || s.includes("}")) return "";
   return s;
 }
 

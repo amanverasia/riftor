@@ -153,3 +153,25 @@ describe("scopeMatcher", () => {
     expect(activeHosts).toEqual(["evil.com", "sub.target.com", "10.10.1.5"]);
   });
 });
+
+describe("host normalization with ports and shell variables", () => {
+  test("strips a trailing colon, a port, a resolve triplet, and a variable port", () => {
+    expect(normalizeHost("api.example.com:")).toBe("api.example.com");
+    expect(normalizeHost("api.example.com:$port")).toBe("api.example.com");
+    expect(normalizeHost("api.example.com:443:103.180.115.15")).toBe("api.example.com");
+    expect(normalizeHost("https://api.example.com:443/x")).toBe("api.example.com");
+  });
+
+  test("keeps IPv6 literals intact", () => {
+    expect(normalizeHost("[::1]:8080")).toBe("::1");
+  });
+
+  test("rejects tokens that still contain shell syntax", () => {
+    expect(normalizeHost("${HOST}:443")).toBe("");
+  });
+
+  test("a wildcard scope matches a host recovered from a resolve triplet", () => {
+    const scope = { target: "app.example.com", inScope: ["example.com", "*.example.com"], outOfScope: [], mode: "strict" as const };
+    expect(evaluateScopeHost(normalizeHost("api.example.com:443:10.0.0.1"), scope).verdict).toBe("in_scope");
+  });
+});
