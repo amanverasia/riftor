@@ -1,6 +1,7 @@
 export type ApprovalKind =
   | "out_of_scope"
   | "dangerous_command"
+  | "budget_limit"
   | "agent_confirm"
   | "agent_select"
   | "agent_input";
