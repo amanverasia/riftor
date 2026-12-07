@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Play, Square } from "lucide-react";
 import type { Machine } from "@riftor/contracts";
-import { apiFetch } from "../api.ts";
+import { apiFetch, apiFetchBlobUrl } from "../api.ts";
 
 interface LiveStream {
   machineId: string;
@@ -25,7 +25,7 @@ export function BrowserView({ machines, engagementId }: { machines: Machine[]; e
   const [stream, setStream] = useState<LiveStream | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [frameTick, setFrameTick] = useState(0);
+  const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [frameBroken, setFrameBroken] = useState(false);
 
   useEffect(() => {
@@ -49,14 +49,34 @@ export function BrowserView({ machines, engagementId }: { machines: Machine[]; e
     return () => clearInterval(timer);
   }, [refreshStatus]);
 
+  // Frames need the bearer token, which an <img> cannot send: fetch as a blob.
   useEffect(() => {
-    if (!stream?.running) return;
-    const timer = setInterval(() => {
-      setFrameBroken(false);
-      setFrameTick((n) => n + 1);
-    }, 900);
-    return () => clearInterval(timer);
-  }, [stream?.running]);
+    if (!stream?.running || !machineId) return;
+    let cancelled = false;
+    let current: string | null = null;
+    const load = async () => {
+      try {
+        const url = await apiFetchBlobUrl(`/api/browser/frame?machineId=${encodeURIComponent(machineId)}&t=${Date.now()}`);
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        if (current) URL.revokeObjectURL(current);
+        current = url;
+        setFrameSrc(url);
+        setFrameBroken(false);
+      } catch {
+        if (!cancelled) setFrameBroken(true);
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 900);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      if (current) URL.revokeObjectURL(current);
+    };
+  }, [stream?.running, machineId]);
 
   async function start() {
     setBusy(true);
@@ -152,9 +172,9 @@ export function BrowserView({ machines, engagementId }: { machines: Machine[]; e
           <span>{stream?.running ? "~1 fps" : ""}</span>
         </div>
         <div className="flex min-h-[320px] items-center justify-center bg-canvas p-2">
-          {stream?.running && !frameBroken ? (
+          {stream?.running && frameSrc && !frameBroken ? (
             <img
-              src={`/api/browser/frame?machineId=${encodeURIComponent(machineId)}&t=${frameTick}`}
+              src={frameSrc}
               alt="Live browser frame from the worker"
               className="max-h-[70vh] w-auto max-w-full rounded-md border border-border"
               onError={() => setFrameBroken(true)}
