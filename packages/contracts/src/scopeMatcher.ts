@@ -74,6 +74,9 @@ export function normalizeHost(input: string): string {
     if (close > 0) {
       s = s.slice(1, close);
     }
+  } else if (/^[0-9a-f:.]+$/i.test(s) && (s.includes("::") || (s.match(/:/g) ?? []).length >= 2)) {
+    // A bare IPv6 literal ("::1", "2001:db8::1") keeps its colons. A
+    // "host:port:ip" triplet is not hex-only, so it falls through below.
   } else {
     // Take the authority up to the first colon: this handles ":443", a
     // "--resolve host:port:ip" split, and a shell variable like ":\$port",
@@ -196,6 +199,17 @@ export const INFRA_HOSTS = [
   "api.subdomain.center",
   "chaos.projectdiscovery.io",
 ] as const;
+
+/**
+ * Loopback is the worker itself, not a third party: local proxies, tunnels and the
+ * node's own services are addressed this way during a normal engagement. It is
+ * exempt from operator approval (the scope check still applies to every real host).
+ */
+export function isLoopbackHost(host: string): boolean {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  return h === "localhost" || h === "::1" || h === "0.0.0.0" || /^127\./.test(h);
+}
 
 export function isInfraHost(host: string): boolean {
   const h = normalizeHost(host);

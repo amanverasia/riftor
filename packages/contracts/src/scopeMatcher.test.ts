@@ -3,6 +3,7 @@ import type { Scope } from "./engagement.ts";
 import {
   assertSafeTarget,
   evaluateScopeHost,
+  isLoopbackHost,
   extractCaidoHosts,
   extractHostsFromCommand,
   isCidr,
@@ -173,5 +174,19 @@ describe("host normalization with ports and shell variables", () => {
   test("a wildcard scope matches a host recovered from a resolve triplet", () => {
     const scope = { target: "app.example.com", inScope: ["example.com", "*.example.com"], outOfScope: [], mode: "strict" as const };
     expect(evaluateScopeHost(normalizeHost("api.example.com:443:10.0.0.1"), scope).verdict).toBe("in_scope");
+  });
+});
+
+describe("loopback exemption", () => {
+  test("recognises the worker's own addresses", () => {
+    for (const h of ["127.0.0.1", "127.0.0.0", "localhost", "::1", "0.0.0.0", "[::1]:8080"]) {
+      expect(isLoopbackHost(h)).toBe(true);
+    }
+  });
+
+  test("does not treat a third-party host as loopback", () => {
+    for (const h of ["api.example.com", "example.com", "cjh.new", "10.0.0.5"]) {
+      expect(isLoopbackHost(h)).toBe(false);
+    }
   });
 });

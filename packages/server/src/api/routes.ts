@@ -3,6 +3,8 @@ import { join, normalize, resolve } from "node:path";
 import {
   ACTIVITY_TYPES,
   evaluateScopeHost,
+  isInfraHost,
+  isLoopbackHost,
   type AccessRole,
   type ActivityType,
   type AgentRole,
@@ -1243,6 +1245,7 @@ export function createHttpHandler(deps: RouteDeps) {
               continue;
             }
             if (!host) continue;
+            if (isLoopbackHost(host) || isInfraHost(host)) continue;
             const verdict = evaluateScopeHost(host, scope);
             if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
               return errJson(`Blocked Burp call: ${verdict.message}`, 403);

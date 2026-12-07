@@ -19,6 +19,7 @@ import {
   extractCaidoHosts,
   extractHostsFromCommand,
   isInfraHost,
+  isLoopbackHost,
   RECON_TASK_CHECKS,
   stripWildcardPrefix,
   urlWithEntry,
@@ -708,6 +709,7 @@ export default function riftorExtension(pi: ExtensionApi) {
     if (caidoSenders.has(event.toolName) && scope) {
       const hosts = extractCaidoHosts(event.toolName, input);
       for (const host of hosts) {
+        if (isLoopbackHost(host) || isInfraHost(host)) continue;
         const verdict = evaluateScopeHost(host, scope);
         if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
           const reason = `Blocked ${event.toolName}: ${verdict.message}`;
@@ -738,6 +740,7 @@ export default function riftorExtension(pi: ExtensionApi) {
         return { block: true, reason: `Blocked ${event.toolName}: "${raw}" is not a valid http(s) URL.` };
       }
       if (!scope) continue;
+      if (isLoopbackHost(host) || isInfraHost(host)) continue;
       const verdict = evaluateScopeHost(host, scope);
       if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
         const reason = `Blocked ${event.toolName}: ${verdict.message}`;
@@ -774,7 +777,7 @@ export default function riftorExtension(pi: ExtensionApi) {
       if (scope) {
         const hosts = extractHostsFromCommand(cmd);
         for (const host of hosts) {
-          if (isInfraHost(host)) continue;
+          if (isInfraHost(host) || isLoopbackHost(host)) continue;
           const verdict = evaluateScopeHost(host, scope);
           if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
             const reason = `Blocked bash command: ${verdict.message}`;
