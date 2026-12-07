@@ -179,7 +179,8 @@ export function migrateSchema(db: Database): void {
       decision_note TEXT,
       response_value_json TEXT,
       created_at TEXT NOT NULL,
-      resolved_at TEXT
+      resolved_at TEXT,
+      resolved_by TEXT
     );
 
     CREATE TABLE IF NOT EXISTS access_tokens (
@@ -283,5 +284,10 @@ export function migrateSchema(db: Database): void {
     if (!evidenceColumns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE evidence ADD COLUMN ${column} ${type}`);
     }
+  }
+
+  const approvalCols = db.query("PRAGMA table_info(approvals)").all() as Array<{ name: string }>;
+  if (!approvalCols.some((c) => c.name === "resolved_by")) {
+    db.exec("ALTER TABLE approvals ADD COLUMN resolved_by TEXT;");
   }
 }

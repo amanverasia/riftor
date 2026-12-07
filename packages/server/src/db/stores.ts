@@ -1550,17 +1550,19 @@ export class RiftorStores {
     status: "approved" | "denied" | "expired",
     decisionNote?: string,
     responseValue?: unknown,
+    resolvedBy?: string,
   ): ApprovalRequest | null {
     const ts = nowIso();
     this.db
       .query(
-        `UPDATE approvals SET status = ?, decision_note = ?, response_value_json = ?, resolved_at = ? WHERE id = ?`,
+        `UPDATE approvals SET status = ?, decision_note = ?, response_value_json = ?, resolved_at = ?, resolved_by = ? WHERE id = ?`,
       )
       .run(
         status,
         decisionNote ?? null,
         responseValue !== undefined ? JSON.stringify(responseValue) : null,
         ts,
+        resolvedBy ?? null,
         id,
       );
     return this.getApproval(id);
@@ -1583,6 +1585,7 @@ export class RiftorStores {
       responseValue: r.response_value_json ? parseJson<unknown>(String(r.response_value_json), undefined) : undefined,
       createdAt: String(r.created_at),
       resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
+      resolvedBy: r.resolved_by ? String(r.resolved_by) : undefined,
     };
   }
 
