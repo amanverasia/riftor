@@ -491,7 +491,7 @@ async function probe(context, url, inject) {
         await page.evaluate(() => window.dispatchEvent(new PopStateEvent("popstate")));
       }
     }
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(3000);
     const state = await page.evaluate((m) => {
       const html = String(document.documentElement.innerHTML || "");
       return {

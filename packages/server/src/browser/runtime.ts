@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -63,16 +63,30 @@ export async function provisionBrowserRuntime(runtimeDir: string): Promise<Brows
   const env = camoufoxEnv(runtimeDir);
   try {
     mkdirSync(runtimeDir, { recursive: true });
+    // Reconcile, do not just create: a runtime scaffolded by an older Riftor may list
+    // a subset of these packages, and `bun install --no-save` follows the manifest.
     const pkgPath = join(runtimeDir, "package.json");
-    if (!existsSync(pkgPath)) {
+    const requiredDeps = { camoufox: CAMOUFOX_VERSION, "playwright-core": PLAYWRIGHT_CORE_VERSION };
+    let manifest: Record<string, unknown> = {};
+    if (existsSync(pkgPath)) {
+      try {
+        manifest = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
+      } catch {
+        manifest = {};
+      }
+    }
+    const declared = (manifest.dependencies ?? {}) as Record<string, string>;
+    const missing = Object.entries(requiredDeps).filter(([name]) => declared[name] !== requiredDeps[name as keyof typeof requiredDeps]);
+    if (!existsSync(pkgPath) || missing.length > 0) {
       writeFileSync(
         pkgPath,
         JSON.stringify(
           {
+            ...manifest,
             name: "riftor-browser-runtime",
             private: true,
             type: "module",
-            dependencies: { camoufox: CAMOUFOX_VERSION, "playwright-core": PLAYWRIGHT_CORE_VERSION },
+            dependencies: { ...declared, ...requiredDeps },
           },
           null,
           2,
@@ -99,7 +113,7 @@ export async function provisionBrowserRuntime(runtimeDir: string): Promise<Brows
     };
     const missingCamoufox = !existsSync(join(runtimeDir, "node_modules", "camoufox"));
     const missingPlaywright = !existsSync(join(runtimeDir, "node_modules", "playwright-core"));
-    if (missingCamoufox || missingPlaywright) {
+    if (missingCamoufox || missingPlaywright || missing.length > 0) {
       const err = await install();
       if (err) return { runtimeDir, ready: false, detail: err };
     }
