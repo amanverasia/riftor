@@ -27,10 +27,12 @@ import {
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { loadSecrets, saveSecrets, type RiftorConfig } from "../config.ts";
+import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { seedSampleEngagement } from "../db/sampleEngagement.ts";
 import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
 import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscale.ts";
+import { DEFAULT_WEBHOOK_EVENTS, VALID_WEBHOOK_EVENTS, type WebhookNotifier } from "../network/webhookNotifier.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
@@ -51,6 +53,7 @@ export interface RouteDeps {
   orchestrator: EngagementOrchestrator;
   mcpServer: RiftorMcpServer;
   caido: CaidoClient;
+  webhookNotifier?: WebhookNotifier;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -122,7 +125,7 @@ function serveStaticFile(webDistPath: string, pathname: string): Response {
 }
 
 export function createHttpHandler(deps: RouteDeps) {
-  const { config, stores, wsHub, nodeHub, sessionManager, orchestrator, mcpServer, caido } = deps;
+  const { config, stores, wsHub, nodeHub, sessionManager, orchestrator, mcpServer, caido, webhookNotifier } = deps;
 
   return async function handleRequest(req: Request, _clientIp = ""): Promise<Response> {
     const url = new URL(req.url);
@@ -130,7 +133,7 @@ export function createHttpHandler(deps: RouteDeps) {
     const method = req.method.toUpperCase();
 
     if (path === "/api/health" && method === "GET") {
-      return json({ ok: true, service: "riftor", version: "1.0.0", bindMode: config.bindMode });
+      return json({ ok: true, service: "riftor", version: "1.1.0", bindMode: config.bindMode });
     }
 
     const isApi = path.startsWith("/api/") || path === "/mcp";
@@ -196,6 +199,7 @@ export function createHttpHandler(deps: RouteDeps) {
         path.startsWith("/api/nodes/") ||
         path === "/api/tailscale/serve" ||
         path === "/api/secrets" ||
+        path === "/api/notifications/test" ||
         path === "/api/caido/config" ||
         (path === "/api/machines" && method === "POST") ||
         (/^\/api\/machines\/[^/]+$/.test(path) && method === "DELETE") ||
@@ -308,6 +312,19 @@ export function createHttpHandler(deps: RouteDeps) {
         wsHub.broadcast({ type: "engagement.updated", engagement: result.engagement });
         return json({ engagement: result.engagement }, 201);
       }
+      if (path === "/api/engagements/import" && method === "POST") {
+        if (!principal || principal.engagementId || (principal.role !== "admin" && principal.role !== "operator")) {
+          return errJson("Forbidden: unscoped operator or admin required to import engagement", 403);
+        }
+        const body = await readJsonBody<unknown>(req);
+        try {
+          const result = importEngagementArchive(stores, body);
+          wsHub.broadcast({ type: "engagement.updated", engagement: result.engagement });
+          return json(result, 201);
+        } catch (err) {
+          return errJson(err instanceof Error ? err.message : String(err), 400);
+        }
+      }
       if (path === "/api/engagements" && method === "POST") {
         const body = await readJsonBody<{
           name?: string;
@@ -371,6 +388,13 @@ export function createHttpHandler(deps: RouteDeps) {
 
         if (sub === "snapshot" && method === "GET") {
           return json(stores.getSnapshot(engId));
+        }
+
+        if (sub === "archive" && method === "GET") {
+          if (!principal || (principal.role !== "admin" && principal.role !== "operator")) {
+            return errJson("Forbidden: operator or admin token required to export archive", 403);
+          }
+          return json(exportEngagementArchive(stores, engId));
         }
 
         if (sub === "scope" && method === "PUT") {
@@ -1206,6 +1230,8 @@ export function createHttpHandler(deps: RouteDeps) {
           caidoTokenConfigured: Boolean(s.caidoToken),
           shodanConfigured: Boolean(s.shodanApiKey),
           githubConfigured: Boolean(s.githubToken),
+          webhookConfigured: Boolean(s.webhookUrl),
+          webhookEvents: s.webhookEvents ?? [...DEFAULT_WEBHOOK_EVENTS],
         });
       }
       if (path === "/api/secrets" && method === "PUT") {
@@ -1214,9 +1240,26 @@ export function createHttpHandler(deps: RouteDeps) {
           caidoToken?: string;
           shodanApiKey?: string;
           githubToken?: string;
+          webhookUrl?: string;
+          webhookEvents?: string[];
         }>(req);
-        saveSecrets(config.dataDir, body);
+        const webhookEvents = Array.isArray(body.webhookEvents)
+          ? body.webhookEvents.filter((e): e is string => typeof e === "string" && VALID_WEBHOOK_EVENTS.has(e))
+          : undefined;
+        saveSecrets(config.dataDir, {
+          caidoUrl: body.caidoUrl,
+          caidoToken: body.caidoToken,
+          shodanApiKey: body.shodanApiKey,
+          githubToken: body.githubToken,
+          webhookUrl: body.webhookUrl,
+          ...(webhookEvents !== undefined ? { webhookEvents } : {}),
+        });
         return json({ ok: true });
+      }
+      if (path === "/api/notifications/test" && method === "POST") {
+        if (!webhookNotifier) return errJson("Webhook notifier unavailable", 500);
+        const res = await webhookNotifier.sendTest();
+        return json(res, res.ok ? 200 : 400);
       }
 
       return errJson(`Not found: ${method} ${path}`, 404);

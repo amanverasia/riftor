@@ -355,4 +355,47 @@ describe("attentionQueue", () => {
       intent: { tab: "machines", highlightMachineId: "mch_off" },
     });
   });
+
+  test("surfaces budget warning at 80%+ and critical alert at >=100% spend", () => {
+    const below = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [],
+      sessions: [makeSession({ costUsd: 7.99 })],
+      findings: [],
+      budgetUsd: 10,
+    });
+    expect(below.some((i) => i.kind === "budget_alert")).toBe(false);
+
+    const nearing = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [],
+      sessions: [makeSession({ costUsd: 8.5 })],
+      findings: [],
+      budgetUsd: 10,
+    });
+    const warnItem = nearing.find((i) => i.kind === "budget_alert");
+    expect(warnItem).toBeDefined();
+    expect(warnItem?.severity).toBe("warning");
+    expect(warnItem?.badgeLabel).toBe("Budget 80%+");
+    expect(warnItem?.title).toContain("$8.50 / $10.00");
+
+    const exceeded = buildAttentionQueue({
+      engagementId: "eng_1",
+      chainValid: true,
+      approvals: [],
+      machines: [],
+      sessions: [makeSession({ id: "ses_a", costUsd: 6 }), makeSession({ id: "ses_b", costUsd: 4.25 })],
+      findings: [],
+      budgetUsd: 10,
+    });
+    const critItem = exceeded.find((i) => i.kind === "budget_alert");
+    expect(critItem).toBeDefined();
+    expect(critItem?.severity).toBe("critical");
+    expect(critItem?.badgeLabel).toBe("Budget Exceeded");
+    expect(critItem?.target).toEqual({ kind: "navigate", intent: { tab: "ops", filter: "working" } });
+  });
 });

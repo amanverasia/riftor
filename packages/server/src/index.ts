@@ -11,11 +11,14 @@ import { EngagementOrchestrator } from "./runtime/orchestrator.ts";
 import { SessionManager } from "./runtime/sessionManager.ts";
 import { probeLocalMachine } from "./runtime/sshTransport.ts";
 import { ActivityRecorder } from "./activity/activityRecorder.ts";
+import { WebhookNotifier } from "./network/webhookNotifier.ts";
 
 export * from "./config.ts";
+export * from "./db/archive.ts";
 export * from "./db/database.ts";
 export * from "./db/stores.ts";
 export * from "./network/tailscale.ts";
+export * from "./network/webhookNotifier.ts";
 export * from "./security/policy.ts";
 export * from "./security/reports.ts";
 export * from "./security/scopeParser.ts";
@@ -79,6 +82,11 @@ export async function startRiftorServer(
   const sessionManager = new SessionManager(stores, wsHub, config, nodeHub);
   const orchestrator = new EngagementOrchestrator(stores, sessionManager, wsHub);
   const mcpServer = new RiftorMcpServer(stores, sessionManager, wsHub);
+  const webhookNotifier = new WebhookNotifier(() => {
+    const cur = loadSecrets(config.dataDir);
+    return { url: cur.webhookUrl, events: cur.webhookEvents };
+  }, stores);
+  wsHub.addListener((event) => webhookNotifier.observe(event));
 
   const httpHandler = createHttpHandler({
     config,
@@ -89,6 +97,7 @@ export async function startRiftorServer(
     orchestrator,
     mcpServer,
     caido,
+    webhookNotifier,
   });
 
   const server = Bun.serve<ServerWsData>({

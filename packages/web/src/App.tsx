@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type {
   ActivityEvent,
   AgentSession,
@@ -39,21 +39,48 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch, bootstrapTokenFromUrl, buildWsUrl, clearAuthToken, saveAuthToken } from "./api.ts";
-import { AccessTailscaleView } from "./components/AccessTailscaleView.tsx";
-import { ActivityView } from "./components/ActivityView.tsx";
 import { ApprovalDrawer } from "./components/ApprovalDrawer.tsx";
 import { DashboardView } from "./components/DashboardView.tsx";
-import { FindingsView } from "./components/FindingsView.tsx";
-import { MachinesView } from "./components/MachinesView.tsx";
-import { MethodologyView } from "./components/MethodologyView.tsx";
-import { OpsConsole } from "./components/OpsConsole.tsx";
-import { ScopeAssetsView } from "./components/ScopeAssetsView.tsx";
-import { SettingsView } from "./components/SettingsView.tsx";
-import { SetupWizard } from "./components/SetupWizard.tsx";
 import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts";
 import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
 import { useModalFocus } from "./lib/useModalFocus.ts";
 import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
+
+const AccessTailscaleView = lazy(() =>
+  import("./components/AccessTailscaleView.tsx").then((m) => ({ default: m.AccessTailscaleView })),
+);
+const ActivityView = lazy(() =>
+  import("./components/ActivityView.tsx").then((m) => ({ default: m.ActivityView })),
+);
+const FindingsView = lazy(() =>
+  import("./components/FindingsView.tsx").then((m) => ({ default: m.FindingsView })),
+);
+const MachinesView = lazy(() =>
+  import("./components/MachinesView.tsx").then((m) => ({ default: m.MachinesView })),
+);
+const MethodologyView = lazy(() =>
+  import("./components/MethodologyView.tsx").then((m) => ({ default: m.MethodologyView })),
+);
+const OpsConsole = lazy(() =>
+  import("./components/OpsConsole.tsx").then((m) => ({ default: m.OpsConsole })),
+);
+const ScopeAssetsView = lazy(() =>
+  import("./components/ScopeAssetsView.tsx").then((m) => ({ default: m.ScopeAssetsView })),
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView.tsx").then((m) => ({ default: m.SettingsView })),
+);
+const SetupWizard = lazy(() =>
+  import("./components/SetupWizard.tsx").then((m) => ({ default: m.SetupWizard })),
+);
+
+function TabFallback() {
+  return (
+    <div className="flex h-40 items-center justify-center rounded-xl border border-border bg-surface text-xs text-ink-muted">
+      Loading view…
+    </div>
+  );
+}
 
 type WsConnectionState = "connecting" | "live" | "reconnecting" | "disconnected";
 
@@ -1072,10 +1099,23 @@ export function App() {
         )}
 
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-6">
-          {!activeEngagement && activeTab === "machines" ? (
+          <Suspense fallback={<TabFallback />}>
+            {!activeEngagement && activeTab === "machines" ? (
             machinesView
           ) : !activeEngagement && activeTab === "tailscale" ? (
             tailscaleView
+          ) : !activeEngagement && activeTab === "settings" ? (
+            <SettingsView
+              engagement={null}
+              findings={[]}
+              isAdmin={isAdmin}
+              canImport={canDeleteEngagement}
+              readOnly={isReadOnly}
+              onEngagementImported={(eng) => {
+                adoptEngagement(eng);
+                setActiveTab("dashboard");
+              }}
+            />
           ) : !activeEngagement ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <Crosshair className="h-10 w-10 text-accent/70" />
@@ -1275,11 +1315,17 @@ export function App() {
                   engagement={activeEngagement}
                   findings={snapshot?.findings ?? []}
                   isAdmin={isAdmin}
+                  canImport={canDeleteEngagement}
                   readOnly={isReadOnly}
+                  onEngagementImported={(eng) => {
+                    adoptEngagement(eng);
+                    setActiveTab("dashboard");
+                  }}
                 />
               )}
             </>
           )}
+          </Suspense>
         </main>
       </div>
 
@@ -1294,27 +1340,29 @@ export function App() {
       />
 
       {showSetupWizard && !isReadOnly && (
-        <SetupWizard
-          machines={machines}
-          onClose={() => setShowSetupWizard(false)}
-          onQuickCreate={() => {
-            setShowSetupWizard(false);
-            setShowCreateEng(true);
-          }}
-          onOpenMachines={() => {
-            setShowSetupWizard(false);
-            handleNavigate({ tab: "machines" });
-          }}
-          onEngagementCreated={(eng) => {
-            adoptEngagement(eng);
-            setActiveTab("dashboard");
-          }}
-          onSessionCreated={(ses) => {
-            setSessions((prev) => (prev.some((x) => x.id === ses.id) ? prev : [ses, ...prev]));
-            setActiveSessionId(ses.id);
-            setActiveTab("ops");
-          }}
-        />
+        <Suspense fallback={null}>
+          <SetupWizard
+            machines={machines}
+            onClose={() => setShowSetupWizard(false)}
+            onQuickCreate={() => {
+              setShowSetupWizard(false);
+              setShowCreateEng(true);
+            }}
+            onOpenMachines={() => {
+              setShowSetupWizard(false);
+              handleNavigate({ tab: "machines" });
+            }}
+            onEngagementCreated={(eng) => {
+              adoptEngagement(eng);
+              setActiveTab("dashboard");
+            }}
+            onSessionCreated={(ses) => {
+              setSessions((prev) => (prev.some((x) => x.id === ses.id) ? prev : [ses, ...prev]));
+              setActiveSessionId(ses.id);
+              setActiveTab("ops");
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Create Engagement Modal */}

@@ -169,7 +169,7 @@ export async function scaffoldEngagementWorkdir(
 export class RiftorStores {
   constructor(
     public readonly db: Database,
-    private readonly defaultWorkdirRoot: string,
+    public readonly defaultWorkdirRoot: string,
   ) {}
 
   // ─── Engagements ──────────────────────────────────────────────────────────

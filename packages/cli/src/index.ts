@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type {
   AccessRole,
@@ -111,6 +112,8 @@ Usage:
   riftor engagements list
   riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
   riftor engagements seed-sample
+  riftor engagements export <engagementId> [--out <file.json>]
+  riftor engagements import <file.json>
   riftor machines list
   riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor]
   riftor machines probe <machineId> [--no-auth] [--refresh] [--json]   (readiness diagnostics)
@@ -233,6 +236,36 @@ async function cmdEngagements(args: string[], flags: Record<string, string | boo
     );
     console.log(`Created synthetic sample engagement ${engagement.id} (${engagement.name})`);
     console.log("All targets, captures, and credentials are invented .test fixtures; no testing was performed.");
+    return;
+  }
+  if (sub === "export") {
+    const id = args[1];
+    if (!id) throw new Error("Usage: riftor engagements export <engagementId> [--out <file.json>]");
+    const archive = await apiReq<{ engagement: Engagement; chainValid: boolean; evidence: unknown[] }>(
+      conn,
+      "GET",
+      `/api/engagements/${encodeURIComponent(id)}/archive`,
+    );
+    const outPath = flagStr(flags, "out") || `${archive.engagement.slug}-archive.json`;
+    writeFileSync(outPath, JSON.stringify(archive, null, 2), "utf8");
+    console.log(
+      `Exported engagement ${archive.engagement.id} (${archive.engagement.name}) -> ${outPath} (evidence=${archive.evidence.length}, chainValid=${archive.chainValid})`,
+    );
+    return;
+  }
+  if (sub === "import") {
+    const file = args[1];
+    if (!file) throw new Error("Usage: riftor engagements import <file.json>");
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    const res = await apiReq<{
+      engagement: Engagement;
+      remapped: boolean;
+      chainValid: boolean;
+      importedCounts: Record<string, number>;
+    }>(conn, "POST", "/api/engagements/import", raw);
+    console.log(
+      `Imported engagement ${res.engagement.id} (${res.engagement.name}) remapped=${res.remapped} chainValid=${res.chainValid} findings=${res.importedCounts.findings ?? 0} evidence=${res.importedCounts.evidence ?? 0}`,
+    );
     return;
   }
   throw new Error(`Unknown engagements subcommand: ${sub}`);
