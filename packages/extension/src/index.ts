@@ -178,7 +178,7 @@ async function resolveBrowserPath(pi: ExtensionApi): Promise<string | null> {
       if (!found && process.env.RIFTOR_BROWSER_DIR) {
         const res2 = await pi.exec(
           "bash",
-          ["-lc", `find '${shq(process.env.RIFTOR_BROWSER_DIR)}' -maxdepth 3 -type f \\( -name headless_shell -o -name chrome \\) -perm -u+x 2>/dev/null | head -1`],
+          ["-lc", `find '${shq(process.env.RIFTOR_BROWSER_DIR)}' -maxdepth 5 -type f \\( -name headless_shell -o -name chrome \\) -perm -u+x 2>/dev/null | head -1`],
           { timeout: 10_000 },
         );
         const hit = res2.stdout.trim();
@@ -429,8 +429,9 @@ function profileLockCommand(profileDir: string, cmd: string): string {
 
 /** Generated probe script; exported so a test can prove it parses for both engines. */
 export function confirmScript(options: BrowserConfirmOptions): string {
-  const script = `import { chromium } from "playwright";
-
+  // No top-level browser import: each engine is loaded lazily so the runtime only
+  // needs the package actually selected.
+  const script = `
 const probeUrl = ${JSON.stringify(options.probeUrl)};
 const controlUrl = ${JSON.stringify(options.controlUrl)};
 const entry = ${JSON.stringify(options.entry)};
@@ -448,7 +449,8 @@ const proxy = ${JSON.stringify(options.proxy ?? "")};
 // Launch through a helper so both engines expose the same { browser, context }.
 async function launch() {
   if (engine === "chromium") {
-    const { chromium } = await import("playwright");
+    // The runtime installs playwright-core; the full playwright package is not provisioned.
+    const { chromium } = await import("playwright-core");
     const browser = await chromium.launch({
       headless: true,
       executablePath: process.env.RIFTOR_BROWSER_PATH || undefined,

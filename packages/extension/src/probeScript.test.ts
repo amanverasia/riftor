@@ -75,3 +75,17 @@ test("cleanup is bounded and the process exits", () => {
   expect(script).toContain("Promise.race");
   expect(script).toContain("process.exit(0)");
 });
+
+test("the chromium branch imports the provisioned package, not the dev-only one", () => {
+  const script = confirmScript({ ...base, engine: "chromium" });
+  expect(script).toContain('import("playwright-core")');
+  expect(script).not.toContain('import("playwright")');
+});
+
+test("no top-level browser import survives in the generated script", () => {
+  const script = confirmScript({ ...base, engine: "chromium" });
+  const header = script.split("\n").slice(0, 12).join("\n");
+  expect(header).not.toContain('from "playwright');
+  expect(script).toContain('import("playwright-core")');
+  expect(script).toContain('import("camoufox")');
+});
