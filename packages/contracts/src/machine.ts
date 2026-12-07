@@ -14,6 +14,12 @@ export interface BrokenToolInfo {
   reason: string;
 }
 
+export interface ProviderAuthExpiryStatus {
+  expired: boolean;
+  expiredProviders: string[];
+  detail?: string;
+}
+
 export interface MachineCapabilities {
   hostname: string;
   os: string;
@@ -25,6 +31,7 @@ export interface MachineCapabilities {
   caidoDetected: boolean;
   tailscaleIp?: string;
   nodeVersion?: string;
+  providerAuthStatus?: Partial<Record<SessionProviderBinary, ProviderAuthExpiryStatus>>;
 }
 
 export interface NodeJoinTokenRecord {

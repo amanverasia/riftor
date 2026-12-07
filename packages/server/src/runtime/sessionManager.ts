@@ -101,6 +101,7 @@ export class SessionManager {
   private readonly runtimes = new Map<string, LiveRuntime>();
   private readonly sessionTokens = new Map<string, SessionTokenContext>();
   private readonly pendingUiToApproval = new Map<string, string>();
+  private readonly budgetTurnOverrides = new Set<string>();
   private readonly modelCache = new Map<string, { fetchedAt: number; models: AvailableModel[] }>();
   private readonly nodeDisconnectGraceMs: number;
   private readonly nodeDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -286,6 +287,7 @@ export class SessionManager {
     if (!rt) return;
     rt.stopped = true;
     this.sessionTokens.delete(rt.sessionToken);
+    this.budgetTurnOverrides.delete(sessionId);
     if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
       this.nodeHub.stopRemoteSession(rt.machineId, sessionId);
     }
@@ -576,7 +578,7 @@ export class SessionManager {
       if (opts.initialPrompt) {
         void this.sendPrompt(session.id, opts.initialPrompt);
       }
-      return idleSession;
+      return this.stores.getSession(session.id) ?? idleSession;
     }
 
     const piRt: LiveRuntime = {
@@ -911,6 +913,42 @@ export class SessionManager {
     this.wsHub.broadcast({ type: "approval.resolved", approval: resolved });
 
     const rt = this.runtimes.get(existing.sessionId);
+    if (existing.kind === "budget_limit") {
+      this.pendingUiToApproval.delete(approvalId);
+      const hasLiveRt = Boolean(rt && !rt.stopped);
+      if (decision.approved) {
+        this.budgetTurnOverrides.add(existing.sessionId);
+        const cleared = this.stores.updateSessionState(existing.sessionId, {
+          status: hasLiveRt ? "idle" : "stopped",
+          statusDetail: null,
+          errorCategory: null,
+        });
+        if (cleared) this.wsHub.broadcast({ type: "session.updated", session: cleared });
+
+        const pendingPrompt =
+          typeof existing.details?.pendingPrompt === "string" && existing.details.pendingPrompt.length > 0
+            ? existing.details.pendingPrompt
+            : undefined;
+        const steer = Boolean(existing.details?.steer);
+        if (pendingPrompt && hasLiveRt) {
+          void this.sendPrompt(existing.sessionId, pendingPrompt, steer).catch(() => {});
+        }
+      } else {
+        this.budgetTurnOverrides.delete(existing.sessionId);
+        const deniedDetail = decision.note?.trim()
+          ? `Budget override denied: ${decision.note.trim()}`
+          : "Budget override denied — engagement budget limit reached";
+        const updated = this.stores.updateSessionState(existing.sessionId, {
+          status: hasLiveRt ? "idle" : "stopped",
+          statusDetail: deniedDetail,
+          errorCategory: null,
+          lastActivity: "Budget override denied",
+        });
+        if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+      }
+      return resolved;
+    }
+
     const rpcReqId = existing.rpcRequestId || this.pendingUiToApproval.get(approvalId);
     if (rpcReqId && rt) {
       let dispatched = false;
@@ -972,6 +1010,7 @@ export class SessionManager {
 
     if (activeRt === exitedRt) {
       this.sessionTokens.delete(exitedRt.sessionToken);
+      this.budgetTurnOverrides.delete(sessionId);
       const listeners = exitedRt.idleListeners.splice(0, exitedRt.idleListeners.length);
       for (const fn of listeners) {
         fn(code === 0 || code === null ? { ok: true } : { ok: false, error: `Exited with code ${code}` });
@@ -996,11 +1035,84 @@ export class SessionManager {
     }
   }
 
+  private getEngagementSpend(engagementId: string): number {
+    return this.stores
+      .listSessions(engagementId)
+      .reduce((sum, s) => sum + (Number.isFinite(s.costUsd) ? s.costUsd : 0), 0);
+  }
+
+  private blockSessionForBudget(
+    session: AgentSession,
+    engagement: Engagement,
+    totalSpend: number,
+    pendingPrompt: string,
+    steer: boolean,
+  ): ApprovalRequest {
+    for (const prior of this.stores.listApprovals("pending")) {
+      if (prior.sessionId === session.id && prior.kind === "budget_limit") {
+        const expired = this.stores.resolveApproval(prior.id, "expired", "Superseded by newer prompt");
+        if (expired) this.wsHub.broadcast({ type: "approval.resolved", approval: expired });
+      }
+    }
+
+    const budgetUsd = engagement.budgetUsd!;
+    const statusDetail = `Engagement budget exceeded ($${totalSpend.toFixed(2)} / $${budgetUsd.toFixed(2)}) — awaiting operator approval`;
+    const promptPreview = pendingPrompt.trim().replace(/\s+/g, " ").slice(0, 240);
+    const approvalMessage = [
+      `Engagement "${engagement.name}" spend ($${totalSpend.toFixed(2)}) has reached its budget limit ($${budgetUsd.toFixed(2)}).`,
+      `Approve to allow one additional turn for session "${session.title}", or deny to keep it paused.`,
+      promptPreview ? `\nQueued prompt: ${promptPreview}${pendingPrompt.trim().length > 240 ? "…" : ""}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const approval = this.stores.createApproval({
+      engagementId: session.engagementId,
+      sessionId: session.id,
+      machineId: session.machineId,
+      kind: "budget_limit",
+      title: `Engagement budget exceeded ($${totalSpend.toFixed(2)} / $${budgetUsd.toFixed(2)})`,
+      message: approvalMessage,
+      details: { totalSpend, budgetUsd, pendingPrompt, steer },
+    });
+
+    const blocked = this.stores.updateSessionState(session.id, {
+      status: "blocked",
+      errorCategory: "approval_blocked",
+      statusDetail,
+      lastActivity: "Paused at budget limit",
+    });
+    if (blocked) this.wsHub.broadcast({ type: "session.updated", session: blocked });
+    this.wsHub.broadcast({ type: "approval.created", approval });
+    return approval;
+  }
+
   async sendPrompt(sessionId: string, message: string, steer = false): Promise<void> {
+    await this.sendPromptInternal(sessionId, message, steer);
+  }
+
+  private async sendPromptInternal(
+    sessionId: string,
+    message: string,
+    steer = false,
+  ): Promise<{ dispatched: boolean }> {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     if (!rt) throw new Error(`Session ${sessionId} is not running — click Resume to restart it`);
+
+    const engagement = this.stores.getEngagement(session.engagementId);
+    if (engagement?.budgetUsd && engagement.budgetUsd > 0) {
+      const totalSpend = this.getEngagementSpend(engagement.id);
+      if (totalSpend >= engagement.budgetUsd) {
+        if (this.budgetTurnOverrides.has(sessionId)) {
+          this.budgetTurnOverrides.delete(sessionId);
+        } else {
+          this.blockSessionForBudget(session, engagement, totalSpend, message, steer);
+          return { dispatched: false };
+        }
+      }
+    }
 
     const userMsg = this.stores.appendSessionMessage({
       sessionId,
@@ -1043,7 +1155,7 @@ export class SessionManager {
         if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
         throw err;
       }
-      return;
+      return { dispatched: true };
     }
 
     if (rt.kind === "remote_node") {
@@ -1061,7 +1173,7 @@ export class SessionManager {
         if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
         throw err;
       }
-      return;
+      return { dispatched: true };
     }
 
     if (!rt.piClient) throw new Error("Missing RPC client");
@@ -1082,6 +1194,7 @@ export class SessionManager {
       if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
       throw err;
     }
+    return { dispatched: true };
   }
 
   async setSessionModel(sessionId: string, provider: string, modelId: string): Promise<AgentSession> {
@@ -1315,12 +1428,14 @@ export class SessionManager {
       throw new Error(`Session ${targetSessionId} is ${target.status} — resume it before guiding`);
     }
 
+    let dispatched = false;
     try {
       if (!this.runtimes.has(targetSessionId) && opts?.fromSessionId) {
         await this.resumeSession(targetSessionId);
       }
 
-      await this.sendPrompt(targetSessionId, message, Boolean(opts?.steer));
+      const res = await this.sendPromptInternal(targetSessionId, message, Boolean(opts?.steer));
+      dispatched = res.dispatched;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const latest = this.stores.getSession(targetSessionId);
@@ -1340,6 +1455,8 @@ export class SessionManager {
       }
       throw err;
     }
+
+    if (!dispatched) return;
 
     const targetUpd = this.stores.updateSessionState(targetSessionId, {
       lastActivity: opts?.steer ? "Steered by orchestrator" : "Guided by orchestrator",
