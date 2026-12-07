@@ -15,7 +15,7 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 - **Dual-Graph Asset & Exploration Tracking:** Shared **Asset Graph** (`root_domain`, `subdomain`, `ip`, `cidr`, `service`, `app`, `endpoint`, `parameter`) with coverage states (`untested`, `in_progress`, `tested`, `out_of_scope`) + per-engagement **Exploration Graph** (`goal`, `intent`, `fact`, `finding`, `hint`).
 - **Evidence Receipts, Human Finding Review & Redacted Reports:** Every HTTP exchange, Caido request, and PoC artifact is linked into a SHA-256 hash chain per engagement (`verifyEvidenceChain`) with provenance metadata. Triage findings in a searchable review queue (`needs_review`, `approved`, `rejected`, `needs_more_evidence`) with side-by-side receipt comparison, assisted duplicate detection & transactional receipt merging (`GET /api/engagements/:id/findings/duplicates`, `POST /api/engagements/:id/findings/:findingId/merge`) that preserves the SHA-256 chain, and preview/export redacted reports by default in **Markdown**, **HackerOne**, **JSON**, **SARIF 2.1.0**, **HTML**, and **PDF**.
 - **Portable Archives, Webhooks & Budget Guardrails:** Export and import chain-verified engagement archives (`riftor engagements export|import`), track engagement spend against `budgetUsd` in the Attention Queue and enforce runtime `budget_limit` approval gates pausing over-budget turns for one-turn operator override, and route out-of-band webhook alerts (Slack, Discord, ntfy, or generic JSON) with per-engagement webhook routing overrides and cooldown windows from **Settings**.
-- **Zero Docker / Postgres Required (Optional Standalone Binaries):** Built with TypeScript + Bun + SQLite (`bun:sqlite` WAL). Package standalone platform executables with `bun run build:binary` or download release tarballs for macOS/Linux.
+- **Zero Docker / Postgres Required (Standalone Installers & E2E Verified):** Built with TypeScript + Bun + SQLite (`bun:sqlite` WAL). Install via Homebrew ([Formula/riftor.rb](Formula/riftor.rb)), checksum-verified POSIX shell (`install.sh`) or Node/Bun (`scripts/riftor-install.mjs`) installers, package executables with `bun run build:binary`, and run headless Playwright E2E smoke verification with `bun run test:e2e`.
 
 ---
 
@@ -38,6 +38,19 @@ Local URL: http://127.0.0.1:4777/#token=<operator-token>
 ```
 
 The Web UI strips the `#token=` fragment immediately via `history.replaceState` after saving it locally.
+
+### Standalone Install (macOS & Linux)
+
+```bash
+# Checksum-verified shell installer
+curl -fsSL https://raw.githubusercontent.com/amanverasia/riftor/main/install.sh | sh
+
+# Homebrew formula (uses generated release asset)
+brew install --formula https://github.com/amanverasia/riftor/releases/latest/download/riftor.rb
+
+# Zero-dependency Node / Bun installer script
+bun scripts/riftor-install.mjs   # or: node scripts/riftor-install.mjs
+```
 
 ---
 
