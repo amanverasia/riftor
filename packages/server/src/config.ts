@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { BindMode } from "@riftor/contracts";
 
 export interface RiftorSecrets {
@@ -9,6 +9,8 @@ export interface RiftorSecrets {
   caidoToken?: string;
   shodanApiKey?: string;
   githubToken?: string;
+  webhookUrl?: string;
+  webhookEvents?: string[];
 }
 
 export interface RiftorConfig {
@@ -68,11 +70,23 @@ export function loadConfig(
   }
 
   const repoRoot = resolve(import.meta.dir, "../../..");
+  const execDir = dirname(process.execPath);
+  const repoExtensionPath = join(repoRoot, "packages/extension/dist/riftor-extension.mjs");
+  const repoWebDistPath = join(repoRoot, "packages/web/dist");
+  const bundledExtensionPath = join(execDir, "riftor-extension.mjs");
+  const bundledWebDistPath = join(execDir, "web-dist");
+
   const extensionBundlePath = resolve(
-    process.env.RIFTOR_EXTENSION_PATH || join(repoRoot, "packages/extension/dist/riftor-extension.mjs"),
+    process.env.RIFTOR_EXTENSION_PATH ||
+      (existsSync(repoExtensionPath) || !existsSync(bundledExtensionPath)
+        ? repoExtensionPath
+        : bundledExtensionPath),
   );
   const webDistPath = resolve(
-    process.env.RIFTOR_WEB_DIST || join(repoRoot, "packages/web/dist"),
+    process.env.RIFTOR_WEB_DIST ||
+      (existsSync(repoWebDistPath) || !existsSync(bundledWebDistPath)
+        ? repoWebDistPath
+        : bundledWebDistPath),
   );
 
   const envTailscale = process.env.RIFTOR_TAILSCALE === "1" || process.env.RIFTOR_TAILSCALE === "true";
@@ -113,6 +127,8 @@ export function loadSecrets(dataDir: string): RiftorSecrets {
     caidoToken: process.env.CAIDO_TOKEN || fromFile.caidoToken,
     shodanApiKey: process.env.SHODAN_API_KEY || fromFile.shodanApiKey,
     githubToken: process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || fromFile.githubToken,
+    webhookUrl: process.env.RIFTOR_WEBHOOK_URL || fromFile.webhookUrl,
+    webhookEvents: fromFile.webhookEvents,
   };
 }
 
@@ -133,6 +149,9 @@ export function saveSecrets(dataDir: string, update: Partial<RiftorSecrets>): Ri
       Object.entries(update).filter(([, v]) => v !== undefined),
     ),
   };
+  if (update.webhookUrl === "") {
+    delete merged.webhookUrl;
+  }
   ensurePrivateFile(path, JSON.stringify(merged, null, 2));
   return merged;
 }

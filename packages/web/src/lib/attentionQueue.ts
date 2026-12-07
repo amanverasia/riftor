@@ -45,6 +45,7 @@ export type AttentionKind =
   | "session_error"
   | "session_blocked"
   | "machine_offline"
+  | "budget_alert"
   | "finding_needs_review";
 
 export type AttentionSeverity = "critical" | "warning" | "info";
@@ -73,6 +74,7 @@ export interface BuildAttentionQueueInput {
   chainValid: boolean;
   brokenAtId?: string | null;
   readOnly?: boolean;
+  budgetUsd?: number;
 }
 
 const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
@@ -175,6 +177,7 @@ export function buildAttentionQueue({
   chainValid,
   brokenAtId,
   readOnly = false,
+  budgetUsd,
 }: BuildAttentionQueueInput): AttentionItem[] {
   const items: AttentionItem[] = [];
   const engSessions = sessions.filter((s) => s.engagementId === engagementId);
@@ -372,6 +375,35 @@ export function buildAttentionQueue({
         },
       },
     });
+  }
+
+  if (budgetUsd && budgetUsd > 0) {
+    const totalSpend = engSessions.reduce((sum, s) => sum + (s.costUsd || 0), 0);
+    if (totalSpend >= budgetUsd) {
+      items.push({
+        id: `budget:${engagementId}`,
+        kind: "budget_alert",
+        priority: 25,
+        severity: "critical",
+        badgeLabel: "Budget Exceeded",
+        title: `Engagement spend exceeded budget ($${totalSpend.toFixed(2)} / $${budgetUsd.toFixed(2)})`,
+        reason: "Cumulative session spend reached or exceeded the configured engagement budget.",
+        actionLabel: "Inspect Active Sessions",
+        target: { kind: "navigate", intent: { tab: "ops", filter: "working" } },
+      });
+    } else if (totalSpend >= budgetUsd * 0.8) {
+      items.push({
+        id: `budget:${engagementId}`,
+        kind: "budget_alert",
+        priority: 55,
+        severity: "warning",
+        badgeLabel: "Budget 80%+",
+        title: `Engagement spend nearing budget ($${totalSpend.toFixed(2)} / $${budgetUsd.toFixed(2)})`,
+        reason: "Cumulative session spend is at 80% or more of the configured engagement budget.",
+        actionLabel: "Inspect Active Sessions",
+        target: { kind: "navigate", intent: { tab: "ops", filter: "working" } },
+      });
+    }
   }
 
   return items.sort((a, b) => {

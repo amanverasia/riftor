@@ -14,7 +14,8 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 - **Hard Scope & Dangerous Command Gates:** Quote-aware, heredoc-safe scope matching skips non-network Riftor tools (`riftor_scope`, `riftor_asset`, `riftor_exploration`, etc.), local file commands, and OSINT infrastructure, while surfacing one-click **Allow Once** / **Allow Host for Engagement** / **Deny** approval controls with operator attribution.
 - **Dual-Graph Asset & Exploration Tracking:** Shared **Asset Graph** (`root_domain`, `subdomain`, `ip`, `cidr`, `service`, `app`, `endpoint`, `parameter`) with coverage states (`untested`, `in_progress`, `tested`, `out_of_scope`) + per-engagement **Exploration Graph** (`goal`, `intent`, `fact`, `finding`, `hint`).
 - **Evidence Receipts, Human Finding Review & Redacted Reports:** Every HTTP exchange, Caido request, and PoC artifact is linked into a SHA-256 hash chain per engagement (`verifyEvidenceChain`) with provenance metadata. Triage findings in a searchable review queue (`needs_review`, `approved`, `rejected`, `needs_more_evidence`) with side-by-side receipt comparison, and preview/export redacted reports by default in **Markdown**, **HackerOne**, **JSON**, **SARIF 2.1.0**, **HTML**, and **PDF**.
-- **Zero Docker / Postgres Required:** Built with TypeScript + Bun + SQLite (`bun:sqlite` WAL).
+- **Portable Archives, Webhooks & Budget Guardrails:** Export and import chain-verified engagement archives (`riftor engagements export|import`), track engagement spend against `budgetUsd` in the Attention Queue, and route out-of-band webhook alerts (Slack, Discord, ntfy, or generic JSON) from **Settings**.
+- **Zero Docker / Postgres Required (Optional Standalone Binaries):** Built with TypeScript + Bun + SQLite (`bun:sqlite` WAL). Package standalone platform executables with `bun run build:binary` or download release tarballs for macOS/Linux.
 
 ---
 
@@ -89,6 +90,7 @@ Riftor never embeds API keys in source code. Configure optional OSINT keys (`SHO
 - `CAIDO_TOKEN` (Caido GraphQL bearer token)
 - `SHODAN_API_KEY` (for `riftor_recon(task: "shodan")`)
 - `GITHUB_TOKEN` (for `riftor_recon(task: "github_dorks")`)
+- `RIFTOR_WEBHOOK_URL` (optional Slack / Discord / ntfy / JSON alert webhook)
 
 ---
 
@@ -108,6 +110,8 @@ riftor node token revoke <tokenId>
 riftor engagements list
 riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
 riftor engagements seed-sample
+riftor engagements export <engagementId> [--out <file.json>]
+riftor engagements import <file.json>
 riftor machines list
 riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor]
 riftor machines probe <machineId> [--no-auth] [--refresh] [--json]
@@ -121,7 +125,7 @@ riftor approvals [approve <id> | deny <id>]
 
 External tools (T3 Code, Claude Code, Codex, or standalone `omp`) can connect directly to Riftor's Streamable HTTP JSON-RPC 2.0 MCP endpoint at `POST /mcp` using `Authorization: Bearer <token>`.
 
-Exposed tools: `riftor_list_engagements`, `riftor_scope_check`, `riftor_asset_bulk_add`, `riftor_finding_add`, `riftor_list_machines`, and `riftor_delegate`.
+Exposed tools: `riftor_list_engagements`, `riftor_scope_check`, `riftor_asset_bulk_add`, `riftor_finding_add`, `riftor_finding_list`, `riftor_evidence_list`, `riftor_evidence_add`, `riftor_sessions_list`, `riftor_session_messages`, `riftor_report_export` (always redacted), `riftor_list_machines`, and `riftor_delegate`.
 
 ---
 

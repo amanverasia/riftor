@@ -1,7 +1,16 @@
-import { evaluateScopeHost, type AssetKind, type Scope } from "@riftor/contracts";
+import {
+  evaluateScopeHost,
+  type AssetKind,
+  type EvidenceKind,
+  type FindingReviewState,
+  type FindingSeverity,
+  type Scope,
+} from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import type { SessionManager } from "../runtime/sessionManager.ts";
+import { ReportRedactor } from "../security/redact.ts";
+import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 
 interface McpToolDef {
   name: string;
@@ -68,6 +77,85 @@ const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: "riftor_finding_list",
+    description: "List findings for an engagement, optionally filtered by reviewState or severity.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: { type: "string" },
+        reviewState: { type: "string", enum: ["needs_review", "approved", "rejected", "needs_more_evidence"] },
+        severity: { type: "string", enum: ["critical", "high", "medium", "low", "info"] },
+      },
+      required: ["engagementId"],
+    },
+  },
+  {
+    name: "riftor_evidence_list",
+    description: "List evidence receipts for an engagement along with SHA-256 chain verification status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: { type: "string" },
+        findingId: { type: "string" },
+      },
+      required: ["engagementId"],
+    },
+  },
+  {
+    name: "riftor_evidence_add",
+    description: "Record an evidence receipt into an engagement's SHA-256 hash chain.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: { type: "string" },
+        kind: { type: "string", enum: ["http_exchange", "command_output", "caido_request", "poc_script", "screenshot", "file"] },
+        title: { type: "string" },
+        findingId: { type: "string" },
+        rawRequest: { type: "string" },
+        rawResponse: { type: "string" },
+        curlCommand: { type: "string" },
+      },
+      required: ["engagementId", "kind", "title"],
+    },
+  },
+  {
+    name: "riftor_sessions_list",
+    description: "List agent sessions for an engagement, optionally filtered by status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: { type: "string" },
+        status: { type: "string" },
+      },
+      required: ["engagementId"],
+    },
+  },
+  {
+    name: "riftor_session_messages",
+    description: "Read the most recent transcript messages for an agent session.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sessionId: { type: "string" },
+        limit: { type: "number" },
+      },
+      required: ["sessionId"],
+    },
+  },
+  {
+    name: "riftor_report_export",
+    description: "Generate a redacted report (Markdown, HackerOne, JSON, SARIF, HTML, or base64 PDF).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        engagementId: { type: "string" },
+        format: { type: "string", enum: ["markdown", "hackerone", "json", "sarif", "html", "pdf"] },
+        reviewFilter: { type: "string", enum: ["non_rejected", "approved", "all"] },
+      },
+      required: ["engagementId"],
+    },
+  },
+  {
     name: "riftor_list_machines",
     description: "List registered local and remote SSH machines with capabilities.",
     inputSchema: { type: "object", properties: {} },
@@ -113,7 +201,7 @@ export class RiftorMcpServer {
         id,
         result: {
           protocolVersion: "2024-11-05",
-          serverInfo: { name: "riftor", version: "1.0.0" },
+          serverInfo: { name: "riftor", version: "1.1.0" },
           capabilities: { tools: {} },
         },
       };
@@ -184,16 +272,130 @@ export class RiftorMcpServer {
 
     if (name === "riftor_finding_add") {
       const engId = String(args.engagementId);
+      if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
       const res = this.stores.addFinding(engId, {
         title: String(args.title || "Untitled Finding"),
-        severity: (args.severity as "critical" | "high" | "medium" | "low" | "info") ?? "info",
+        severity: (args.severity as FindingSeverity) ?? "info",
         description: args.description ? String(args.description) : undefined,
         endpoint: args.endpoint ? String(args.endpoint) : undefined,
         impact: args.impact ? String(args.impact) : undefined,
         remediation: args.remediation ? String(args.remediation) : undefined,
+        reviewState: "needs_review",
       });
       this.wsHub.broadcast({ type: "finding.upserted", finding: res.finding });
       return JSON.stringify(res.finding);
+    }
+
+    if (name === "riftor_finding_list") {
+      const engId = String(args.engagementId);
+      if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
+      let list = this.stores.listFindings(engId);
+      if (args.reviewState) {
+        const rs = String(args.reviewState) as FindingReviewState;
+        list = list.filter((f) => (f.reviewState ?? "needs_review") === rs);
+      }
+      if (args.severity) {
+        const sev = String(args.severity) as FindingSeverity;
+        list = list.filter((f) => f.severity === sev);
+      }
+      return JSON.stringify(list, null, 2);
+    }
+
+    if (name === "riftor_evidence_list") {
+      const engId = String(args.engagementId);
+      if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
+      const check = this.stores.verifyEvidenceChain(engId);
+      const evidence = this.stores.listEvidence(engId, args.findingId ? String(args.findingId) : undefined);
+      return JSON.stringify(
+        {
+          chainValid: check.valid,
+          ...(check.brokenAtId ? { brokenAtId: check.brokenAtId } : {}),
+          count: evidence.length,
+          evidence,
+        },
+        null,
+        2,
+      );
+    }
+
+    if (name === "riftor_evidence_add") {
+      const engId = String(args.engagementId);
+      if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
+      const allowedKinds = new Set<EvidenceKind>([
+        "http_exchange",
+        "command_output",
+        "caido_request",
+        "poc_script",
+        "screenshot",
+        "file",
+      ]);
+      const rawKind = String(args.kind || "command_output") as EvidenceKind;
+      const kind: EvidenceKind = allowedKinds.has(rawKind) ? rawKind : "command_output";
+      const evidence = this.stores.addEvidence(engId, {
+        kind,
+        title: String(args.title || "MCP Evidence"),
+        findingId: args.findingId ? String(args.findingId) : undefined,
+        rawRequest: args.rawRequest ? String(args.rawRequest) : undefined,
+        rawResponse: args.rawResponse ? String(args.rawResponse) : undefined,
+        curlCommand: args.curlCommand ? String(args.curlCommand) : undefined,
+        source: "agent",
+      });
+      this.wsHub.broadcast({ type: "evidence.created", evidence });
+      return JSON.stringify(evidence);
+    }
+
+    if (name === "riftor_sessions_list") {
+      const engId = String(args.engagementId);
+      if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
+      let sessions = this.stores.listSessions(engId);
+      if (args.status) {
+        const status = String(args.status);
+        sessions = sessions.filter((s) => s.status === status);
+      }
+      return JSON.stringify(sessions, null, 2);
+    }
+
+    if (name === "riftor_session_messages") {
+      const sessionId = String(args.sessionId);
+      if (!this.stores.getSession(sessionId)) throw new Error("Session not found");
+      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 40;
+      const limit = Math.min(Math.max(Math.trunc(rawLimit), 1), 200);
+      const msgs = this.stores.listSessionMessages(sessionId);
+      return JSON.stringify(msgs.slice(-limit), null, 2);
+    }
+
+    if (name === "riftor_report_export") {
+      const engId = String(args.engagementId);
+      const eng = this.stores.getEngagement(engId);
+      if (!eng) throw new Error("Engagement not found");
+      const format = (args.format ? String(args.format).toLowerCase() : "markdown") as ReportFormat;
+      if (!["markdown", "hackerone", "json", "sarif", "html", "pdf"].includes(format)) {
+        throw new Error(`Invalid report format: ${format}`);
+      }
+      const reviewFilter = (args.reviewFilter ? String(args.reviewFilter) : "non_rejected") as ReviewFilter;
+      if (!["non_rejected", "approved", "all"].includes(reviewFilter)) {
+        throw new Error(`Invalid reviewFilter: ${reviewFilter}`);
+      }
+      const redactor = new ReportRedactor();
+      const content = generateReport(format, {
+        engagement: eng,
+        findings: this.stores.listFindings(engId),
+        evidence: this.stores.listEvidence(engId),
+        assets: this.stores.listAssets(engId),
+        methodology: this.stores.listMethodology(engId),
+        chainValid: this.stores.verifyEvidenceChain(engId).valid,
+        reviewFilter,
+        redacted: true,
+        redactor,
+      });
+      return JSON.stringify({
+        format,
+        redacted: true,
+        redactionSummary: redactor.summary,
+        ...(format === "pdf"
+          ? { encoding: "base64", content: Buffer.from(content, "ascii").toString("base64") }
+          : { content }),
+      });
     }
 
     if (name === "riftor_list_machines") {

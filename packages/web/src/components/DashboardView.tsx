@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import type {
   AgentSession,
   ApprovalRequest,
@@ -28,7 +29,10 @@ import {
   type AttentionItem,
   type NavIntent,
 } from "../lib/attentionQueue.ts";
-import { OrchestrationMap } from "./OrchestrationMap.tsx";
+
+const OrchestrationMap = lazy(() =>
+  import("./OrchestrationMap.tsx").then((m) => ({ default: m.OrchestrationMap })),
+);
 
 interface Props {
   engagement: Engagement;
@@ -118,6 +122,7 @@ export function DashboardView({
     chainValid,
     brokenAtId,
     readOnly,
+    budgetUsd: engagement.budgetUsd,
   });
 
   function handleAttentionAction(item: AttentionItem) {
@@ -366,17 +371,25 @@ export function DashboardView({
       </div>
 
       {/* Animated Agent Command Structure Showcase */}
-      <OrchestrationMap
-        engagement={engagement}
-        machines={machines}
-        sessions={sessions}
-        orchestrationEvents={orchestrationEvents}
-        liveDeltas={liveDeltas}
-        readOnly={readOnly}
-        onOpenSession={onOpenSession}
-        onSessionCreated={onSessionCreated}
-        onSessionUpdated={onSessionUpdated}
-      />
+      <Suspense
+        fallback={
+          <div className="flex h-36 items-center justify-center rounded-xl border border-border bg-surface text-xs text-ink-muted">
+            Loading orchestration map…
+          </div>
+        }
+      >
+        <OrchestrationMap
+          engagement={engagement}
+          machines={machines}
+          sessions={sessions}
+          orchestrationEvents={orchestrationEvents}
+          liveDeltas={liveDeltas}
+          readOnly={readOnly}
+          onOpenSession={onOpenSession}
+          onSessionCreated={onSessionCreated}
+          onSessionUpdated={onSessionUpdated}
+        />
+      </Suspense>
 
       {/* Node Fleet + Progress */}
       <div className="grid min-w-0 gap-4 lg:grid-cols-12">
