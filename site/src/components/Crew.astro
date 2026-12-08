@@ -1,0 +1,200 @@
+---
+// "Meet the crew": each critter acts out the feature it stands for in a small looping scene.
+// Pure CSS animation; everything holds still under prefers-reduced-motion.
+const crew = [
+  { id: 'monkey', who: 'the monkey', col: 'var(--amber)', h: 'Bring your own agents', p: 'omp, pi and ACP agents, launched on any machine in the fleet.' },
+  { id: 'shield', who: 'the shield', col: 'var(--cyan)', h: 'Hard scope gates', p: 'Off-scope commands stop and wait for a human.' },
+  { id: 'spider', who: 'the spider', col: 'var(--red)', h: 'Asset and exploration graphs', p: 'One shared map of the target and the work done on it.' },
+  { id: 'bat', who: 'the bat', col: 'var(--violet)', h: 'Evidence that proves itself', p: 'Every request and PoC hashed into a SHA-256 chain.' },
+  { id: 'key', who: 'the key', col: 'var(--green)', h: 'Share over your tailnet', p: 'Admin, operator and read-only viewer tokens.' },
+  { id: 'ghost', who: 'the ghost', col: 'var(--muted)', h: 'Leaves no secrets', p: 'Reports are redacted by default.' },
+  { id: 'owl', who: 'the owl', col: 'var(--amber)', h: 'Methodology built in', p: 'A 140-item OWASP and business-logic checklist.' },
+  { id: 'crow', who: 'the crow', col: 'var(--cyan)', h: 'Alerts and budgets', p: 'Webhooks to Slack, Discord or ntfy, and spend limits.' },
+  { id: 'tortoise', who: 'the tortoise', col: 'var(--green)', h: 'Portable engagements', p: 'Chain-verified archives you can export and import.' },
+];
+---
+
+<div class="crew">
+  {crew.map((c) => (
+    <article class="card box drop" style={`--drop:${c.col}`}>
+      <div class={`stage s-${c.id}`} aria-hidden="true">
+        {c.id === 'monkey' && (
+          <>
+            <span class="rack l"></span><span class="rack r"></span><span class="cable"></span>
+            <img class="pixel actor" src="/svg/monkey.svg" width="36" height="48" alt="" />
+          </>
+        )}
+        {c.id === 'shield' && (
+          <>
+            <span class="pkt a"></span><span class="pkt b"></span><span class="pkt c"></span>
+            <img class="pixel actor" src="/svg/shield.svg" width="56" height="56" alt="" />
+            <span class="deny px">DENY</span>
+          </>
+        )}
+        {c.id === 'spider' && (
+          <>
+            <svg class="graph" viewBox="0 0 160 90">
+              <line x1="20" y1="70" x2="70" y2="30" /><line x1="70" y1="30" x2="120" y2="55" /><line x1="70" y1="30" x2="110" y2="12" /><line x1="120" y1="55" x2="145" y2="80" />
+              <rect class="n n1" x="15" y="65" width="10" height="10" /><rect class="n n2" x="65" y="25" width="10" height="10" /><rect class="n n3" x="115" y="50" width="10" height="10" /><rect class="n n4" x="105" y="7" width="10" height="10" /><rect class="n n5" x="140" y="75" width="10" height="10" />
+            </svg>
+            <span class="thread"><img class="pixel actor" src="/svg/spider.svg" width="32" height="32" alt="" /></span>
+          </>
+        )}
+        {c.id === 'bat' && (
+          <>
+            <img class="pixel actor" src="/svg/bat.svg" width="56" height="35" alt="" />
+            <span class="chain"><i></i><i></i><i></i><i></i></span>
+            <span class="ok px">sha ok</span>
+          </>
+        )}
+        {c.id === 'key' && (
+          <>
+            <img class="pixel actor" src="/svg/key.svg" width="52" height="52" alt="" />
+            <span class="lock"><b></b></span>
+            <span class="roles"><i>admin</i><i>operator</i><i>viewer</i></span>
+          </>
+        )}
+        {c.id === 'ghost' && (
+          <>
+            <img class="pixel actor" src="/svg/ghost.svg" width="44" height="50" alt="" />
+            <span class="secret"><span class="raw">Cookie: sid=8f2ac91e</span><span class="red">Cookie: [REDACTED_COOKIE_1]</span></span>
+          </>
+        )}
+        {c.id === 'owl' && (
+          <>
+            <span class="owl"><img class="pixel" src="/svg/owl.svg" width="64" height="64" alt="" /><i class="lid a"></i><i class="lid b"></i></span>
+            <span class="list"><i><b></b>authz</i><i><b></b>injection</i><i><b></b>logic</i></span>
+          </>
+        )}
+        {c.id === 'crow' && (
+          <>
+            <img class="pixel actor" src="/svg/crow.svg" width="52" height="52" alt="" />
+            <span class="msg"></span>
+            <span class="inbox px">#alerts</span>
+            <span class="budget"><i></i></span>
+          </>
+        )}
+        {c.id === 'tortoise' && (
+          <>
+            <span class="ground"></span>
+            <span class="walker"><span class="crate px">.json</span><img class="pixel" src="/svg/tortoise.svg" width="56" height="56" alt="" /></span>
+          </>
+        )}
+      </div>
+      <div class="px who" style={`color:${c.col}`}>{c.who}</div>
+      <h3>{c.h}</h3>
+      <p class="muted">{c.p}</p>
+    </article>
+  ))}
+</div>
+
+<style>
+  .crew { display: grid; gap: 24px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 900px) { .crew { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 600px) { .crew { grid-template-columns: minmax(0, 1fr); } }
+  .card { padding: 0 0 22px; }
+  .card .who { font-size: 13px; padding: 16px 20px 0; }
+  .card h3 { font-size: 18px; padding: 4px 20px 6px; line-height: 1.3; }
+  .card p { margin: 0; padding: 0 20px; font-size: 15px; }
+  .stage { position: relative; height: 150px; overflow: hidden; border-bottom: 2px solid var(--edge); background: var(--panel);
+    background-image: linear-gradient(var(--rule) 1px, transparent 1px), linear-gradient(90deg, var(--rule) 1px, transparent 1px); background-size: 16px 16px; }
+  .stage > *, .stage .actor { position: absolute; }
+
+  /* monkey: swings along a cable between two racks */
+  .s-monkey .rack { top: 30px; width: 34px; height: 96px; border: 2px solid var(--edge); background: var(--bg);
+    background-image: repeating-linear-gradient(var(--bg) 0 10px, var(--rule) 10px 12px); }
+  .s-monkey .rack.l { left: 16px; } .s-monkey .rack.r { right: 16px; }
+  .s-monkey .cable { top: 40px; left: 50px; right: 50px; height: 2px; background: var(--muted); }
+  .s-monkey .actor { top: 34px; left: 52px; transform-origin: top center; animation: swing 4s ease-in-out infinite alternate; }
+  @keyframes swing { 0% { left: 52px; transform: rotate(8deg); } 50% { transform: rotate(-8deg); } 100% { left: calc(100% - 88px); transform: rotate(8deg); } }
+
+  /* shield: packets fly in and bounce off */
+  .s-shield .actor { right: 28%; top: 46px; }
+  .s-shield .pkt { left: 10%; width: 10px; height: 10px; background: var(--red); opacity: 0; animation: pkt 2.4s steps(12) infinite; }
+  .s-shield .pkt.a { top: 56px; } .s-shield .pkt.b { top: 76px; animation-delay: .8s; } .s-shield .pkt.c { top: 96px; animation-delay: 1.6s; }
+  @keyframes pkt { 0% { opacity: 1; transform: translateX(0); } 80% { opacity: 1; transform: translateX(calc(var(--w, 130px))); } 100% { opacity: 0; transform: translateX(calc(var(--w, 130px) - 20px)); } }
+  .s-shield .deny { right: 8%; top: 64px; font-size: 13px; color: var(--red); animation: blink 2.4s steps(1) infinite; }
+  @keyframes blink { 0%, 70% { opacity: 0; } 75%, 100% { opacity: 1; } }
+
+  /* spider: drops on a thread while graph nodes light up */
+  .s-spider .graph { left: 12px; right: 70px; top: 30px; width: auto; height: 100px; position: absolute; }
+  .s-spider .graph line { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 4 3; }
+  .s-spider .graph .n { fill: var(--bg); stroke: var(--red); stroke-width: 2; animation: lit 5s steps(1) infinite; }
+  .s-spider .n2 { animation-delay: 1s !important; } .s-spider .n3 { animation-delay: 2s !important; } .s-spider .n4 { animation-delay: 3s !important; } .s-spider .n5 { animation-delay: 4s !important; }
+  @keyframes lit { 0%, 40% { fill: var(--red); } 41%, 100% { fill: var(--bg); } }
+  .s-spider .thread { right: 30px; top: 0; width: 2px; height: 40px; background: var(--muted); animation: drop 3s ease-in-out infinite alternate; }
+  .s-spider .thread .actor { top: 100%; left: -15px; }
+  @keyframes drop { to { height: 96px; } }
+
+  /* bat: flaps while a receipt chain verifies link by link */
+  .s-bat .actor { left: 16px; top: 22px; animation: flap .5s steps(2) infinite, hover 3s ease-in-out infinite alternate; }
+  @keyframes flap { 50% { transform: scaleY(.6); } }
+  .s-bat .chain { left: 20px; right: 20px; bottom: 28px; display: flex; gap: 10px; }
+  .s-bat .chain i { flex: 1; height: 26px; border: 2px solid var(--edge); background: var(--bg); animation: verify 4s steps(1) infinite; }
+  .s-bat .chain i:nth-child(2) { animation-delay: .6s; } .s-bat .chain i:nth-child(3) { animation-delay: 1.2s; } .s-bat .chain i:nth-child(4) { animation-delay: 1.8s; }
+  @keyframes verify { 0%, 15% { background: var(--bg); } 16%, 85% { background: var(--violet); } 86%, 100% { background: var(--bg); } }
+  .s-bat .ok { right: 20px; top: 26px; font-size: 13px; color: var(--violet); animation: blink 4s steps(1) infinite; }
+
+  /* key: slides into a lock, the shackle pops, roles appear */
+  .s-key .lock { left: 58%; top: 40px; width: 34px; height: 30px; background: var(--amber); border: 2px solid var(--edge); }
+  .s-key .lock b { position: absolute; left: 5px; top: -18px; width: 20px; height: 18px; border: 4px solid var(--muted); border-bottom: 0; animation: shackle 3s steps(1) infinite; }
+  @keyframes shackle { 0%, 55% { transform: none; } 56%, 100% { transform: translateY(-6px); } }
+  .s-key .actor { left: 10%; top: 30px; animation: insert 3s ease-in infinite; }
+  @keyframes insert { 0% { transform: translateX(0); } 50%, 100% { transform: translateX(calc(var(--kx, 70px))); } }
+  .s-key .roles { left: 16px; right: 16px; bottom: 18px; display: flex; gap: 8px; justify-content: center; }
+  .s-key .roles i { font-style: normal; font-size: 12px; padding: 2px 8px; border: 2px solid var(--green); color: var(--green); background: var(--bg); opacity: 0; animation: pop 3s steps(1) infinite; }
+  .s-key .roles i:nth-child(2) { animation-delay: .25s; } .s-key .roles i:nth-child(3) { animation-delay: .5s; }
+  @keyframes pop { 0%, 60% { opacity: 0; } 61%, 100% { opacity: 1; } }
+
+  /* ghost: floats while a secret turns into a placeholder */
+  .s-ghost .actor { left: 18px; top: 30px; opacity: .85; animation: float 3s ease-in-out infinite alternate; }
+  @keyframes float { to { transform: translate(6px, -10px); } }
+  .s-ghost .secret { left: 78px; right: 12px; top: 54px; height: 44px; font-size: 13px; }
+  .s-ghost .secret span { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 10px; border: 2px solid var(--edge); background: var(--term); white-space: nowrap; overflow: hidden; }
+  .s-ghost .raw { color: #ff9aa8; animation: swapA 4s steps(1) infinite; }
+  .s-ghost .red { color: #f5b942; animation: swapB 4s steps(1) infinite; }
+  @keyframes swapA { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+  @keyframes swapB { 0%, 49% { opacity: 0; } 50%, 100% { opacity: 1; } }
+
+  /* owl: blinks and ticks the checklist */
+  .s-owl .owl { left: 22px; top: 40px; width: 64px; height: 64px; }
+  .s-owl .lid { position: absolute; top: 16px; width: 12px; height: 12px; background: #9a6a3c; transform: scaleY(0); transform-origin: top; animation: lid 4s steps(1) infinite; }
+  .s-owl .lid.a { left: 16px; } .s-owl .lid.b { left: 36px; }
+  @keyframes lid { 0%, 92% { transform: scaleY(0); } 93%, 97% { transform: scaleY(1); } }
+  .s-owl .list { left: 110px; top: 34px; display: grid; gap: 8px; font-size: 13px; }
+  .s-owl .list i { font-style: normal; display: flex; gap: 10px; align-items: center; }
+  .s-owl .list b { width: 16px; height: 16px; border: 2px solid var(--edge); background: var(--bg); animation: tick 4.5s steps(1) infinite; }
+  .s-owl .list i:nth-child(2) b { animation-delay: .9s; } .s-owl .list i:nth-child(3) b { animation-delay: 1.8s; }
+  @keyframes tick { 0%, 20% { background: var(--bg); } 21%, 90% { background: var(--amber); } 91%, 100% { background: var(--bg); } }
+
+  /* crow: hops and carries an alert while a budget bar fills */
+  .s-crow .actor { left: 16px; top: 44px; animation: hop 1.2s steps(2) infinite; }
+  @keyframes hop { 50% { transform: translateY(-6px); } }
+  .s-crow .msg { left: 64px; top: 58px; width: 16px; height: 12px; background: var(--bg); border: 2px solid var(--cyan); animation: fly 2.4s ease-in infinite; }
+  @keyframes fly { 0% { transform: translate(0, 0); opacity: 1; } 85% { transform: translate(var(--mx, 150px), -20px); opacity: 1; } 100% { transform: translate(var(--mx, 150px), -20px); opacity: 0; } }
+  .s-crow .inbox { right: 14px; top: 26px; font-size: 12px; padding: 4px 8px; border: 2px solid var(--cyan); color: var(--cyan); background: var(--bg); }
+  .s-crow .budget { left: 16px; right: 16px; bottom: 18px; height: 14px; border: 2px solid var(--edge); background: var(--bg); }
+  .s-crow .budget i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--amber); animation: spend 6s steps(10) infinite; }
+  @keyframes spend { 0% { width: 10%; } 80%, 100% { width: 100%; } }
+
+  /* tortoise: plods across carrying an archive */
+  .s-tortoise .ground { left: 0; right: 0; bottom: 30px; height: 2px; background: var(--muted); }
+  .s-tortoise .walker { bottom: 20px; left: -70px; width: 56px; animation: plod 9s steps(45) infinite; }
+  .s-tortoise .walker img { display: block; }
+  .s-tortoise .crate { position: absolute; left: 6px; bottom: 34px; font-size: 11px; padding: 1px 4px; background: var(--amber); color: #0c0c12; border: 2px solid var(--edge); }
+  @keyframes plod { to { left: 100%; } }
+</style>
+
+<script>
+  // Size the travel distances to each stage so packets hit the shield and the key reaches the lock.
+  const fit = () => {
+    for (const st of document.querySelectorAll<HTMLElement>('.stage')) {
+      const w = st.clientWidth;
+      st.style.setProperty('--w', `${Math.max(60, w * 0.72 - 30 - w * 0.1)}px`);
+      st.style.setProperty('--kx', `${Math.max(40, w * 0.58 - w * 0.1 - 40)}px`);
+      st.style.setProperty('--mx', `${Math.max(60, w - 150)}px`);
+    }
+  };
+  fit();
+  addEventListener('resize', fit);
+</script>

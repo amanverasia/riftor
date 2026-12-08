@@ -1,0 +1,72 @@
+---
+import '../styles/global.css';
+
+interface Props {
+  title?: string;
+  description?: string;
+}
+
+const {
+  title = 'Riftor · multi-machine red-team agent harness',
+  description = 'Run your omp, pi and ACP agents on every machine you own, under one engagement scope, with tamper-evident evidence and human review before anything ships.',
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#0c0c12" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fbfaf6" media="(prefers-color-scheme: light)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:site_name" content="Riftor" />
+    <meta property="og:url" content="https://riftor.dev" />
+    <meta name="twitter:card" content="summary" />
+    <link rel="canonical" href="https://riftor.dev/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet" />
+    <title>{title}</title>
+    <script is:inline>
+      // Apply a saved theme before first paint so there is no flash.
+      try {
+        const t = localStorage.getItem('riftor-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <slot />
+    <script>
+      // Theme toggle: flips between light and dark, starting from whatever is showing.
+      for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-theme-toggle]')) {
+        btn.addEventListener('click', () => {
+          const root = document.documentElement;
+          const dark = root.dataset.theme
+            ? root.dataset.theme === 'dark'
+            : matchMedia('(prefers-color-scheme: dark)').matches;
+          const next = dark ? 'light' : 'dark';
+          root.dataset.theme = next;
+          try { localStorage.setItem('riftor-theme', next); } catch {}
+        });
+      }
+      // Copy buttons on install commands.
+      for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy ?? '');
+            btn.textContent = 'COPIED';
+          } catch {
+            btn.textContent = 'SELECT IT';
+          }
+          setTimeout(() => (btn.textContent = 'COPY'), 1600);
+        });
+      }
+    </script>
+  </body>
+</html>
