@@ -1,40 +1,69 @@
-import { isValidTelemetryHeartbeat, type TelemetryPreview } from "@riftor/contracts";
+import {
+  isValidTelemetryHeartbeat,
+  isValidTelemetryRollup,
+  type TelemetryPreview,
+} from "@riftor/contracts";
 import type { RiftorStores } from "../db/stores.ts";
 import { buildHeartbeat } from "./heartbeat.ts";
+import {
+  addDays,
+  buildRollup,
+  getTelemetryState,
+  isEmptyRollup,
+  pendingRollupDays,
+  setTelemetryState,
+  utcDay,
+} from "./rollup.ts";
 import { detectInstallMethod, isReleaseBuild, resolveTelemetryStatus } from "./settings.ts";
 
 export const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const FIRST_HEARTBEAT_DELAY_MS = 30 * 1000;
 const SEND_TIMEOUT_MS = 5000;
+/** Failed rollup sends are retried at most this often. */
+export const ROLLUP_RETRY_MS = 60 * 60 * 1000;
+
+const STATE_LAST_SENT_DAY = "rollup.lastSentDay";
+const STATE_LAST_ATTEMPT_AT = "rollup.lastAttemptAt";
 
 type Env = Record<string, string | undefined>;
 
+export type TelemetryStores = Pick<RiftorStores, "listSessions" | "listMachines" | "db">;
+
 export interface TelemetrySenderOptions {
   dataDir: string;
-  stores: Pick<RiftorStores, "listSessions" | "listMachines">;
+  stores: TelemetryStores;
   env?: Env;
   release?: boolean;
   fetchImpl?: typeof fetch;
   intervalMs?: number;
   firstDelayMs?: number;
+  now?: () => Date;
 }
 
-/** Builds exactly what the next heartbeat would send, using the same code path as the sender. */
-export function buildTelemetryPreview(opts: Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release">): TelemetryPreview {
+const PLACEHOLDER_INSTALL_ID = "0".repeat(32);
+
+/** Builds exactly what the sender would send next, through the same builders. */
+export function buildTelemetryPreview(
+  opts: Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release" | "now">,
+): TelemetryPreview {
   const env = opts.env ?? process.env;
   const release = opts.release ?? isReleaseBuild(env);
-  const { status, settings } = resolveTelemetryStatus({ dataDir: opts.dataDir, env, release });
-  const heartbeat = buildHeartbeat(
-    opts.stores,
-    settings?.installId ?? "0".repeat(32),
-    detectInstallMethod(release),
-  );
-  return { status, heartbeat, intervalSec: HEARTBEAT_INTERVAL_MS / 1000 };
+  const now = opts.now?.() ?? new Date();
+  const { status, settings } = resolveTelemetryStatus({ dataDir: opts.dataDir, env, release, now });
+  const installId = settings?.installId ?? PLACEHOLDER_INSTALL_ID;
+  return {
+    status,
+    heartbeat: buildHeartbeat(opts.stores, installId, detectInstallMethod(release)),
+    intervalSec: HEARTBEAT_INTERVAL_MS / 1000,
+    rollup: buildRollup(opts.stores.db, installId, addDays(utcDay(now), -1)),
+  };
 }
 
 /**
- * Sends a heartbeat every few minutes while the control plane runs. Status is
- * re-resolved on every tick, so toggling the setting takes effect without a restart.
+ * Sends a heartbeat every few minutes and each finished UTC day's rollup once.
+ * Status is re-resolved before every request, so an opt-out takes effect at once,
+ * even mid-backfill. The sender only ever reads telemetry.json; its bookkeeping
+ * lives in SQLite so it can never overwrite an admin's choice.
  * Failures are swallowed: telemetry must never block or disturb operators.
  */
 export class TelemetrySender {
@@ -43,11 +72,13 @@ export class TelemetrySender {
   private readonly env: Env;
   private readonly release: boolean;
   private readonly fetchImpl: typeof fetch;
+  private readonly now: () => Date;
 
   constructor(private readonly opts: TelemetrySenderOptions) {
     this.env = opts.env ?? process.env;
     this.release = opts.release ?? isReleaseBuild(this.env);
     this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.now = opts.now ?? (() => new Date());
   }
 
   start(): void {
@@ -71,27 +102,70 @@ export class TelemetrySender {
     t.unref?.();
   }
 
-  /** Sends one heartbeat if telemetry is active. Returns true when a request was made. */
+  private currentStatus() {
+    return resolveTelemetryStatus({ dataDir: this.opts.dataDir, env: this.env, release: this.release, now: this.now() });
+  }
+
+  private async post(path: string, endpoint: string, body: unknown): Promise<boolean> {
+    const res = await this.fetchImpl(`${endpoint}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+    });
+    return res.ok;
+  }
+
+  /** One scheduler tick: heartbeat, then any finished days. Returns true if the heartbeat was sent. */
   async tick(): Promise<boolean> {
+    const sent = await this.sendHeartbeat();
+    await this.sendPendingRollups();
+    return sent;
+  }
+
+  async sendHeartbeat(): Promise<boolean> {
     try {
-      const preview = buildTelemetryPreview({
-        dataDir: this.opts.dataDir,
-        stores: this.opts.stores,
-        env: this.env,
-        release: this.release,
-      });
-      if (!preview.status.active) return false;
+      const { status, settings } = this.currentStatus();
+      if (!status.active || !settings) return false;
+      const heartbeat = buildHeartbeat(this.opts.stores, settings.installId, detectInstallMethod(this.release));
       // Fail closed: never send anything the allowlist validator does not accept.
-      if (!isValidTelemetryHeartbeat(preview.heartbeat)) return false;
-      await this.fetchImpl(`${preview.status.endpoint}/v1/heartbeat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(preview.heartbeat),
-        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-      });
+      if (!isValidTelemetryHeartbeat(heartbeat)) return false;
+      await this.post("/v1/heartbeat", status.endpoint, heartbeat);
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** Sends each complete UTC day not yet sent (capped backfill). Returns how many were sent. */
+  async sendPendingRollups(): Promise<number> {
+    const db = this.opts.stores.db;
+    let sent = 0;
+    try {
+      if (!this.currentStatus().status.active) return 0;
+      const now = this.now();
+      const lastAttempt = getTelemetryState(db, STATE_LAST_ATTEMPT_AT);
+      if (lastAttempt && now.getTime() - Date.parse(lastAttempt) < ROLLUP_RETRY_MS) return 0;
+      const days = pendingRollupDays(getTelemetryState(db, STATE_LAST_SENT_DAY), now);
+      if (days.length === 0) return 0;
+      setTelemetryState(db, STATE_LAST_ATTEMPT_AT, now.toISOString());
+
+      for (const day of days) {
+        const { status, settings } = this.currentStatus();
+        if (!status.active || !settings) break;
+        const rollup = buildRollup(db, settings.installId, day);
+        if (isEmptyRollup(rollup)) {
+          setTelemetryState(db, STATE_LAST_SENT_DAY, day);
+          continue;
+        }
+        if (!isValidTelemetryRollup(rollup)) break;
+        if (!(await this.post("/v1/rollup", status.endpoint, rollup))) break;
+        setTelemetryState(db, STATE_LAST_SENT_DAY, day);
+        sent++;
+      }
+    } catch {
+      // swallow: retried after ROLLUP_RETRY_MS
+    }
+    return sent;
   }
 }

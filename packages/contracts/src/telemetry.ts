@@ -51,6 +51,8 @@ export interface TelemetryPreview {
   status: TelemetryStatus;
   heartbeat: TelemetryHeartbeat;
   intervalSec: number;
+  /** The rollup for the most recent complete UTC day, as it would be sent. */
+  rollup: TelemetryRollup;
 }
 
 const OS_VALUES: readonly TelemetryOs[] = ["darwin", "linux", "windows", "other"];
@@ -114,4 +116,186 @@ export function isValidTelemetryHeartbeat(value: unknown): value is TelemetryHea
     COUNT_BUCKETS.includes(v.sessionsRunning as TelemetryCountBucket) &&
     COUNT_BUCKETS.includes(v.nodesOnline as TelemetryCountBucket)
   );
+}
+
+// ── Daily rollup (PR B of #59) ──────────────────────────────────────────────
+//
+// Window rule (the ingest Worker relies on this): each rollup covers exactly one
+// complete UTC day, `day`, and every count is bucketed by when the fact happened
+// that day. Clients send each finished day at most once (with a capped backfill of
+// missed days), so the Worker can sum rollups across installs and days without
+// per-install dedupe — which matters because install ids rotate every 30 days.
+
+/** Bump when the disclosure text changes so admins see the notice again. */
+export const TELEMETRY_NOTICE_VERSION = 2;
+
+export const TELEMETRY_MAX_MODEL_ROWS = 64;
+
+export type TelemetryProvider = "omp" | "pi" | "acp";
+
+export type TelemetryReportFormat = "markdown" | "hackerone" | "json" | "sarif" | "html" | "pdf";
+
+export interface TelemetryModelRow {
+  provider: TelemetryProvider;
+  /** Canonical model id from `normalizeTelemetryModel`, or "other" / "unreported". */
+  model: string;
+  /** Sessions created that day. */
+  sessionsStarted: number;
+  /** Sessions whose agent settled (reported done) that day. */
+  sessionsSettled: number;
+  /** Summed cost of sessions started that day, in USD, rounded to cents. */
+  costUsd: number;
+  /** Agent-created findings logged that day. */
+  findingsCreated: number;
+  /** Human review decisions made that day, by outcome. */
+  reviewsApproved: number;
+  reviewsRejected: number;
+  reviewsNeedMoreEvidence: number;
+}
+
+export interface TelemetryReportCounts {
+  redacted: number;
+  unredacted: number;
+}
+
+export interface TelemetryRollup {
+  schemaVersion: typeof TELEMETRY_SCHEMA_VERSION;
+  kind: "rollup";
+  installId: string;
+  version: string;
+  /** The complete UTC day covered, YYYY-MM-DD. */
+  day: string;
+  models: TelemetryModelRow[];
+  /** Report generations (previews and downloads) by format. */
+  reportsGenerated: Record<TelemetryReportFormat, TelemetryReportCounts>;
+}
+
+export const TELEMETRY_REPORT_FORMATS: readonly TelemetryReportFormat[] = [
+  "markdown",
+  "hackerone",
+  "json",
+  "sarif",
+  "html",
+  "pdf",
+];
+const PROVIDERS: readonly TelemetryProvider[] = ["omp", "pi", "acp"];
+
+const DATE_SUFFIX_RE = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest|preview)$/;
+const V = "\\d{1,2}(?:\\.\\d{1,2})?";
+
+/**
+ * Model-id patterns. Every capture is digits or an enumerated word, so the output
+ * is a closed set: free text (fine-tune names, org slugs, ARNs) can never pass
+ * through. Anything that does not match exactly maps to "other".
+ */
+const MODEL_PATTERNS: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
+  [/^claude-(opus|sonnet|haiku|fable)-(\d{1,2})(?:[-.](\d{1,2}))?$/, (m) => `claude-${m[1]}-${m[2]}${m[3] ? `.${m[3]}` : ""}`],
+  [/^claude-(\d)(?:[-.](\d))?-(opus|sonnet|haiku)$/, (m) => `claude-${m[3]}-${m[1]}${m[2] ? `.${m[2]}` : ""}`],
+  [new RegExp(`^gpt-(${V})(?:-(mini|nano|pro|astra|sol|luna|terra|codex|turbo))?$`), (m) => `gpt-${m[1]}${m[2] ? `-${m[2]}` : ""}`],
+  [/^o(\d)(?:-(mini|pro))?$/, (m) => `o${m[1]}${m[2] ? `-${m[2]}` : ""}`],
+  [new RegExp(`^gemini-(${V})-(pro|flash|flash-lite|ultra|neon|carbon|hydrogen)$`), (m) => `gemini-${m[1]}-${m[2]}`],
+  [new RegExp(`^grok-(${V})(?:-(mini|fast|code))?$`), (m) => `grok-${m[1]}${m[2] ? `-${m[2]}` : ""}`],
+  [/^deepseek-(v\d{1,2}(?:\.\d)?|r\d)(?:-(flash|pro))?$/, (m) => `deepseek-${m[1]}${m[2] ? `-${m[2]}` : ""}`],
+  [/^kimi-k(\d(?:\.\d)?)(?:-(pro|thinking))?$/, (m) => `kimi-k${m[1]}${m[2] ? `-${m[2]}` : ""}`],
+  [/^qwen(\d(?:\.\d)?)(?:-(coder|max|plus))?$/, (m) => `qwen${m[1]}${m[2] ? `-${m[2]}` : ""}`],
+  [/^glm-(\d(?:\.\d)?)$/, (m) => `glm-${m[1]}`],
+  [/^mistral-(large|medium|small)$/, (m) => `mistral-${m[1]}`],
+];
+
+/** Maps a raw model string to a canonical id from a closed set, "other", or "unreported". */
+export function normalizeTelemetryModel(raw: string | null | undefined): string {
+  if (typeof raw !== "string" || !raw.trim()) return "unreported";
+  let s = raw.trim().toLowerCase();
+  s = s.split(/[@:]/)[0] ?? "";
+  s = s.slice(s.lastIndexOf("/") + 1);
+  s = s.replace(DATE_SUFFIX_RE, "");
+  for (const [re, build] of MODEL_PATTERNS) {
+    const m = s.match(re);
+    if (m) return build(m);
+  }
+  return "other";
+}
+
+export function normalizeTelemetryProvider(raw: string): TelemetryProvider | null {
+  return PROVIDERS.includes(raw as TelemetryProvider) ? (raw as TelemetryProvider) : null;
+}
+
+function isCount(v: unknown): boolean {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1_000_000_000;
+}
+
+const MODEL_ROW_KEYS = [
+  "provider",
+  "model",
+  "sessionsStarted",
+  "sessionsSettled",
+  "costUsd",
+  "findingsCreated",
+  "reviewsApproved",
+  "reviewsRejected",
+  "reviewsNeedMoreEvidence",
+] as const;
+const ROLLUP_KEYS = ["schemaVersion", "kind", "installId", "version", "day", "models", "reportsGenerated"] as const;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidModelRow(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  if (!hasExactKeys(r, MODEL_ROW_KEYS)) return false;
+  const model = r.model;
+  return (
+    PROVIDERS.includes(r.provider as TelemetryProvider) &&
+    typeof model === "string" &&
+    (model === "other" || model === "unreported" || normalizeTelemetryModel(model) === model) &&
+    typeof r.costUsd === "number" &&
+    Number.isFinite(r.costUsd) &&
+    r.costUsd >= 0 &&
+    r.costUsd <= 10_000_000 &&
+    Math.round(r.costUsd * 100) === r.costUsd * 100 &&
+    isCount(r.sessionsStarted) &&
+    isCount(r.sessionsSettled) &&
+    isCount(r.findingsCreated) &&
+    isCount(r.reviewsApproved) &&
+    isCount(r.reviewsRejected) &&
+    isCount(r.reviewsNeedMoreEvidence)
+  );
+}
+
+/** Strict allowlist validator for the daily rollup. */
+export function isValidTelemetryRollup(value: unknown): value is TelemetryRollup {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (!hasExactKeys(v, ROLLUP_KEYS)) return false;
+  if (
+    v.schemaVersion !== TELEMETRY_SCHEMA_VERSION ||
+    v.kind !== "rollup" ||
+    typeof v.installId !== "string" ||
+    !TELEMETRY_INSTALL_ID_RE.test(v.installId) ||
+    typeof v.version !== "string" ||
+    !VERSION_RE.test(v.version) ||
+    typeof v.day !== "string" ||
+    !DAY_RE.test(v.day) ||
+    Number.isNaN(Date.parse(`${v.day}T00:00:00Z`))
+  ) {
+    return false;
+  }
+  if (!Array.isArray(v.models) || v.models.length > TELEMETRY_MAX_MODEL_ROWS || !v.models.every(isValidModelRow)) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (const row of v.models as TelemetryModelRow[]) {
+    const key = `${row.provider}/${row.model}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  const reports = v.reportsGenerated;
+  if (!reports || typeof reports !== "object" || Array.isArray(reports)) return false;
+  const r = reports as Record<string, unknown>;
+  if (!hasExactKeys(r, TELEMETRY_REPORT_FORMATS)) return false;
+  return TELEMETRY_REPORT_FORMATS.every((f) => {
+    const c = r[f];
+    if (!c || typeof c !== "object" || Array.isArray(c)) return false;
+    const cc = c as Record<string, unknown>;
+    return hasExactKeys(cc, ["redacted", "unredacted"]) && isCount(cc.redacted) && isCount(cc.unredacted);
+  });
 }
