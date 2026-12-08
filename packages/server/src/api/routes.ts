@@ -11,6 +11,7 @@ import {
   type AssetCoverageStatus,
   type AssetKind,
   type AuthPrincipal,
+  type BrowserInputEvent,
   type EvidenceKind,
   type EvidenceSource,
   type ExplorationNodeKind,
@@ -29,6 +30,7 @@ import {
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { type BurpMcpClient, burpCallTargets } from "../burp/burpMcpClient.ts";
+import { BrowserHttpError, type BrowserHub } from "../browser/browserHub.ts";
 import { loadSecrets, saveSecrets, type EngagementWebhookOverride, type RiftorConfig } from "../config.ts";
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
 import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../db/findingDedup.ts";
@@ -53,6 +55,7 @@ export interface RouteDeps {
   stores: RiftorStores;
   wsHub: WsHub;
   nodeHub?: NodeHub;
+  browserHub?: BrowserHub;
   sessionManager: SessionManager;
   orchestrator: EngagementOrchestrator;
   mcpServer: RiftorMcpServer;
@@ -146,7 +149,7 @@ function serveStaticFile(webDistPath: string, pathname: string): Response {
 }
 
 export function createHttpHandler(deps: RouteDeps) {
-  const { config, stores, wsHub, nodeHub, sessionManager, orchestrator, mcpServer, caido, burp, webhookNotifier } = deps;
+  const { config, stores, wsHub, nodeHub, browserHub, sessionManager, orchestrator, mcpServer, caido, burp, webhookNotifier } = deps;
 
   return async function handleRequest(req: Request, _clientIp = ""): Promise<Response> {
     const url = new URL(req.url);
@@ -392,6 +395,9 @@ export function createHttpHandler(deps: RouteDeps) {
           }>(req);
           const updated = stores.updateEngagement(engId, body)!;
           wsHub.broadcast({ type: "engagement.updated", engagement: updated });
+          if (body.scope) {
+            void browserHub?.updateEngagementScope(engId, updated.scope);
+          }
           return json({ engagement: updated });
         }
 
@@ -402,6 +408,7 @@ export function createHttpHandler(deps: RouteDeps) {
           for (const s of stores.listSessions(engId)) {
             sessionManager.stopSession(s.id);
           }
+          await browserHub?.cleanupEngagement(engId);
           stores.deleteEngagement(engId);
           wsHub.broadcast({ type: "engagement.deleted", engagementId: engId });
           return json({ ok: true });
@@ -428,6 +435,7 @@ export function createHttpHandler(deps: RouteDeps) {
           };
           const updated = stores.updateEngagement(engId, { scope: nextScope })!;
           wsHub.broadcast({ type: "engagement.updated", engagement: updated });
+          void browserHub?.updateEngagementScope(engId, updated.scope);
           return json({ engagement: updated });
         }
 
@@ -847,9 +855,195 @@ export function createHttpHandler(deps: RouteDeps) {
           });
           return json(res, 201);
         }
+
+        if (sub === "browser" || sub.startsWith("browser/")) {
+          if (sessionCtx && !principal) {
+            return errJson("Forbidden: use /api/agent/browser/action for agent browser access", 403);
+          }
+          if (!browserHub) return errJson("Browser harness unavailable", 500);
+
+          if (sub === "browser/contexts" && method === "GET") {
+            return json({ contexts: browserHub.listContexts(engId) });
+          }
+          if (sub === "browser/contexts" && method === "POST") {
+            const body = await readJsonBody<{
+              machineId?: string;
+              url?: string;
+              profileName?: string;
+              label?: string;
+            }>(req);
+            const context = await browserHub.openInteractiveContext({
+              engagementId: engId,
+              machineId: body.machineId,
+              url: body.url,
+              profileName: body.profileName,
+              label: body.label,
+            });
+            return json({ context }, 201);
+          }
+
+          const ctxDelMatch = sub.match(/^browser\/contexts\/([^/]+)$/);
+          if (ctxDelMatch && method === "DELETE") {
+            await browserHub.closeContext(engId, decodeURIComponent(ctxDelMatch[1]!));
+            return json({ ok: true });
+          }
+
+          const ctxFrameMatch = sub.match(/^browser\/contexts\/([^/]+)\/frame$/);
+          if (ctxFrameMatch && method === "GET") {
+            const { context, frame } = await browserHub.getLiveFrame(
+              engId,
+              decodeURIComponent(ctxFrameMatch[1]!),
+            );
+            if (url.searchParams.get("format") === "json") {
+              return json({ context, frame });
+            }
+            if (!frame) {
+              return new Response(null, {
+                status: 204,
+                headers: {
+                  "Cache-Control": "no-store",
+                  "X-Riftor-Browser-Context": context.contextId,
+                  "X-Riftor-Browser-Url": encodeURIComponent(context.url),
+                  "X-Riftor-Browser-Blocked": String(context.blockedCount),
+                },
+              });
+            }
+            return new Response(Buffer.from(frame.frameBase64, "base64"), {
+              status: 200,
+              headers: {
+                "Content-Type": "image/jpeg",
+                "Cache-Control": "no-store",
+                "X-Riftor-Browser-Context": frame.contextId,
+                "X-Riftor-Browser-Machine": frame.machineId,
+                "X-Riftor-Browser-Url": encodeURIComponent(frame.url),
+                "X-Riftor-Browser-Title": encodeURIComponent(frame.title),
+                "X-Riftor-Browser-Seq": String(frame.seq),
+                "X-Riftor-Browser-Width": String(frame.width),
+                "X-Riftor-Browser-Height": String(frame.height),
+                "X-Riftor-Browser-Captured-At": frame.capturedAt,
+                "X-Riftor-Browser-Blocked": String(context.blockedCount),
+              },
+            });
+          }
+
+          const ctxInputMatch = sub.match(/^browser\/contexts\/([^/]+)\/input$/);
+          if (ctxInputMatch && method === "POST") {
+            const body = await readJsonBody<BrowserInputEvent>(req);
+            const context = await browserHub.dispatchInput(
+              engId,
+              decodeURIComponent(ctxInputMatch[1]!),
+              body,
+            );
+            return json({ context });
+          }
+
+          const ctxShotMatch = sub.match(/^browser\/contexts\/([^/]+)\/screenshot$/);
+          if (ctxShotMatch && method === "POST") {
+            const body = await readJsonBody<{
+              title?: string;
+              findingId?: string;
+              format?: "jpeg" | "png";
+            }>(req);
+            const evidence = await browserHub.captureScreenshotEvidence({
+              engagementId: engId,
+              contextId: decodeURIComponent(ctxShotMatch[1]!),
+              title: body.title,
+              findingId: body.findingId,
+              format: body.format,
+              source: "manual",
+            });
+            return json({ evidence }, 201);
+          }
+
+          if (sub === "browser/profiles" && method === "GET") {
+            return json({ profiles: browserHub.listProfiles(engId) });
+          }
+
+          const ctxSaveProfMatch = sub.match(/^browser\/contexts\/([^/]+)\/save-profile$/);
+          if (ctxSaveProfMatch && method === "POST") {
+            const body = await readJsonBody<{ name?: string }>(req);
+            if (!body.name?.trim()) return errJson("name is required");
+            const profile = await browserHub.saveProfileFromContext(
+              engId,
+              decodeURIComponent(ctxSaveProfMatch[1]!),
+              body.name.trim(),
+            );
+            return json({ profile }, 201);
+          }
+
+          const ctxLoadProfMatch = sub.match(/^browser\/contexts\/([^/]+)\/load-profile$/);
+          if (ctxLoadProfMatch && method === "POST") {
+            const body = await readJsonBody<{ name?: string }>(req);
+            if (!body.name?.trim()) return errJson("name is required");
+            const context = await browserHub.loadProfileIntoContext(
+              engId,
+              decodeURIComponent(ctxLoadProfMatch[1]!),
+              body.name.trim(),
+            );
+            return json({ context });
+          }
+
+          const profDelMatch = sub.match(/^browser\/profiles\/([^/]+)$/);
+          if (profDelMatch && method === "DELETE") {
+            const deleted = browserHub.deleteProfile(engId, decodeURIComponent(profDelMatch[1]!));
+            if (!deleted) return errJson("Browser profile not found", 404);
+            return json({ ok: true });
+          }
+        }
       }
 
-      // ── Agent Tools: Delegate, Fleet & Sessions ──
+      // ── Browser Runtime (Operator / Viewer) ──
+      if (path === "/api/browser/status" && method === "GET") {
+        if (!browserHub) return errJson("Browser harness unavailable", 500);
+        const machineId = url.searchParams.get("machineId")?.trim() || undefined;
+        const statuses = await browserHub.getStatuses({
+          machineId,
+          viewer: principal?.role === "viewer",
+        });
+        return json({ statuses });
+      }
+      if (path === "/api/browser/install" && method === "POST") {
+        if (!browserHub) return errJson("Browser harness unavailable", 500);
+        const body = await readJsonBody<{ machineId?: string }>(req);
+        const machineId = typeof body.machineId === "string" ? body.machineId.trim() : "";
+        if (!machineId) return errJson("machineId is required");
+        const status = await browserHub.installRuntime(machineId);
+        return json({ status });
+      }
+
+      // ── Agent Tools: Browser, Delegate, Fleet & Sessions ──
+      if (path === "/api/agent/browser/action" && method === "POST") {
+        if (principal?.role === "viewer") {
+          return errJson("Forbidden: viewer token is read-only", 403);
+        }
+        if (!sessionCtx || principal) {
+          return errJson("Forbidden: active session token required", 403);
+        }
+        if (!browserHub) return errJson("Browser harness unavailable", 500);
+        const body = await readJsonBody<{
+          action?: string;
+          engagementId?: string;
+          url?: string;
+          selector?: string;
+          x?: number;
+          y?: number;
+          text?: string;
+          clear?: boolean;
+          submit?: boolean;
+          profileName?: string;
+          title?: string;
+          findingId?: string;
+          format?: "jpeg" | "png";
+        }>(req);
+        if (
+          typeof body.engagementId === "string" &&
+          body.engagementId.trim() &&
+          body.engagementId.trim() !== sessionCtx.engagementId
+        ) {
+          return errJson("Forbidden: token restricted to another engagement", 403);
+        }
+        return json(await browserHub.handleAgentAction(sessionCtx, body));
+      }
       if (path === "/api/agent/machines" && method === "GET") {
         return json({ machines: stores.listMachines() });
       }
@@ -1469,6 +1663,9 @@ export function createHttpHandler(deps: RouteDeps) {
 
       return errJson(`Not found: ${method} ${path}`, 404);
     } catch (err) {
+      if (err instanceof BrowserHttpError) {
+        return errJson(err.message, err.statusCode);
+      }
       return errJson(err instanceof Error ? err.message : String(err), 500);
     }
   };

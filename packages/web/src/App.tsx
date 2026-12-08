@@ -5,8 +5,11 @@ import type {
   ApprovalRequest,
   AssetCoverageStatus,
   AuthPrincipal,
+  BrowserContextSummary,
+  BrowserRuntimeStatus,
   Engagement,
   EngagementSnapshot,
+  Evidence,
   Machine,
   NoiseProfile,
   ScopeMode,
@@ -23,6 +26,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Menu,
+  Monitor,
   Moon,
   MoreHorizontal,
   Plus,
@@ -51,6 +55,9 @@ const AccessTailscaleView = lazy(() =>
 );
 const ActivityView = lazy(() =>
   import("./components/ActivityView.tsx").then((m) => ({ default: m.ActivityView })),
+);
+const BrowserView = lazy(() =>
+  import("./components/BrowserView.tsx").then((m) => ({ default: m.BrowserView })),
 );
 const FindingsView = lazy(() =>
   import("./components/FindingsView.tsx").then((m) => ({ default: m.FindingsView })),
@@ -160,6 +167,9 @@ export function App() {
   });
   const [activityLive, setActivityLive] = useState<ActivityEvent | null>(null);
   const [machinesHighlightId, setMachinesHighlightId] = useState<string | null>(null);
+  const [browserContexts, setBrowserContexts] = useState<BrowserContextSummary[]>([]);
+  const [browserStatuses, setBrowserStatuses] = useState<BrowserRuntimeStatus[]>([]);
+  const [browserInitialContextId, setBrowserInitialContextId] = useState<string | null>(null);
 
   // Guided setup wizard + quick-create modal
   const [showSetupWizard, setShowSetupWizard] = useState(false);
@@ -196,16 +206,20 @@ export function App() {
   const refreshEngagementSnapshot = useCallback(async (engId: string) => {
     setSnapshotLoading(true);
     try {
-      const [snapRes, evRes] = await Promise.all([
+      const [snapRes, evRes, brRes] = await Promise.all([
         apiFetch<EngagementSnapshot>(`/api/engagements/${engId}/snapshot`),
         apiFetch<{ chainValid: boolean; brokenAtId?: string | null }>(
           `/api/engagements/${engId}/evidence`,
+        ),
+        apiFetch<{ contexts: BrowserContextSummary[] }>(`/api/engagements/${engId}/browser/contexts`).catch(
+          () => ({ contexts: [] as BrowserContextSummary[] }),
         ),
       ]);
       if (activeEngagementIdRef.current === engId) {
         setSnapshot(snapRes);
         setChainValid(evRes.chainValid);
         setEvidenceBrokenAtId(evRes.brokenAtId ?? null);
+        setBrowserContexts(brRes.contexts);
         setLastSyncedAt(new Date().toISOString());
       }
     } finally {
@@ -215,9 +229,38 @@ export function App() {
     }
   }, []);
 
+  const handleBrowserContextUpserted = useCallback((ctx: BrowserContextSummary) => {
+    setBrowserContexts((prev) => {
+      const exists = prev.some((c) => c.contextId === ctx.contextId);
+      return exists ? prev.map((c) => (c.contextId === ctx.contextId ? ctx : c)) : [ctx, ...prev];
+    });
+  }, []);
+
+  const handleBrowserContextsReplaced = useCallback(
+    (engId: string, nextContexts: BrowserContextSummary[]) => {
+      setBrowserContexts((prev) => [...prev.filter((c) => c.engagementId !== engId), ...nextContexts]);
+    },
+    [],
+  );
+
+  const handleBrowserContextClosed = useCallback((cid: string) => {
+    setBrowserContexts((prev) => prev.filter((c) => c.contextId !== cid));
+  }, []);
+
+  const handleBrowserEvidenceCreated = useCallback((ev: Evidence) => {
+    setSnapshot((prev) =>
+      prev && prev.engagement.id === ev.engagementId
+        ? {
+            ...prev,
+            evidence: prev.evidence.some((x) => x.id === ev.id) ? prev.evidence : [...prev.evidence, ev],
+          }
+        : prev,
+    );
+  }, []);
+
   const loadInitialState = useCallback(async () => {
     try {
-      const [meRes, state] = await Promise.all([
+      const [meRes, state, brStatusRes] = await Promise.all([
         apiFetch<{ principal: AuthPrincipal }>("/api/auth/me").catch(() => null),
         apiFetch<{
           engagements: Engagement[];
@@ -225,8 +268,12 @@ export function App() {
           sessions: AgentSession[];
           approvals: ApprovalRequest[];
         }>("/api/state"),
+        apiFetch<{ statuses: BrowserRuntimeStatus[] }>("/api/browser/status").catch(() => ({
+          statuses: [] as BrowserRuntimeStatus[],
+        })),
       ]);
       if (meRes) setPrincipal(meRes.principal);
+      setBrowserStatuses(brStatusRes.statuses);
       setEngagements(state.engagements);
       setMachines(state.machines);
       setSessions(state.sessions);
@@ -315,6 +362,7 @@ export function App() {
           });
           setSessions((prev) => prev.filter((s) => s.engagementId !== event.engagementId));
           setApprovals((prev) => prev.filter((a) => a.engagementId !== event.engagementId));
+          setBrowserContexts((prev) => prev.filter((c) => c.engagementId !== event.engagementId));
         } else if (event.type === "machine.updated") {
           setMachines((prev) => {
             const exists = prev.some((m) => m.id === event.machine.id);
@@ -424,6 +472,22 @@ export function App() {
               ...prev,
               orchestrationEvents: [...prev.orchestrationEvents, event.event].slice(-80),
             };
+          });
+        } else if (event.type === "browser.context.updated") {
+          setBrowserContexts((prev) => {
+            const exists = prev.some((c) => c.contextId === event.context.contextId);
+            return exists
+              ? prev.map((c) => (c.contextId === event.context.contextId ? event.context : c))
+              : [event.context, ...prev];
+          });
+        } else if (event.type === "browser.context.closed") {
+          setBrowserContexts((prev) => prev.filter((c) => c.contextId !== event.contextId));
+        } else if (event.type === "browser.runtime.updated") {
+          setBrowserStatuses((prev) => {
+            const exists = prev.some((s) => s.machineId === event.status.machineId);
+            return exists
+              ? prev.map((s) => (s.machineId === event.status.machineId ? event.status : s))
+              : [...prev, event.status];
           });
         }
       };
@@ -771,12 +835,22 @@ export function App() {
       setMethodologyOnlyRemaining(Boolean(intent.onlyRemaining));
     } else if (intent.tab === "machines") {
       setMachinesHighlightId(intent.highlightMachineId ?? null);
+    } else if (intent.tab === "browser") {
+      setBrowserInitialContextId(intent.contextId ?? null);
     }
   }
 
   const workspaceNav: Array<{ id: NavTab; label: string; icon: typeof Terminal; badge?: number }> = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "ops", label: "Ops Console", icon: Terminal, badge: sessions.filter((s) => s.status === "working").length || undefined },
+    {
+      id: "browser",
+      label: "Browser",
+      icon: Monitor,
+      badge: activeEngagement
+        ? browserContexts.filter((c) => c.engagementId === activeEngagement.id).length || undefined
+        : undefined,
+    },
     { id: "activity", label: "Activity", icon: History },
     { id: "scope", label: "Attack Surface", icon: Globe, badge: snapshot?.assets.length || undefined },
     { id: "findings", label: "Findings", icon: ShieldAlert, badge: snapshot?.findings.length || undefined },
@@ -1214,6 +1288,22 @@ export function App() {
                   onOpenMachine={(machineId) =>
                     handleNavigate({ tab: "machines", highlightMachineId: machineId })
                   }
+                />
+              )}
+              {activeTab === "browser" && (
+                <BrowserView
+                  key={activeEngagement.id}
+                  engagement={activeEngagement}
+                  machines={machines}
+                  statuses={browserStatuses}
+                  contexts={browserContexts}
+                  readOnly={isReadOnly}
+                  initialContextId={browserInitialContextId}
+                  onStatusesChange={setBrowserStatuses}
+                  onContextUpserted={handleBrowserContextUpserted}
+                  onContextsReplaced={handleBrowserContextsReplaced}
+                  onContextClosed={handleBrowserContextClosed}
+                  onEvidenceCreated={handleBrowserEvidenceCreated}
                 />
               )}
               {activeTab === "activity" && (

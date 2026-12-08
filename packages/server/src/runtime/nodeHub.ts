@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type {
   AvailableModel,
+  BrowserFramePayload,
+  BrowserRuntimeStatus,
   ControlToNodeFrame,
   Machine,
   MachineCapabilities,
@@ -24,6 +26,12 @@ export interface NodeSessionEventHandlers {
   onNodeReconnected?: (machineId: string) => void;
 }
 
+export interface NodeBrowserEventHandlers {
+  onFrame: (machineId: string, frame: BrowserFramePayload) => void;
+  onStatus: (machineId: string, status: Omit<BrowserRuntimeStatus, "machineId">) => void;
+  onNodeDisconnected?: (machineId: string) => void;
+}
+
 interface PendingRpc {
   machineId: string;
   resolve: (data: unknown) => void;
@@ -36,6 +44,7 @@ export class NodeHub {
   private readonly tokenToMachine = new Map<string, string>();
   private readonly pendingRpc = new Map<string, PendingRpc>();
   private sessionHandlers?: NodeSessionEventHandlers;
+  private browserHandlers?: NodeBrowserEventHandlers;
 
   constructor(
     private readonly stores: RiftorStores,
@@ -45,6 +54,10 @@ export class NodeHub {
 
   setSessionEventHandlers(handlers: NodeSessionEventHandlers): void {
     this.sessionHandlers = handlers;
+  }
+
+  setBrowserEventHandlers(handlers: NodeBrowserEventHandlers): void {
+    this.browserHandlers = handlers;
   }
 
   isConnected(machineId: string): boolean {
@@ -211,6 +224,16 @@ export class NodeHub {
 
     if (frame.type === "node.session.exit") {
       this.sessionHandlers?.onExit(frame.sessionId, frame.code);
+      return;
+    }
+
+    if (frame.type === "node.browser.frame") {
+      this.browserHandlers?.onFrame(machineId, frame.frame);
+      return;
+    }
+
+    if (frame.type === "node.browser.status") {
+      this.browserHandlers?.onStatus(machineId, frame.status);
     }
   }
 
@@ -236,6 +259,7 @@ export class NodeHub {
         if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
       }
       this.sessionHandlers?.onNodeDisconnected?.(machineId);
+      this.browserHandlers?.onNodeDisconnected?.(machineId);
     } catch {
       // ignore if DB closed during shutdown
     }
@@ -319,6 +343,19 @@ export class NodeHub {
       14_000,
     );
     return Array.isArray(res?.models) ? res.models : [];
+  }
+
+  async sendBrowserRpc<T = unknown>(
+    machineId: string,
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 25_000,
+  ): Promise<T> {
+    return await this.requestToNode<T>(
+      machineId,
+      (requestId) => ({ type: "ctrl.browser.rpc", requestId, method, params }),
+      timeoutMs,
+    );
   }
 
   async probeRemoteNode(machineId: string): Promise<{ online: boolean; machine?: Machine; error?: string }> {

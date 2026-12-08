@@ -11,6 +11,7 @@ import type {
 export type NavTab =
   | "dashboard"
   | "ops"
+  | "browser"
   | "scope"
   | "findings"
   | "methodology"
@@ -31,6 +32,7 @@ export interface FindingsFilter {
 export type NavIntent =
   | { tab: "dashboard" }
   | { tab: "ops"; sessionId?: string; filter?: "all" | "attention" | "working" }
+  | { tab: "browser"; contextId?: string }
   | { tab: "scope"; assetFilter?: "all" | AssetCoverageStatus }
   | { tab: "findings"; findingId?: string; filter?: FindingsFilter }
   | { tab: "activity"; query?: string; type?: string }

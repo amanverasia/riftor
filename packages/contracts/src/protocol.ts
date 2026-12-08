@@ -1,5 +1,6 @@
 import type { ActivityEvent } from "./activity.ts";
 import type { ApprovalRequest } from "./approval.ts";
+import type { BrowserContextSummary, BrowserRuntimeStatus } from "./browser.ts";
 import type {
   Asset,
   Engagement,
@@ -77,4 +78,7 @@ export type ServerWsEvent =
   | { type: "note.created"; note: EngagementNote }
   | { type: "note.deleted"; engagementId: string; noteId: string }
   | { type: "orchestration.event"; event: OrchestrationEvent }
-  | { type: "activity.created"; event: ActivityEvent };
+  | { type: "activity.created"; event: ActivityEvent }
+  | { type: "browser.context.updated"; context: BrowserContextSummary }
+  | { type: "browser.context.closed"; contextId: string; engagementId: string; machineId: string }
+  | { type: "browser.runtime.updated"; status: BrowserRuntimeStatus };

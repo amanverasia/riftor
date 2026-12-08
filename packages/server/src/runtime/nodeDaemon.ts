@@ -8,6 +8,7 @@ import type {
   NodeSessionStartSpec,
   NodeToControlFrame,
 } from "@riftor/contracts";
+import { BrowserManager, type BrowserManagerOptions } from "../browser/browserManager.ts";
 import { PiRpcClient } from "./piRpcClient.ts";
 import { probeLocalMachine } from "./sshTransport.ts";
 
@@ -18,6 +19,7 @@ export interface NodeDaemonOptions {
   workdir?: string;
   machineId?: string;
   heartbeatMs?: number;
+  browserManagerOptions?: Partial<BrowserManagerOptions>;
 }
 
 export interface NodeDaemonHandle {
@@ -82,10 +84,27 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
     }
   };
 
+  // Zero downloads / zero browser launches on node daemon startup.
+  const browserManager = new BrowserManager({
+    machineId: machineId ?? `node_${nodeName}`,
+    runtimeDir: join(workdir, "browser-runtime"),
+    ...opts.browserManagerOptions,
+    onFrame: (frame) => {
+      sendNodeFrame({ type: "node.browser.frame", frame });
+      opts.browserManagerOptions?.onFrame?.(frame);
+    },
+    onStatusUpdated: (status) => {
+      const { machineId: _ignored, ...rest } = status;
+      sendNodeFrame({ type: "node.browser.status", status: rest });
+      opts.browserManagerOptions?.onStatusUpdated?.(status);
+    },
+  });
+
   const handleControlFrame = async (frame: ControlToNodeFrame) => {
     if (frame.type === "ctrl.welcome") {
       machineId = frame.machineId;
       nodeName = frame.machineName || nodeName;
+      browserManager.setMachineId(frame.machineId);
       writeFileSync(statePath, JSON.stringify({ machineId, name: nodeName }, null, 2), { mode: 0o600 });
       if (frame.extensionBundleSource) {
         writeFileSync(extPath, frame.extensionBundleSource, "utf8");
@@ -264,6 +283,21 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       } else {
         entry.client.respondUiConfirm(frame.rpcRequestId, Boolean(frame.confirmed));
       }
+      return;
+    }
+
+    if (frame.type === "ctrl.browser.rpc") {
+      try {
+        const data = await browserManager.handleRpc(frame.method, frame.params ?? {});
+        sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true, data });
+      } catch (err) {
+        sendNodeFrame({
+          type: "node.rpc.result",
+          requestId: frame.requestId,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   };
 
@@ -441,6 +475,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       stopped = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      void browserManager.shutdown();
       for (const entry of liveSessions.values()) {
         entry.stopped = true;
         entry.client.stop();

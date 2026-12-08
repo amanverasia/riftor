@@ -3,6 +3,8 @@ import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler, extractBearerToken } from "./api/routes.ts";
 import { CaidoClient } from "./caido/caidoClient.ts";
 import { BurpMcpClient } from "./burp/burpMcpClient.ts";
+import { BrowserHub } from "./browser/browserHub.ts";
+import type { BrowserManagerOptions } from "./browser/browserManager.ts";
 import { loadConfig, loadSecrets, type RiftorConfig } from "./config.ts";
 import { openDatabase } from "./db/database.ts";
 import { RiftorStores } from "./db/stores.ts";
@@ -33,6 +35,12 @@ export * from "./runtime/sessionManager.ts";
 export * from "./runtime/orchestrator.ts";
 export * from "./caido/caidoClient.ts";
 export * from "./burp/burpMcpClient.ts";
+export * from "./browser/cdpClient.ts";
+export * from "./browser/runtimeProvisioner.ts";
+export * from "./browser/scopeGuard.ts";
+export * from "./browser/browserProfiles.ts";
+export * from "./browser/browserManager.ts";
+export * from "./browser/browserHub.ts";
 export * from "./mcp/mcpServer.ts";
 
 export interface RiftorServerHandle {
@@ -42,6 +50,7 @@ export interface RiftorServerHandle {
   stores: RiftorStores;
   wsHub: WsHub;
   nodeHub: NodeHub;
+  browserHub: BrowserHub;
   sessionManager: SessionManager;
   orchestrator: EngagementOrchestrator;
   caido: CaidoClient;
@@ -58,6 +67,7 @@ export async function startRiftorServer(
     dbPath: string;
     tailscale: boolean;
     bindMode: BindMode;
+    browserManagerOptions: Partial<BrowserManagerOptions>;
   }> = {},
 ): Promise<RiftorServerHandle> {
   const config = loadConfig(overrides);
@@ -90,7 +100,25 @@ export async function startRiftorServer(
   });
 
   const nodeHub = new NodeHub(stores, wsHub, config);
+  const browserHub = new BrowserHub({
+    stores,
+    wsHub,
+    config,
+    nodeHub,
+    browserManagerOptions: overrides.browserManagerOptions,
+  });
   const sessionManager = new SessionManager(stores, wsHub, config, nodeHub);
+  sessionManager.setBrowserHooks({
+    onBrowserInstallApproved: async (machineId) => {
+      await browserHub.installRuntime(machineId);
+    },
+    onSessionClosed: async (sessionId) => {
+      await browserHub.closeSessionContext(sessionId);
+    },
+    onEngagementScopeUpdated: async (engagementId, scope) => {
+      await browserHub.updateEngagementScope(engagementId, scope);
+    },
+  });
   const orchestrator = new EngagementOrchestrator(stores, sessionManager, wsHub);
   const mcpServer = new RiftorMcpServer(stores, sessionManager, wsHub);
   const webhookNotifier = new WebhookNotifier(() => {
@@ -109,6 +137,7 @@ export async function startRiftorServer(
     stores,
     wsHub,
     nodeHub,
+    browserHub,
     sessionManager,
     orchestrator,
     mcpServer,
@@ -210,6 +239,7 @@ export async function startRiftorServer(
   sessionManager.setServerPort(boundPort);
 
   const stop = () => {
+    void browserHub.shutdown();
     nodeHub.disconnectAll();
     sessionManager.stopAll();
     burp.close();
@@ -224,6 +254,7 @@ export async function startRiftorServer(
     stores,
     wsHub,
     nodeHub,
+    browserHub,
     sessionManager,
     orchestrator,
     caido,
