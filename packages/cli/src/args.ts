@@ -5,7 +5,19 @@ export interface ParsedFlags {
   flags: Record<string, string | boolean>;
 }
 
-const BOOLEAN_FLAGS = new Set(["tailscale", "serve", "no-open", "help", "no-auth", "refresh", "json", "version"]);
+const BOOLEAN_FLAGS = new Set([
+  "tailscale",
+  "serve",
+  "no-open",
+  "help",
+  "no-auth",
+  "refresh",
+  "json",
+  "version",
+  "check",
+  "no-build",
+  "no-auto-update",
+]);
 
 export function parseCliArgs(argv: string[]): ParsedFlags {
   const positional: string[] = [];

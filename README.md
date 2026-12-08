@@ -33,7 +33,7 @@ bun run build
 bun run riftor start
 ```
 
-`riftor start` boots the Control Plane on `http://127.0.0.1:4777`, generates a private operator token in `~/.riftor/config.json` (`0600`), probes local tools/providers, and prints your tokenized Mission Control URL:
+`riftor start` boots the Control Plane on `http://127.0.0.1:4777`, generates a private operator token in `~/.riftor/config.json` (`0600`), probes local tools/providers, and prints your tokenized Mission Control URL. On a git source checkout it first checks the tracked upstream, applies any update, rebuilds, and relaunches before boot; pass `--no-auto-update` or set `RIFTOR_AUTO_UPDATE=0` to opt out.
 
 ```text
 Local URL: http://127.0.0.1:4777/#token=<operator-token>
@@ -124,7 +124,8 @@ Telemetry is on by default. Turn it off via `riftor telemetry off`, in **Setting
 ## CLI Reference
 
 ```text
-riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
+riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
+riftor update [--check] [--no-build] [--dir <path>]
 riftor status
 riftor tailscale
 riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
