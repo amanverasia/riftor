@@ -46,6 +46,15 @@ import {
   type StateSnapshot,
 } from "./output.ts";
 import { runTelemetryCommand } from "./telemetry.ts";
+import {
+  autoUpdateDisabledByEnv,
+  findSourceRoot,
+  PendingUpdateError,
+  formatUpdateResult,
+  resolveSourceRoot,
+  runUpdate,
+  type UpdateResult,
+} from "./update.ts";
 import { RIFTOR_VERSION, versionLine } from "./version.ts";
 
 /** Flags every client command understands. `--json` is added per read command. */
@@ -67,9 +76,10 @@ function printHelp() {
   console.log(`Riftor ${RIFTOR_VERSION} — Multi-Machine Red-Team Harness & Mission Control
 
 Usage:
-  riftor --version
-  riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
+  riftor --version | riftor version
+  riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
   riftor doctor [--json]
+  riftor update [--check] [--no-build] [--dir <path>]
   riftor status [--json]
   riftor tailscale [--json]
   riftor sessions list [--json]
@@ -103,11 +113,110 @@ Connection options (client commands):
   Read-only commands never create ~/.riftor/config.json; only \`riftor start\` does.`);
 }
 
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UPDATE_FETCH_TIMEOUT_MS = 30_000;
+const UPDATE_RELAUNCH_ENV = "RIFTOR_UPDATE_RELAUNCH";
+
+/**
+ * Applies a pending source update before the control plane boots, then re-execs
+ * this CLI: the server modules were imported before the pull, so only a fresh
+ * process runs the new code. Standalone installs (no git checkout) skip this.
+ */
+async function autoUpdateBeforeStart(
+  flags: Record<string, string | boolean>,
+): Promise<string | null> {
+  const relaunched = process.env[UPDATE_RELAUNCH_ENV] === "1";
+  delete process.env[UPDATE_RELAUNCH_ENV];
+  if (flags["no-auto-update"] || autoUpdateDisabledByEnv()) return null;
+  const root = findSourceRoot(import.meta.dir);
+  if (!root || relaunched) return root;
+
+  console.log("Checking for Riftor updates…");
+  let result: UpdateResult;
+  try {
+    result = await runUpdate({ sourceRoot: root, log: (line) => console.log(`  ${line}`) });
+  } catch (err) {
+    if (err instanceof PendingUpdateError) throw err;
+    const reason = err instanceof Error ? err.message : String(err);
+    console.warn(`[riftor] Auto-update skipped: ${reason.split("\n")[0]}`);
+    return root;
+  }
+  if (!result.updated) {
+    if (result.built) {
+      console.log("  Completed the pending Riftor update.");
+      return root;
+    }
+    console.log(`  Up to date (${result.previousVersion}, ${result.previousCommit.slice(0, 7)}).`);
+    return root;
+  }
+  console.log(
+    `  Updated ${result.previousVersion} → ${result.newVersion} (${result.behind} commit${result.behind === 1 ? "" : "s"}).`,
+  );
+  // Let a relaunch failure abort startup: new assets with old server code is worse.
+  await relaunchWithUpdatedCode();
+  return root;
+}
+
+/** Replaces this process with a fresh CLI so a pulled checkout is what runs. */
+async function relaunchWithUpdatedCode(): Promise<never> {
+  console.log("  Restarting with the updated code…");
+  const child = Bun.spawn([process.execPath, ...process.argv.slice(1)], {
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+    env: { ...process.env, [UPDATE_RELAUNCH_ENV]: "1" },
+  });
+  const forward = (signal: "SIGINT" | "SIGTERM") => {
+    try {
+      child.kill(signal);
+    } catch {
+      // Child already exited.
+    }
+  };
+  process.on("SIGINT", () => forward("SIGINT"));
+  process.on("SIGTERM", () => forward("SIGTERM"));
+  const code = await child.exited;
+  process.exit(code ?? 0);
+}
+
+/**
+ * A long-running control plane cannot safely apply source updates in place
+ * (new Web UI/extension against old server code). Check periodically and tell
+ * the operator to restart, which auto-applies the update before boot.
+ */
+function startUpdateAvailabilityCheck(sourceRoot: string): () => void {
+  const shutdown = new AbortController();
+  let checking = false;
+  const timer = setInterval(async () => {
+    if (checking) return;
+    checking = true;
+    try {
+      const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(UPDATE_FETCH_TIMEOUT_MS)]);
+      const result = await runUpdate({ sourceRoot, checkOnly: true, signal });
+      if (!signal.aborted && result.behind > 0) {
+        console.warn(
+          `[riftor] Update available: ${result.behind} commit${result.behind === 1 ? "" : "s"} behind ${result.upstream}. ` +
+            "Restart \`riftor start\` to apply it, or run \`riftor update\` and restart.",
+        );
+      }
+    } catch {
+      // Offline, no upstream, or a detached checkout.
+    } finally {
+      checking = false;
+    }
+  }, UPDATE_CHECK_INTERVAL_MS);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+    shutdown.abort();
+  };
+}
+
 async function cmdStart(flags: Record<string, string | boolean>) {
   assertKnownFlags(
     flags,
-    ["port", "host", "data-dir", "no-open", "tailscale", "serve"],
-    "riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]",
+    ["port", "host", "data-dir", "no-open", "tailscale", "serve", "no-auto-update"],
+    "riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]",
   );
   const port = parsePort(flags.port);
   const host = flagStr(flags, "host");
@@ -115,6 +224,8 @@ async function cmdStart(flags: Record<string, string | boolean>) {
   const noOpen = Boolean(flags["no-open"]);
   const tailscale = Boolean(flags.tailscale);
   const serve = Boolean(flags.serve);
+
+  const updateRoot = await autoUpdateBeforeStart(flags);
 
   if (tailscale || serve) {
     const ts = await getTailscaleStatus(port ?? 4777, "tailscale");
@@ -188,14 +299,17 @@ async function cmdStart(flags: Record<string, string | boolean>) {
     }
   }
 
-  await new Promise<void>((resolve) => {
-    const shutdown = () => {
-      srv.stop();
-      resolve();
-    };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
-  });
+  const stopUpdateCheck = updateRoot ? startUpdateAvailabilityCheck(updateRoot) : () => {};
+
+  const { promise: shutdownDone, resolve: resolveShutdown } = Promise.withResolvers<void>();
+  const shutdown = () => {
+    stopUpdateCheck();
+    srv.stop();
+    resolveShutdown();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  await shutdownDone;
 }
 
 async function cmdStatus(flags: Record<string, string | boolean>) {
@@ -520,6 +634,18 @@ async function cmdDoctor(flags: Record<string, string | boolean>) {
   if (!summary.ok) process.exitCode = 1;
 }
 
+async function cmdUpdate(flags: Record<string, string | boolean>) {
+  assertKnownFlags(flags, ["check", "no-build", "dir"], "riftor update [--check] [--no-build] [--dir <path>]");
+  const root = resolveSourceRoot(flagStr(flags, "dir"), [import.meta.dir, process.cwd()]);
+  const result = await runUpdate({
+    sourceRoot: root,
+    checkOnly: Boolean(flags.check),
+    skipBuild: Boolean(flags["no-build"]),
+    log: (line) => console.log(line),
+  });
+  console.log(formatUpdateResult(result));
+}
+
 async function cmdTailscale(flags: Record<string, string | boolean>) {
   assertKnownFlags(flags, [...CONN_FLAGS, "json"], "riftor tailscale [--json]");
   const conn = resolveClientConn(flags);
@@ -704,6 +830,7 @@ async function main() {
 
   if (cmd === "start") return await cmdStart(flags);
   if (cmd === "doctor") return await cmdDoctor(flags);
+  if (cmd === "update") return await cmdUpdate(flags);
   if (cmd === "status") return await cmdStatus(flags);
   if (cmd === "tailscale") return await cmdTailscale(flags);
   if (cmd === "sessions") return await cmdSessions(rest, flags);

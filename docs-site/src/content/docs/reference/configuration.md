@@ -69,6 +69,7 @@ You normally edit these in **Settings** rather than by hand. The API never retur
 | `RIFTOR_HOST`, `RIFTOR_PORT` | Bind host and port for `start`, and the target for client commands. Port defaults to `4777`. |
 | `RIFTOR_TAILSCALE` | `1` or `true` behaves like `--tailscale`. |
 | `RIFTOR_DB_PATH` | SQLite file path. Default `<data-dir>/riftor.db`. |
+| `RIFTOR_AUTO_UPDATE` | `0`, `false`, `off`, or `no` disables the source-checkout update check on `riftor start`. |
 | `RIFTOR_EXTENSION_PATH` | Path to `riftor-extension.mjs`. |
 | `RIFTOR_WEB_DIST` | Path to the built Web UI. |
 | `CAIDO_URL`, `CAIDO_TOKEN` | Caido integration. |
