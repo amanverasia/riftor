@@ -7,6 +7,7 @@ import type {
   ControlToNodeFrame,
   Machine,
   MachineCapabilities,
+  NodeExtensionStatus,
   NodeSessionStartSpec,
   NodeToControlFrame,
   ProviderKind,
@@ -17,6 +18,21 @@ import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import type { RpcUiRequestFrame } from "./piRpcClient.ts";
 
+export interface NodeHubOptions {
+  /**
+   * How long a node may stay silent (no heartbeat or other frame) before it is
+   * treated as dead. Defaults to 60s, i.e. three missed 20s heartbeats.
+   */
+  heartbeatTimeoutMs?: number;
+}
+
+/** Result of comparing a reconnected node's live sessions with stored sessions. */
+export interface NodeSessionReconciliation {
+  machineId: string;
+  reattachedSessionIds: string[];
+  lostSessionIds: string[];
+}
+
 export interface NodeSessionEventHandlers {
   onFrame: (sessionId: string, frame: Record<string, unknown>) => void;
   onUiRequest: (sessionId: string, req: RpcUiRequestFrame) => void;
@@ -24,6 +40,12 @@ export interface NodeSessionEventHandlers {
   onExit: (sessionId: string, code: number | null) => void;
   onNodeDisconnected?: (machineId: string) => void;
   onNodeReconnected?: (machineId: string) => void;
+  /** Fired after `node.hello` active-session reconciliation (runtime-level glue). */
+  onSessionsReconciled?: (result: NodeSessionReconciliation) => void;
+  /** Fired when the node reports the pushed extension bundle hash status. */
+  onExtensionStatus?: (machineId: string, status: NodeExtensionStatus) => void;
+  /** Fired for other non-fatal node warnings (e.g. dropped frame queue overflow). */
+  onWarning?: (machineId: string, warning: { code: string; message: string; sessionId?: string }) => void;
 }
 
 export interface NodeBrowserEventHandlers {
@@ -40,9 +62,18 @@ interface PendingRpc {
 }
 
 export class NodeHub {
+  private static readonly TERMINAL_SESSION_STATUSES: ReadonlySet<string> = new Set([
+    "stopped",
+    "settled",
+    "archived",
+  ]);
+
   private readonly sockets = new Map<string, ServerWebSocket<ServerWsData>>();
   private readonly tokenToMachine = new Map<string, string>();
   private readonly pendingRpc = new Map<string, PendingRpc>();
+  private readonly heartbeatTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly extensionIssues = new Map<string, NodeExtensionStatus>();
+  private readonly heartbeatTimeoutMs: number;
   private sessionHandlers?: NodeSessionEventHandlers;
   private browserHandlers?: NodeBrowserEventHandlers;
 
@@ -50,7 +81,10 @@ export class NodeHub {
     private readonly stores: RiftorStores,
     private readonly wsHub: WsHub,
     private readonly config: RiftorConfig,
-  ) {}
+    options: NodeHubOptions = {},
+  ) {
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 60_000;
+  }
 
   setSessionEventHandlers(handlers: NodeSessionEventHandlers): void {
     this.sessionHandlers = handlers;
@@ -62,6 +96,78 @@ export class NodeHub {
 
   isConnected(machineId: string): boolean {
     return this.sockets.has(machineId);
+  }
+
+  /** Latest extension-bundle verification problem for a machine, if any. */
+  getExtensionStatus(machineId: string): NodeExtensionStatus | undefined {
+    return this.extensionIssues.get(machineId);
+  }
+
+  private armHeartbeatWatchdog(machineId: string): void {
+    this.clearHeartbeatWatchdog(machineId);
+    const timer = setTimeout(() => {
+      this.heartbeatTimers.delete(machineId);
+      this.handleHeartbeatTimeout(machineId);
+    }, this.heartbeatTimeoutMs);
+    this.heartbeatTimers.set(machineId, timer);
+  }
+
+  private clearHeartbeatWatchdog(machineId: string): void {
+    const timer = this.heartbeatTimers.get(machineId);
+    if (timer) {
+      clearTimeout(timer);
+      this.heartbeatTimers.delete(machineId);
+    }
+  }
+
+  private handleHeartbeatTimeout(machineId: string): void {
+    const ws = this.sockets.get(machineId);
+    if (!ws) return;
+    this.dropNodeConnection(machineId, ws, true, 4002, "Heartbeat timeout");
+  }
+
+  /**
+   * Tears down one node connection: rejects in-flight RPCs, marks the machine
+   * offline and notifies session/browser handlers (which apply the 60s
+   * disconnect grace policy). Shared by socket close and heartbeat timeout.
+   */
+  private dropNodeConnection(
+    machineId: string,
+    ws: ServerWebSocket<ServerWsData>,
+    closeSocket: boolean,
+    closeCode: number,
+    closeReason: string,
+  ): void {
+    this.sockets.delete(machineId);
+    this.clearHeartbeatWatchdog(machineId);
+
+    for (const [reqId, pending] of this.pendingRpc) {
+      if (pending.machineId === machineId) {
+        clearTimeout(pending.timer);
+        this.pendingRpc.delete(reqId);
+        pending.reject(new Error(`Remote node "${machineId}" disconnected`));
+      }
+    }
+
+    try {
+      const m = this.stores.getMachine(machineId);
+      if (m) {
+        const updated = this.stores.updateMachineProbe(machineId, "offline", m.capabilities);
+        if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
+      }
+      this.sessionHandlers?.onNodeDisconnected?.(machineId);
+      this.browserHandlers?.onNodeDisconnected?.(machineId);
+    } catch {
+      // ignore if DB closed during shutdown
+    }
+
+    if (closeSocket) {
+      try {
+        ws.close(closeCode, closeReason);
+      } catch {
+        // ignore if already closing
+      }
+    }
   }
 
   private sendFrame(machineId: string, frame: ControlToNodeFrame): void {
@@ -127,7 +233,7 @@ export class NodeHub {
       }
 
       const name = frame.payload.name?.trim() || ws.data.label || "remote-node";
-      const machine = this.stores.upsertRemoteNodeMachine({
+      let machine = this.stores.upsertRemoteNodeMachine({
         id: existingId,
         name,
         capabilities: frame.payload.capabilities,
@@ -146,6 +252,7 @@ export class NodeHub {
       ws.data.machineId = machine.id;
       this.sockets.set(machine.id, ws);
       this.tokenToMachine.set(ws.data.tokenId, machine.id);
+      this.armHeartbeatWatchdog(machine.id);
 
       let extensionBundleSource: string | undefined;
       let extensionHash: string | undefined;
@@ -158,6 +265,13 @@ export class NodeHub {
         }
       }
 
+      // Without a pushed bundle the daemon cannot report a hash mismatch, so a
+      // stale mismatch warning must not outlive the bundle it referred to.
+      if (!extensionBundleSource) this.extensionIssues.delete(machine.id);
+      if (extensionBundleSource && this.extensionIssues.has(machine.id)) {
+        machine = this.stores.updateMachineProbe(machine.id, "degraded", machine.capabilities) ?? machine;
+      }
+
       const welcome: ControlToNodeFrame = {
         type: "ctrl.welcome",
         machineId: machine.id,
@@ -167,17 +281,36 @@ export class NodeHub {
       ws.send(JSON.stringify(welcome));
       this.wsHub.broadcast({ type: "machine.updated", machine });
       this.sessionHandlers?.onNodeReconnected?.(machine.id);
+      if (Array.isArray(frame.payload.activeSessionIds)) {
+        this.reconcileSessions(machine.id, frame.payload.activeSessionIds);
+      }
       return;
     }
 
     const machineId = ws.data.machineId;
     if (!machineId) return;
+    // Frames from a superseded or heartbeat-expired socket must not keep the
+    // machine alive or mutate its sessions.
+    if (this.sockets.get(machineId) !== ws) return;
+    this.armHeartbeatWatchdog(machineId);
 
     if (frame.type === "node.heartbeat") {
       if (frame.capabilities) {
-        const updated = this.stores.updateMachineProbe(machineId, "online", frame.capabilities);
+        const status = this.extensionIssues.has(machineId) ? "degraded" : "online";
+        const updated = this.stores.updateMachineProbe(machineId, status, frame.capabilities);
         if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
       }
+      return;
+    }
+
+    if (frame.type === "node.extension.status") {
+      this.handleExtensionStatus(machineId, frame.status);
+      return;
+    }
+
+    if (frame.type === "node.warning") {
+      console.warn(`[riftor] Node ${machineId} warning (${frame.warning.code}): ${frame.warning.message}`);
+      this.sessionHandlers?.onWarning?.(machineId, frame.warning);
       return;
     }
 
@@ -242,27 +375,86 @@ export class NodeHub {
     const machineId = ws.data.machineId;
     if (!machineId) return;
     if (this.sockets.get(machineId) !== ws) return;
+    this.dropNodeConnection(machineId, ws, false, 1000, "Node disconnected");
+  }
 
-    this.sockets.delete(machineId);
-    for (const [reqId, pending] of this.pendingRpc) {
-      if (pending.machineId === machineId) {
-        clearTimeout(pending.timer);
-        this.pendingRpc.delete(reqId);
-        pending.reject(new Error(`Remote node "${machineId}" disconnected`));
-      }
-    }
+  private handleExtensionStatus(machineId: string, status: NodeExtensionStatus): void {
+    const machine = this.stores.getMachine(machineId);
+    if (!machine) return;
 
-    try {
-      const m = this.stores.getMachine(machineId);
-      if (m) {
-        const updated = this.stores.updateMachineProbe(machineId, "offline", m.capabilities);
+    if (status.ok) {
+      this.extensionIssues.delete(machineId);
+      if (machine.status === "degraded") {
+        const updated = this.stores.updateMachineProbe(machineId, "online", machine.capabilities);
         if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
       }
-      this.sessionHandlers?.onNodeDisconnected?.(machineId);
-      this.browserHandlers?.onNodeDisconnected?.(machineId);
-    } catch {
-      // ignore if DB closed during shutdown
+    } else {
+      this.extensionIssues.set(machineId, status);
+      if (machine.status !== "offline") {
+        const updated = this.stores.updateMachineProbe(machineId, "degraded", machine.capabilities);
+        if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
+      }
+      console.warn(
+        `[riftor] Node ${machine.name} extension bundle was not accepted: ${status.detail ?? "hash mismatch"}`,
+      );
     }
+    this.sessionHandlers?.onExtensionStatus?.(machineId, status);
+  }
+
+  /**
+   * Reconciles the sessions the control plane believes are live on a machine
+   * with the sessions the reconnected node actually still has:
+   * - alive on the node: clear stale offline markers and broadcast as online;
+   * - gone from the node: surface them as lost instead of leaving them stale.
+   * Runtime-level reattachment/teardown is delegated to `onSessionsReconciled`.
+   */
+  reconcileSessions(machineId: string, activeSessionIds: string[]): NodeSessionReconciliation {
+    const alive = new Set(activeSessionIds);
+    const machineName = this.stores.getMachine(machineId)?.name ?? machineId;
+    const reattachedSessionIds: string[] = [];
+    const lostSessionIds: string[] = [];
+
+    const sessions = this.stores
+      .listSessions()
+      .filter(
+        (s) => s.machineId === machineId && !NodeHub.TERMINAL_SESSION_STATUSES.has(s.status),
+      );
+
+    for (const session of sessions) {
+      if (alive.has(session.id)) {
+        reattachedSessionIds.push(session.id);
+        const clearOfflineCategory = session.errorCategory === "machine_offline";
+        if (!session.connectionWarning && !clearOfflineCategory) continue;
+        const updated = this.stores.updateSessionState(session.id, {
+          connectionWarning: null,
+          ...(clearOfflineCategory ? { errorCategory: null, statusDetail: null } : {}),
+          ...(clearOfflineCategory && session.status === "blocked" ? { status: "idle" as const } : {}),
+        });
+        if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+        continue;
+      }
+
+      // Already surfaced as an error: keep its original detail rather than
+      // overwriting it with a generic "lost" message.
+      if (session.status === "error") continue;
+
+      lostSessionIds.push(session.id);
+      const updated = this.stores.updateSessionState(session.id, {
+        status: "error",
+        statusDetail: `Session lost after node reconnect: it is no longer running on ${machineName}. Resume to continue.`,
+        errorCategory: "machine_offline",
+        connectionWarning: null,
+      });
+      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+    }
+
+    const result: NodeSessionReconciliation = {
+      machineId,
+      reattachedSessionIds,
+      lostSessionIds,
+    };
+    this.sessionHandlers?.onSessionsReconciled?.(result);
+    return result;
   }
 
   async startRemoteSession(
@@ -401,6 +593,9 @@ export class NodeHub {
       clearTimeout(pending.timer);
       this.pendingRpc.delete(reqId);
       pending.reject(new Error("Control plane shutting down"));
+    }
+    for (const machineId of [...this.heartbeatTimers.keys()]) {
+      this.clearHeartbeatWatchdog(machineId);
     }
     for (const ws of this.sockets.values()) {
       try {

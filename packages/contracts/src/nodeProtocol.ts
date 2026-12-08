@@ -10,9 +10,29 @@ export interface NodeHelloPayload {
   nodeVersion?: string;
 }
 
+/** Result of verifying the extension bundle pushed in `ctrl.welcome`. */
+export interface NodeExtensionStatus {
+  ok: boolean;
+  expectedHash?: string;
+  actualHash?: string;
+  /** True only when the verified bundle was written to disk. */
+  written: boolean;
+  detail?: string;
+}
+
+/** Non-fatal node-side problem the control plane should surface. */
+export interface NodeWarning {
+  code: string;
+  message: string;
+  sessionId?: string;
+  data?: Record<string, unknown>;
+}
+
 export type NodeToControlFrame =
   | { type: "node.hello"; payload: NodeHelloPayload }
   | { type: "node.heartbeat"; capabilities?: MachineCapabilities; activeSessionIds?: string[] }
+  | { type: "node.extension.status"; status: NodeExtensionStatus }
+  | { type: "node.warning"; warning: NodeWarning }
   | {
       type: "node.session.started";
       requestId: string;

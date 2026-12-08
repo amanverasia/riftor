@@ -19,9 +19,9 @@ import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import { loadSecrets } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
-import { AcpClient } from "./acpClient.ts";
+import { AcpClient, type AcpServerRequest } from "./acpClient.ts";
 import { classifySessionError } from "./errorClassifier.ts";
-import type { NodeHub } from "./nodeHub.ts";
+import type { NodeHub, NodeSessionReconciliation } from "./nodeHub.ts";
 import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
 import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
 
@@ -62,6 +62,12 @@ interface LiveRuntime {
   completedTurns: number;
   lastCompletedResult: SessionTurnResult | null;
   idleListeners: Array<(res: SessionTurnResult) => void>;
+  /** ACP only: an in-flight `session/prompt` turn. */
+  acpTurnActive?: boolean;
+  /** ACP only: assistant text accumulated from `session/update` chunks. */
+  acpTurnText?: string;
+  /** ACP only: prompts received while a turn was in flight. */
+  acpQueuedPrompts?: string[];
 }
 
 function extractTextFromAgentMessage(msg: unknown): { text: string; thinking: string; role: string } {
@@ -99,11 +105,145 @@ function extractToolOutputText(result: unknown): string {
   return JSON.stringify(result);
 }
 
+/** Flattens ACP content blocks (text, or nested content) into plain text. */
+function extractAcpContentText(content: unknown): string {
+  if (!content) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map(extractAcpContentText).filter(Boolean).join("\n");
+  }
+  if (typeof content === "object") {
+    const rec = content as Record<string, unknown>;
+    if (typeof rec.text === "string") return rec.text;
+    if (rec.content !== undefined) return extractAcpContentText(rec.content);
+  }
+  return "";
+}
+
+const TERMINAL_SESSION_STATUSES: ReadonlySet<AgentSession["status"]> = new Set([
+  "stopped",
+  "settled",
+  "archived",
+]);
+
+function isTerminalSessionStatus(status: AgentSession["status"]): boolean {
+  return TERMINAL_SESSION_STATUSES.has(status);
+}
+
+/**
+ * Environment variables an agent session may inherit from the control plane.
+ * Control-plane tokens, Caido/Burp credentials, OSINT keys (for non-recon
+ * roles), and arbitrary host secrets stay out of the agent process.
+ */
+const SESSION_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "TEMP",
+  "TMP",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "LC_MESSAGES",
+  "TZ",
+  "TERM",
+  "COLORTERM",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_RUNTIME_DIR",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "PI_CODING_AGENT_DIR",
+  // Outbound HTTP/SOCKS proxies
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  // LLM provider auth & custom endpoints
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_OAUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "OPENAI_API_KEY",
+  "OPENAI_BASE_URL",
+  "OPENAI_ORG_ID",
+  "OPENAI_ORGANIZATION",
+  "OPENAI_PROJECT",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "OPENROUTER_API_KEY",
+  "OPENROUTER_BASE_URL",
+  "GROQ_API_KEY",
+  "XAI_API_KEY",
+  "MISTRAL_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "ZAI_API_KEY",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "AZURE_OPENAI_API_KEY",
+  "AZURE_OPENAI_ENDPOINT",
+  "AZURE_OPENAI_API_VERSION",
+  "OLLAMA_HOST",
+  "OLLAMA_API_KEY",
+] as const;
+
+const NEVER_INHERIT_SESSION_ENV = new Set([
+  "RIFTOR_AUTH_TOKEN",
+  "RIFTOR_SESSION_TOKEN",
+  "RIFTOR_NODE_TOKEN",
+  "CAIDO_TOKEN",
+  "BURP_MCP_TOKEN",
+  "SHODAN_API_KEY",
+  "GITHUB_TOKEN",
+  "GITHUB_PAT",
+]);
+
+function buildSessionBaseEnv(
+  source: Record<string, string | undefined>,
+  role: AgentRole,
+  reconKeys: { shodanApiKey?: string; githubToken?: string },
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of SESSION_ENV_ALLOWLIST) {
+    const value = source[key];
+    if (typeof value === "string" && value.length > 0) env[key] = value;
+  }
+  const passthrough = source.RIFTOR_PASSTHROUGH_ENV;
+  if (typeof passthrough === "string" && passthrough.trim().length > 0) {
+    for (const rawKey of passthrough.split(",")) {
+      const key = rawKey.trim();
+      if (!key || NEVER_INHERIT_SESSION_ENV.has(key)) continue;
+      const value = source[key];
+      if (typeof value === "string" && value.length > 0) env[key] = value;
+    }
+  }
+  // OSINT credentials are only needed by the recon path. Injecting them into
+  // every session would expose them to any prompt-injected bash command.
+  if (role === "recon") {
+    if (reconKeys.shodanApiKey) env.SHODAN_API_KEY = reconKeys.shodanApiKey;
+    if (reconKeys.githubToken) env.GITHUB_TOKEN = reconKeys.githubToken;
+  }
+  return env;
+}
+
 export class SessionManager {
   private readonly runtimes = new Map<string, LiveRuntime>();
   private readonly sessionTokens = new Map<string, SessionTokenContext>();
   private readonly pendingUiToApproval = new Map<string, string>();
   private readonly budgetTurnOverrides = new Set<string>();
+  /** Sessions whose runtime was torn down; late frames from it must be ignored. */
+  private readonly retiredRuntimeSessions = new Set<string>();
   private readonly modelCache = new Map<string, { fetchedAt: number; models: AvailableModel[] }>();
   private readonly nodeDisconnectGraceMs: number;
   private readonly nodeDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -136,6 +276,7 @@ export class SessionManager {
       },
       onNodeDisconnected: (machineId) => this.handleNodeDisconnected(machineId),
       onNodeReconnected: (machineId) => this.handleNodeReconnected(machineId),
+      onSessionsReconciled: (result) => this.handleSessionsReconciled(result),
     });
   }
 
@@ -275,6 +416,65 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Runtime-level glue for `NodeHub.reconcileSessions` (after `node.hello`):
+   * - lost sessions: tear down a stale runtime, release idle waiters, expire
+   *   pending approvals, and notify browser hooks;
+   * - reattached sessions: re-adopt the live node session when this control
+   *   plane has no runtime for it (e.g. after a control-plane restart), so
+   *   incoming frames are accepted again.
+   */
+  private handleSessionsReconciled(result: NodeSessionReconciliation): void {
+    if (this.shuttingDown) return;
+
+    for (const sessionId of result.lostSessionIds) {
+      const rt = this.runtimes.get(sessionId);
+      if (rt) {
+        rt.stopped = true;
+        this.retiredRuntimeSessions.add(sessionId);
+        this.sessionTokens.delete(rt.sessionToken);
+        this.budgetTurnOverrides.delete(sessionId);
+        rt.piClient?.stop();
+        rt.acpClient?.stop();
+        this.runtimes.delete(sessionId);
+        const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
+        for (const listener of listeners) listener({ ok: false, error: "machine_offline" });
+      }
+
+      const pending = this.stores.listApprovals("pending").filter((a) => a.sessionId === sessionId);
+      for (const approval of pending) {
+        const resolved = this.stores.resolveApproval(
+          approval.id,
+          "expired",
+          "Session was lost after node reconnect",
+          undefined,
+          "System",
+        );
+        if (resolved) this.wsHub.broadcast({ type: "approval.resolved", approval: resolved });
+      }
+
+      void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
+    }
+
+    for (const sessionId of result.reattachedSessionIds) {
+      if (this.runtimes.has(sessionId)) continue;
+      const session = this.stores.getSession(sessionId);
+      if (!session || isTerminalSessionStatus(session.status)) continue;
+      this.retiredRuntimeSessions.delete(sessionId);
+      this.runtimes.set(sessionId, {
+        kind: "remote_node",
+        machineId: result.machineId,
+        // The real token lives in the node process; this control plane cannot
+        // recover it after a restart, so an empty token means nothing to revoke.
+        sessionToken: "",
+        lastTurnError: null,
+        completedTurns: 0,
+        lastCompletedResult: null,
+        idleListeners: [],
+      });
+    }
+  }
+
   setServerPort(port: number): void {
     this.actualServerPort = port;
   }
@@ -301,6 +501,7 @@ export class SessionManager {
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     rt.stopped = true;
+    this.retiredRuntimeSessions.add(sessionId);
     this.sessionTokens.delete(rt.sessionToken);
     this.budgetTurnOverrides.delete(sessionId);
     if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
@@ -455,18 +656,17 @@ export class SessionManager {
         ? `http://127.0.0.1:${remoteTunnelPort}`
         : `http://127.0.0.1:${this.actualServerPort}`;
 
-    const localEnv: Record<string, string> =
-      machine.kind === "local"
-        ? Object.fromEntries(
-            Object.entries(process.env).filter(
-              (entry): entry is [string, string] => typeof entry[1] === "string",
-            ),
-          )
-        : {};
+    const localEnv: Record<string, string> = buildSessionBaseEnv(
+      machine.kind === "local" ? process.env : {},
+      session.role,
+      { shodanApiKey: secrets.shodanApiKey, githubToken: secrets.githubToken },
+    );
 
     const injectedEnv: Record<string, string> = {
-      // Local sessions inherit this host's environment (provider keys, PATH).
-      // Remote sessions must not: their host/daemon owns HOME/PATH.
+      // Only an allowlisted subset of this host's environment reaches a local
+      // session (PATH, HOME, locale, ...). Remote sessions get none of it:
+      // their host/daemon owns HOME/PATH. Riftor, proxy and OSINT secrets are
+      // never inherited; recon keys are added for recon sessions only.
       ...localEnv,
       RIFTOR_API_URL: apiUrl,
       RIFTOR_SESSION_TOKEN: sessionToken,
@@ -475,8 +675,6 @@ export class SessionManager {
       RIFTOR_ROLE: session.role,
       RIFTOR_NOISE_PROFILE: engagement.noiseProfile,
       RIFTOR_NONCE: nonce,
-      ...(secrets.shodanApiKey ? { SHODAN_API_KEY: secrets.shodanApiKey } : {}),
-      ...(secrets.githubToken ? { GITHUB_TOKEN: secrets.githubToken } : {}),
     };
 
     if (machine.kind === "remote_daemon" && !opts.customCommand) {
@@ -519,7 +717,9 @@ export class SessionManager {
         return this.stores.getSession(session.id)!;
       } catch (err) {
         this.runtimes.delete(session.id);
+        this.retiredRuntimeSessions.add(session.id);
         this.sessionTokens.delete(sessionToken);
+        this.nodeHub.stopRemoteSession(machine.id, session.id);
         const errMsg = err instanceof Error ? err.message : String(err);
         const errored = this.stores.updateSessionState(session.id, {
           status: "error",
@@ -574,7 +774,7 @@ export class SessionManager {
       if (session.thinkingLevel) spawnArgs.push("--thinking", session.thinkingLevel);
     }
 
-    if (session.provider === "acp" && !opts.customCommand) {
+    if (session.provider === "acp") {
       const acpRt: LiveRuntime = {
         kind: "acp",
         sessionToken,
@@ -587,24 +787,52 @@ export class SessionManager {
         command: spawnCommand,
         args: spawnArgs,
         cwd: spawnCwd,
-        env: { ...process.env, ...injectedEnv },
+        env: injectedEnv,
         handlers: {
-          onNotification: (_method, params) => {
-            const text = typeof params.text === "string" ? params.text : JSON.stringify(params);
-            this.wsHub.broadcast({ type: "session.delta", sessionId: session.id, kind: "text", delta: text });
+          onNotification: (method, params) => this.handleAcpNotification(session.id, acpRt, method, params),
+          onRequest: (req) => this.handleAcpRequest(session.id, acpRt, req),
+          onStderr: (chunk) => {
+            if (!acpRt.stopped && this.runtimes.get(session.id) === acpRt) {
+              this.recordDiagnostic(session.id, chunk);
+            }
           },
-          onStderr: (chunk) => this.recordDiagnostic(session.id, chunk),
           onExit: (code) => this.handleProcessExit(session.id, acpRt, code),
         },
       });
       acpRt.acpClient = acpClient;
-      acpClient.start();
-      await acpClient.initialize(session.workdir);
+      try {
+        acpClient.start();
+        await acpClient.initialize(session.workdir);
+      } catch (err) {
+        acpRt.stopped = true;
+        acpClient.stop();
+        this.retiredRuntimeSessions.add(session.id);
+        this.sessionTokens.delete(sessionToken);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const errored = this.stores.updateSessionState(session.id, {
+          status: "error",
+          statusDetail: errMsg,
+          errorCategory: classifySessionError(errMsg),
+        })!;
+        this.wsHub.broadcast({ type: "session.updated", session: errored });
+        this.recordDiagnostic(session.id, errMsg, true);
+        throw err;
+      }
       this.runtimes.set(session.id, acpRt);
+      this.retiredRuntimeSessions.delete(session.id);
       const idleSession = this.stores.updateSessionState(session.id, { status: "idle", statusDetail: null })!;
       this.wsHub.broadcast({ type: "session.updated", session: idleSession });
       if (opts.initialPrompt) {
-        void this.sendPrompt(session.id, opts.initialPrompt);
+        // ACP prompt dispatch returns as soon as the turn is sent; its
+        // completion is handled asynchronously like a pi `agent_end` frame.
+        try {
+          await this.sendPrompt(session.id, opts.initialPrompt);
+        } catch (err) {
+          // Dispatch failed before the turn started: don't leave a live runtime
+          // behind for a session whose creation is about to fail.
+          this.teardownRuntime(session.id);
+          throw err;
+        }
       }
       return this.stores.getSession(session.id) ?? idleSession;
     }
@@ -621,7 +849,7 @@ export class SessionManager {
       command: spawnCommand,
       args: spawnArgs,
       cwd: spawnCwd,
-      env: { ...process.env, ...injectedEnv },
+      env: injectedEnv,
       handlers: {
         onFrame: (frame) => this.handlePiFrame(session.id, frame),
         onUiRequest: (req) => this.handleUiRequest(session.id, req),
@@ -631,10 +859,10 @@ export class SessionManager {
     });
     piRt.piClient = piClient;
 
-    piClient.start();
-    this.runtimes.set(session.id, piRt);
-
     try {
+      piClient.start();
+      this.runtimes.set(session.id, piRt);
+      this.retiredRuntimeSessions.delete(session.id);
       const state = await piClient.getState(12_000);
       const modelObj = state?.model as Record<string, unknown> | undefined;
       const modelName =
@@ -652,12 +880,15 @@ export class SessionManager {
         ...(thinkingLevel ? { thinkingLevel } : {}),
       })!;
       this.wsHub.broadcast({ type: "session.updated", session: ready });
-
-      if (opts.initialPrompt) {
-        await this.sendPrompt(session.id, opts.initialPrompt);
-      }
-      return this.stores.getSession(session.id)!;
     } catch (err) {
+      // A failed launch must not leave a live process, runtime entry or session
+      // token behind: Resume would no-op on the stale runtime and the agent
+      // process would keep running with a valid token.
+      piRt.stopped = true;
+      piClient.stop();
+      if (this.runtimes.get(session.id) === piRt) this.runtimes.delete(session.id);
+      this.retiredRuntimeSessions.add(session.id);
+      this.sessionTokens.delete(sessionToken);
       const errMsg = err instanceof Error ? err.message : String(err);
       const errored = this.stores.updateSessionState(session.id, {
         status: "error",
@@ -668,6 +899,11 @@ export class SessionManager {
       this.recordDiagnostic(session.id, errMsg, true);
       throw err;
     }
+
+    if (opts.initialPrompt) {
+      await this.sendPrompt(session.id, opts.initialPrompt);
+    }
+    return this.stores.getSession(session.id)!;
   }
 
   onSessionIdle(sessionId: string, cb: (result: SessionTurnResult) => void): void {
@@ -690,10 +926,17 @@ export class SessionManager {
   }
 
   private handlePiFrame(sessionId: string, frame: Record<string, unknown>): void {
+    const session = this.stores.getSession(sessionId);
+    if (!session) return;
+    // Late frames must never resurrect a terminal session (or re-notify its
+    // parent), and frames from a runtime that was already torn down are stale.
+    if (isTerminalSessionStatus(session.status)) return;
+    const rt = this.runtimes.get(sessionId);
+    if (!rt && this.retiredRuntimeSessions.has(sessionId)) return;
     const type = String(frame.type || "");
     if (type === "agent_start") {
-      const rt = this.runtimes.get(sessionId);
-      if (rt) rt.lastTurnError = null;
+      if (!rt || rt.stopped) return;
+      rt.lastTurnError = null;
       const updated = this.stores.updateSessionState(sessionId, {
         status: "working",
         statusDetail: null,
@@ -706,7 +949,6 @@ export class SessionManager {
     }
 
     if (type === "agent_end") {
-      const rt = this.runtimes.get(sessionId);
       const turnError = rt?.lastTurnError ?? null;
       if (rt) rt.lastTurnError = null;
 
@@ -715,18 +957,8 @@ export class SessionManager {
         .reverse()
         .find((m) => m.role === "assistant" && !isMeaninglessAssistantFiller(m.content));
       const latestText = latestAssistant?.content?.trim() ?? "";
-      const summary = latestText
-        ? latestText.replace(/\s+/g, " ").slice(0, 260)
-        : undefined;
 
-      const updated = this.stores.updateSessionState(sessionId, {
-        status: turnError ? "error" : "idle",
-        statusDetail: turnError,
-        errorCategory: turnError ? classifySessionError(turnError) : null,
-        ...(summary ? { summary } : {}),
-        lastActivity: turnError ? "Turn failed" : "Turn completed",
-      });
-      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+      this.finishTurn(sessionId, rt, turnError, latestText);
 
       if (rt?.piClient) {
         void rt.piClient
@@ -739,23 +971,6 @@ export class SessionManager {
             }
           })
           .catch(() => {});
-      }
-
-      if (
-        updated?.parentSessionId &&
-        !rt?.stopped &&
-        updated.status !== "settled" &&
-        updated.status !== "archived"
-      ) {
-        this.notifyParentOfChildCompletion(updated, latestText, turnError);
-      }
-
-      if (rt) {
-        const result: SessionTurnResult = turnError ? { ok: false, error: turnError } : { ok: true };
-        rt.completedTurns += 1;
-        rt.lastCompletedResult = result;
-        const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
-        for (const fn of listeners) fn(result);
       }
       return;
     }
@@ -781,7 +996,6 @@ export class SessionManager {
         const modelTag = [msgObj.provider, msgObj.model].filter(Boolean).join("/");
         const detail = errorMessage || (errorStatus ? `HTTP ${errorStatus}` : "Provider turn failed");
         const content = modelTag ? `Provider error (${modelTag}): ${detail}` : `Provider error: ${detail}`;
-        const rt = this.runtimes.get(sessionId);
         if (rt) rt.lastTurnError = content;
         const errMsg = this.stores.appendSessionMessage({
           sessionId,
@@ -836,9 +1050,286 @@ export class SessionManager {
     }
   }
 
+  /**
+   * Shared turn-completion path for every runtime kind: persists the final
+   * session state, reports to a parent orchestrator and drains idle listeners
+   * exactly once per completed turn.
+   */
+  private finishTurn(
+    sessionId: string,
+    rt: LiveRuntime | undefined,
+    turnError: string | null,
+    latestText: string,
+    activity?: string,
+  ): void {
+    const current = this.stores.getSession(sessionId);
+    // A late turn completion from a runtime that was already stopped or from a
+    // settled/archived session must not resurrect it or re-notify its parent.
+    if (!current || isTerminalSessionStatus(current.status)) return;
+
+    const summary = latestText.trim() ? latestText.replace(/\s+/g, " ").slice(0, 260) : undefined;
+    const updated = this.stores.updateSessionState(sessionId, {
+      status: turnError ? "error" : "idle",
+      statusDetail: turnError,
+      errorCategory: turnError ? classifySessionError(turnError) : null,
+      ...(summary ? { summary } : {}),
+      lastActivity: activity ?? (turnError ? "Turn failed" : "Turn completed"),
+    });
+    if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+
+    if (updated?.parentSessionId && !rt?.stopped) {
+      this.notifyParentOfChildCompletion(updated, latestText, turnError);
+    }
+
+    if (rt) {
+      const result: SessionTurnResult = turnError ? { ok: false, error: turnError } : { ok: true };
+      rt.completedTurns += 1;
+      rt.lastCompletedResult = result;
+      const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
+      for (const fn of listeners) fn(result);
+    }
+  }
+
+  private handleAcpNotification(
+    sessionId: string,
+    rt: LiveRuntime,
+    method: string,
+    params: Record<string, unknown>,
+  ): void {
+    if (rt.stopped || this.runtimes.get(sessionId) !== rt || this.retiredRuntimeSessions.has(sessionId)) return;
+    const session = this.stores.getSession(sessionId);
+    if (!session || isTerminalSessionStatus(session.status)) return;
+    if (method !== "session/update") return;
+    const update = params.update;
+    if (!update || typeof update !== "object") return;
+    const u = update as Record<string, unknown>;
+    const kind = typeof u.sessionUpdate === "string" ? u.sessionUpdate : "";
+
+    if (kind === "agent_message_chunk") {
+      const text = extractAcpContentText(u.content);
+      if (!text) return;
+      rt.acpTurnText = (rt.acpTurnText ?? "") + text;
+      this.wsHub.broadcast({ type: "session.delta", sessionId, kind: "text", delta: text });
+      return;
+    }
+
+    if (kind === "agent_thought_chunk") {
+      const text = extractAcpContentText(u.content);
+      if (text) this.wsHub.broadcast({ type: "session.delta", sessionId, kind: "thinking", delta: text });
+      return;
+    }
+
+    if (kind === "tool_call") {
+      const title =
+        typeof u.title === "string" && u.title ? u.title : typeof u.kind === "string" ? u.kind : "tool";
+      const msg = this.stores.appendSessionMessage({
+        sessionId,
+        role: "tool",
+        kind: "tool_call",
+        toolName: title,
+        toolCallId: typeof u.toolCallId === "string" ? u.toolCallId : undefined,
+        toolInput: (u.rawInput as Record<string, unknown>) ?? {},
+        content: `Running ${title}`,
+      });
+      this.wsHub.broadcast({ type: "session.message", message: msg });
+      const actUpd = this.stores.updateSessionState(sessionId, { lastActivity: `Running ${title}` });
+      if (actUpd) this.wsHub.broadcast({ type: "session.updated", session: actUpd });
+      return;
+    }
+
+    if (kind === "tool_call_update") {
+      const status = typeof u.status === "string" ? u.status : "";
+      if (status !== "completed" && status !== "failed") return;
+      const title =
+        typeof u.title === "string" && u.title ? u.title : typeof u.kind === "string" ? u.kind : "tool";
+      const output = extractAcpContentText(u.content) || title;
+      const msg = this.stores.appendSessionMessage({
+        sessionId,
+        role: "tool",
+        kind: "tool_result",
+        toolName: title,
+        toolCallId: typeof u.toolCallId === "string" ? u.toolCallId : undefined,
+        content: output.slice(0, 12000),
+        isError: status === "failed",
+      });
+      this.wsHub.broadcast({ type: "session.message", message: msg });
+    }
+  }
+
+  private handleAcpRequest(sessionId: string, rt: LiveRuntime, req: AcpServerRequest): void {
+    const client = rt.acpClient;
+    if (!client) return;
+    const session = this.stores.getSession(sessionId);
+    if (
+      rt.stopped ||
+      this.runtimes.get(sessionId) !== rt ||
+      this.retiredRuntimeSessions.has(sessionId) ||
+      !session ||
+      isTerminalSessionStatus(session.status)
+    ) {
+      if (req.method === "session/request_permission") {
+        client.respondPermission(req.id, null);
+      }
+      return;
+    }
+
+    if (req.method === "session/request_permission") {
+      this.handleAcpPermissionRequest(sessionId, rt, req);
+      return;
+    }
+
+    // The ACP client advertises no filesystem or terminal capabilities, so a
+    // compliant agent must not ask for them. If it does anyway, answer with a
+    // JSON-RPC method-not-found instead of leaving the agent waiting forever.
+    client.respondError(req.id, -32601, `Riftor ACP client does not support ${req.method}`);
+    this.recordDiagnostic(
+      sessionId,
+      `ACP agent requested unsupported method ${req.method}; replied method-not-found`,
+    );
+  }
+
+  private handleAcpPermissionRequest(sessionId: string, rt: LiveRuntime, req: AcpServerRequest): void {
+    const client = rt.acpClient;
+    if (!client) return;
+    const session = this.stores.getSession(sessionId);
+    // Never re-block a terminal session or a runtime that was torn down.
+    if (!session || isTerminalSessionStatus(session.status) || rt.stopped) {
+      client.respondPermission(req.id, null);
+      return;
+    }
+
+    const toolCall =
+      req.params.toolCall && typeof req.params.toolCall === "object"
+        ? (req.params.toolCall as Record<string, unknown>)
+        : {};
+    const rawOptions = Array.isArray(req.params.options) ? req.params.options : [];
+    const options = rawOptions
+      .filter((o): o is Record<string, unknown> => Boolean(o) && typeof o === "object")
+      .map((o) => ({
+        optionId: typeof o.optionId === "string" ? o.optionId : "",
+        name: typeof o.name === "string" ? o.name : "",
+        kind: typeof o.kind === "string" ? o.kind : "",
+      }))
+      .filter((o) => o.optionId);
+    if (options.length === 0) {
+      client.respondPermission(req.id, null);
+      this.recordDiagnostic(sessionId, "ACP permission request had no options; replied cancelled");
+      return;
+    }
+
+    const title =
+      typeof toolCall.title === "string" && toolCall.title.trim()
+        ? toolCall.title.trim()
+        : "ACP agent permission";
+    const rawInput =
+      toolCall.rawInput && typeof toolCall.rawInput === "object" ? JSON.stringify(toolCall.rawInput) : "";
+    const message = [
+      title,
+      typeof toolCall.kind === "string" ? `Tool kind: ${toolCall.kind}` : "",
+      rawInput ? `Input: ${rawInput.slice(0, 2000)}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    let kind: ApprovalKind = "agent_confirm";
+    const lower = title.toLowerCase();
+    if (lower.includes("scope") || lower.includes("unlisted")) kind = "out_of_scope";
+    else if (toolCall.kind === "execute" || lower.includes("command") || lower.includes("shell")) {
+      kind = "dangerous_command";
+    }
+
+    const approval = this.stores.createApproval({
+      engagementId: session.engagementId,
+      sessionId,
+      machineId: session.machineId,
+      kind,
+      title,
+      message,
+      details: { acp: true, acpRequestId: req.id, acpOptions: options },
+      options: options.map((o) => o.name || o.optionId),
+      rpcRequestId: `acp:${req.id}`,
+    });
+    this.pendingUiToApproval.set(approval.id, `acp:${req.id}`);
+    const blocked = this.stores.updateSessionState(sessionId, {
+      status: "blocked",
+      statusDetail: approval.title,
+      errorCategory: "approval_blocked",
+    });
+    if (blocked) this.wsHub.broadcast({ type: "session.updated", session: blocked });
+    this.wsHub.broadcast({ type: "approval.created", approval });
+  }
+
+  private startAcpTurn(sessionId: string, rt: LiveRuntime, message: string): void {
+    const client = rt.acpClient;
+    if (!client) throw new Error("Missing ACP client");
+    const turn = client.startPrompt(message);
+    rt.acpTurnActive = true;
+    rt.acpTurnText = "";
+    void turn.done
+      .then((result) => {
+        rt.acpTurnActive = false;
+        this.completeAcpTurn(sessionId, rt, result);
+      })
+      .catch((err) => {
+        rt.acpTurnActive = false;
+        this.failAcpTurn(sessionId, rt, err);
+      })
+      .finally(() => {
+        try {
+          this.drainAcpQueue(sessionId, rt);
+        } catch (err) {
+          this.failAcpTurn(sessionId, rt, err);
+        }
+      });
+  }
+
+  private completeAcpTurn(sessionId: string, rt: LiveRuntime, result: unknown): void {
+    const rec = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
+    const stopReason = typeof rec.stopReason === "string" ? rec.stopReason : undefined;
+    const text = (rt.acpTurnText ?? "").trim();
+    rt.acpTurnText = "";
+
+    if (text && !isMeaninglessAssistantFiller(text)) {
+      const msg = this.stores.appendSessionMessage({
+        sessionId,
+        role: "assistant",
+        kind: "text",
+        content: text,
+      });
+      this.wsHub.broadcast({ type: "session.message", message: msg });
+    }
+
+    if (stopReason === "refusal") {
+      this.finishTurn(sessionId, rt, "ACP agent refused the turn", text);
+    } else if (stopReason === "cancelled") {
+      this.finishTurn(sessionId, rt, null, text, "Turn cancelled");
+    } else {
+      this.finishTurn(sessionId, rt, null, text);
+    }
+  }
+
+  private failAcpTurn(sessionId: string, rt: LiveRuntime, err: unknown): void {
+    rt.acpTurnText = "";
+    const errMsg = err instanceof Error ? err.message : String(err);
+    this.recordDiagnostic(sessionId, errMsg, true);
+    this.finishTurn(sessionId, rt, errMsg, "");
+  }
+
+  private drainAcpQueue(sessionId: string, rt: LiveRuntime): void {
+    if (rt.stopped || this.runtimes.get(sessionId) !== rt) return;
+    const next = rt.acpQueuedPrompts?.shift();
+    if (next === undefined) return;
+    this.startAcpTurn(sessionId, rt, next);
+  }
+
   private handleUiRequest(sessionId: string, req: RpcUiRequestFrame): void {
     const session = this.stores.getSession(sessionId);
     if (!session) return;
+    // A stopped/settled/archived session must not be re-blocked by a late
+    // approval request, and a request from a torn-down runtime is stale.
+    if (isTerminalSessionStatus(session.status)) return;
+    const rt = this.runtimes.get(sessionId);
+    if (!rt || rt.stopped) return;
 
     if (req.method === "setStatus") {
       const updated = this.stores.updateSessionState(sessionId, { statusDetail: req.statusText ?? null });
@@ -915,6 +1406,17 @@ export class SessionManager {
     if (!existing) throw new Error(`Approval not found: ${approvalId}`);
     if (existing.status !== "pending") return existing;
 
+    const rt = this.runtimes.get(existing.sessionId);
+    const rpcReqId = existing.rpcRequestId || this.pendingUiToApproval.get(approvalId);
+    const needsRuntimeDispatch =
+      Boolean(rpcReqId) && existing.kind !== "browser_install" && existing.kind !== "budget_limit";
+
+    // Deliver to the agent *before* committing the decision: a runtime that
+    // cannot receive it must never leave a committed-but-undelivered approval.
+    if (needsRuntimeDispatch) {
+      this.dispatchApprovalToRuntime(existing, rpcReqId!, decision, rt);
+    }
+
     if (decision.approved && decision.allowHostForEngagement) {
       const rawHost = typeof existing.details?.host === "string" ? existing.details.host.trim() : "";
       // The command parser can also yield code fragments; only real destinations
@@ -946,7 +1448,6 @@ export class SessionManager {
     )!;
     this.wsHub.broadcast({ type: "approval.resolved", approval: resolved });
 
-    const rt = this.runtimes.get(existing.sessionId);
     if (existing.kind === "browser_install") {
       this.pendingUiToApproval.delete(approvalId);
       const hasLiveRt = Boolean(rt && !rt.stopped);
@@ -1006,44 +1507,136 @@ export class SessionManager {
       return resolved;
     }
 
-    const rpcReqId = existing.rpcRequestId || this.pendingUiToApproval.get(approvalId);
-    if (rpcReqId && rt) {
-      let dispatched = false;
-      if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
-        if (existing.kind === "agent_select" || existing.kind === "agent_input") {
-          if (decision.approved && decision.value !== undefined) {
-            this.nodeHub.sendRemoteUiResponse(rt.machineId, existing.sessionId, rpcReqId, { value: decision.value });
-          } else {
-            this.nodeHub.sendRemoteUiResponse(rt.machineId, existing.sessionId, rpcReqId, { cancelled: true });
-          }
-        } else {
-          this.nodeHub.sendRemoteUiResponse(rt.machineId, existing.sessionId, rpcReqId, { confirmed: decision.approved });
-        }
-        dispatched = true;
-      } else if (rt.piClient) {
-        if (existing.kind === "agent_select" || existing.kind === "agent_input") {
-          if (decision.approved && decision.value !== undefined) {
-            rt.piClient.respondUiValue(rpcReqId, decision.value);
-          } else {
-            rt.piClient.respondUiCancel(rpcReqId);
-          }
-        } else {
-          rt.piClient.respondUiConfirm(rpcReqId, decision.approved);
-        }
-        dispatched = true;
-      }
-      if (dispatched) {
-        const resumed = this.stores.updateSessionState(existing.sessionId, {
-          status: "working",
-          statusDetail: null,
-          errorCategory: null,
-          connectionWarning: null,
-        });
-        if (resumed) this.wsHub.broadcast({ type: "session.updated", session: resumed });
-      }
-    }
     this.pendingUiToApproval.delete(approvalId);
+    if (needsRuntimeDispatch) {
+      const resumed = this.stores.updateSessionState(existing.sessionId, {
+        status: "working",
+        statusDetail: null,
+        errorCategory: null,
+        connectionWarning: null,
+      });
+      if (resumed) this.wsHub.broadcast({ type: "session.updated", session: resumed });
+    }
     return resolved;
+  }
+
+  /**
+   * Delivers an approval decision to the live agent runtime. Throws without
+   * committing anything when the runtime can no longer receive it; a transient
+   * write failure leaves the approval pending so the operator can retry.
+   */
+  private dispatchApprovalToRuntime(
+    approval: ApprovalRequest,
+    rpcRequestId: string,
+    decision: { approved: boolean; value?: string },
+    rt: LiveRuntime | undefined,
+  ): void {
+    if (!rt || rt.stopped) {
+      this.failUndeliverableApproval(approval.id, approval.sessionId, "the agent runtime is no longer running");
+    }
+
+    if (rt.kind === "remote_node") {
+      const nodeHub = this.nodeHub;
+      if (!rt.machineId || !nodeHub) {
+        this.failUndeliverableApproval(approval.id, approval.sessionId, "the remote node runtime is unavailable");
+      }
+      try {
+        if (approval.kind === "agent_select" || approval.kind === "agent_input") {
+          if (decision.approved && decision.value !== undefined) {
+            nodeHub.sendRemoteUiResponse(rt.machineId, approval.sessionId, rpcRequestId, { value: decision.value });
+          } else {
+            nodeHub.sendRemoteUiResponse(rt.machineId, approval.sessionId, rpcRequestId, { cancelled: true });
+          }
+        } else {
+          nodeHub.sendRemoteUiResponse(rt.machineId, approval.sessionId, rpcRequestId, {
+            confirmed: decision.approved,
+          });
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Approval ${approval.id} is still pending: it could not be delivered to the agent (${errMsg}). Retry once the node is back online.`,
+        );
+      }
+      return;
+    }
+
+    if (rt.kind === "acp") {
+      const acpClient = rt.acpClient;
+      if (!acpClient || acpClient.isClosed) {
+        this.failUndeliverableApproval(approval.id, approval.sessionId, "the ACP agent process has exited");
+      }
+      const acpOptions = Array.isArray(approval.details?.acpOptions)
+        ? (approval.details.acpOptions as Array<Record<string, unknown>>)
+            .map((o) => ({
+              optionId: typeof o.optionId === "string" ? o.optionId : "",
+              name: typeof o.name === "string" ? o.name : "",
+              kind: typeof o.kind === "string" ? o.kind : "",
+            }))
+            .filter((o) => o.optionId)
+        : [];
+      const rawId = approval.details?.acpRequestId;
+      const requestId =
+        typeof rawId === "number" || typeof rawId === "string"
+          ? rawId
+          : rpcRequestId.replace(/^acp:/, "");
+      const optionId = chooseAcpOption(acpOptions, decision.approved);
+      if (!acpClient.respondPermission(requestId, optionId ?? null)) {
+        this.failUndeliverableApproval(
+          approval.id,
+          approval.sessionId,
+          "the ACP agent process is no longer accepting input",
+        );
+      }
+      return;
+    }
+
+    const piClient = rt.piClient;
+    if (!piClient) {
+      this.failUndeliverableApproval(approval.id, approval.sessionId, "the agent RPC client is unavailable");
+    }
+    if (piClient.isClosed) {
+      this.failUndeliverableApproval(approval.id, approval.sessionId, "the agent RPC process has exited");
+    }
+    try {
+      if (approval.kind === "agent_select" || approval.kind === "agent_input") {
+        if (decision.approved && decision.value !== undefined) {
+          piClient.respondUiValue(rpcRequestId, decision.value);
+        } else {
+          piClient.respondUiCancel(rpcRequestId);
+        }
+      } else {
+        piClient.respondUiConfirm(rpcRequestId, decision.approved);
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Approval ${approval.id} is still pending: it could not be delivered to the agent (${errMsg}). Retry after reconnecting.`,
+      );
+    }
+  }
+
+  /**
+   * Marks an approval that can never be delivered as failed (expired) and
+   * releases the session from its approval block so it is not stranded.
+   */
+  private failUndeliverableApproval(approvalId: string, sessionId: string, reason: string): never {
+    const failed = this.stores.resolveApproval(approvalId, "expired", `Delivery to agent failed: ${reason}`);
+    if (failed) this.wsHub.broadcast({ type: "approval.resolved", approval: failed });
+    this.pendingUiToApproval.delete(approvalId);
+
+    const ses = this.stores.getSession(sessionId);
+    if (ses && (ses.status === "blocked" || ses.errorCategory === "approval_blocked")) {
+      const unblocked = this.stores.updateSessionState(sessionId, {
+        status: "error",
+        statusDetail: `Approval could not be delivered to the agent: ${reason}`,
+        errorCategory: classifySessionError(reason),
+        lastActivity: "Approval delivery failed",
+      });
+      if (unblocked) this.wsHub.broadcast({ type: "session.updated", session: unblocked });
+    }
+
+    throw new Error(`Approval ${approvalId} could not be delivered to the agent: ${reason}`);
   }
 
   private recordDiagnostic(sessionId: string, text: string, isError = false): void {
@@ -1066,6 +1659,7 @@ export class SessionManager {
     if (activeRt && activeRt !== exitedRt) return;
 
     if (activeRt === exitedRt) {
+      this.retiredRuntimeSessions.add(sessionId);
       this.sessionTokens.delete(exitedRt.sessionToken);
       this.budgetTurnOverrides.delete(sessionId);
       const listeners = exitedRt.idleListeners.splice(0, exitedRt.idleListeners.length);
@@ -1188,29 +1782,20 @@ export class SessionManager {
     if (working) this.wsHub.broadcast({ type: "session.updated", session: working });
 
     if (rt.kind === "acp" && rt.acpClient) {
+      // ACP turns are long-lived requests. Dispatch and let the turn's
+      // completion drive idle listeners exactly like a pi `agent_end` frame;
+      // only dispatch failures are thrown back to the caller.
+      if (rt.acpTurnActive) {
+        rt.acpQueuedPrompts ??= [];
+        rt.acpQueuedPrompts.push(message);
+        return { dispatched: true };
+      }
       try {
-        const result = await rt.acpClient.prompt(message);
-        const text = typeof result === "string" ? result : JSON.stringify(result);
-        if (!isMeaninglessAssistantFiller(text)) {
-          const msg = this.stores.appendSessionMessage({
-            sessionId,
-            role: "assistant",
-            kind: "text",
-            content: text,
-          });
-          this.wsHub.broadcast({ type: "session.message", message: msg });
-        }
-        const idle = this.stores.updateSessionState(sessionId, { status: "idle", errorCategory: null });
-        if (idle) this.wsHub.broadcast({ type: "session.updated", session: idle });
+        this.startAcpTurn(sessionId, rt, message);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         this.recordDiagnostic(sessionId, errMsg, true);
-        const errored = this.stores.updateSessionState(sessionId, {
-          status: "error",
-          statusDetail: errMsg,
-          errorCategory: classifySessionError(errMsg),
-        });
-        if (errored) this.wsHub.broadcast({ type: "session.updated", session: errored });
+        this.finishTurn(sessionId, rt, errMsg, "");
         throw err;
       }
       return { dispatched: true };
@@ -1308,8 +1893,44 @@ export class SessionManager {
       await this.nodeHub.abortRemoteSession(rt.machineId, sessionId);
       return;
     }
+    if (rt.kind === "acp") {
+      this.abortAcpSession(sessionId, rt);
+      return;
+    }
     if (!rt.piClient) return;
     await rt.piClient.abort();
+  }
+
+  private abortAcpSession(sessionId: string, rt: LiveRuntime): void {
+    const current = this.stores.getSession(sessionId);
+    const wasApprovalBlocked =
+      current?.status === "blocked" && current.errorCategory === "approval_blocked";
+
+    // Expire permission gates first: an agent waiting for a permission
+    // response may otherwise ignore the cancel and stay blocked forever.
+    for (const approval of this.stores.listApprovals("pending")) {
+      if (approval.sessionId !== sessionId || approval.details?.acp !== true) continue;
+      const rawId = approval.details?.acpRequestId;
+      const requestId =
+        typeof rawId === "number" || typeof rawId === "string"
+          ? rawId
+          : approval.rpcRequestId?.replace(/^acp:/, "");
+      if (requestId !== undefined) rt.acpClient?.respondPermission(requestId, null);
+      const expired = this.stores.resolveApproval(approval.id, "expired", "Session aborted");
+      if (expired) this.wsHub.broadcast({ type: "approval.resolved", approval: expired });
+      this.pendingUiToApproval.delete(approval.id);
+    }
+
+    rt.acpClient?.cancel();
+
+    if (wasApprovalBlocked) {
+      const updated = this.stores.updateSessionState(sessionId, {
+        status: "working",
+        statusDetail: "Aborting turn…",
+        errorCategory: null,
+      });
+      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+    }
   }
 
   async listModels(sessionId: string): Promise<AvailableModel[]> {
@@ -1383,7 +2004,11 @@ export class SessionManager {
       args = sshLaunch.args;
     }
 
-    const client = new PiRpcClient({ command, args });
+    const client = new PiRpcClient({
+      command,
+      args,
+      ...(machine.kind === "local" ? { env: buildSessionBaseEnv(process.env, "tester", {}) } : {}),
+    });
     client.start();
     try {
       const raw = await client.getAvailableModels(10_000);
@@ -1689,6 +2314,25 @@ export class SessionManager {
       this.stopSession(id);
     }
   }
+}
+
+/**
+ * Maps an approval decision onto one of the ACP permission options.
+ * Returns undefined when no option matches (caller replies "cancelled").
+ */
+function chooseAcpOption(
+  options: Array<{ optionId: string; name: string; kind: string }>,
+  approved: boolean,
+): string | undefined {
+  const preferredKinds = approved
+    ? ["allow_once", "allow_always"]
+    : ["reject_once", "reject_always"];
+  for (const kind of preferredKinds) {
+    const match = options.find((o) => o.kind === kind);
+    if (match) return match.optionId;
+  }
+  const fallback = approved ? /allow|approv|accept/i : /reject|deny|declin/i;
+  return options.find((o) => fallback.test(o.kind) || fallback.test(o.name))?.optionId;
 }
 
 function normalizeAvailableModels(raw: Array<Record<string, unknown>>): AvailableModel[] {
