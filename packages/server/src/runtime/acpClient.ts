@@ -1,5 +1,13 @@
+export interface AcpServerRequest {
+  id: string | number;
+  method: string;
+  params: Record<string, unknown>;
+}
+
 export interface AcpHandlers {
   onNotification?: (method: string, params: Record<string, unknown>) => void;
+  /** Agent-initiated JSON-RPC requests (permission prompts, fs/terminal calls). */
+  onRequest?: (req: AcpServerRequest) => void;
   onStderr?: (chunk: string) => void;
   onExit?: (code: number | null) => void;
 }
@@ -15,11 +23,15 @@ export interface AcpSpawnOptions {
 interface PendingRpc {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 /**
  * Lightweight JSON-RPC 2.0 stdio adapter for generic ACP agents (`omp --mode acp`, etc.).
+ *
+ * Handles both directions of the protocol: client→agent requests, and
+ * agent→client requests (e.g. `session/request_permission`) which must be
+ * answered via `respond`/`respondError` or the agent waits forever.
  */
 export class AcpClient {
   private proc: ReturnType<typeof Bun.spawn> | null = null;
@@ -29,6 +41,11 @@ export class AcpClient {
   public sessionId: string | null = null;
 
   constructor(private readonly opts: AcpSpawnOptions) {}
+
+  /** True once the process exited or `stop()` was called; stdin is no longer writable. */
+  get isClosed(): boolean {
+    return this.closed || !this.proc;
+  }
 
   start(): void {
     if (this.proc) return;
@@ -45,7 +62,7 @@ export class AcpClient {
     void proc.exited.then((code) => {
       this.closed = true;
       for (const [, p] of this.pending) {
-        clearTimeout(p.timer);
+        if (p.timer) clearTimeout(p.timer);
         p.reject(new Error(`ACP process exited with code ${code}`));
       }
       this.pending.clear();
@@ -68,29 +85,49 @@ export class AcpClient {
         for (const raw of lines) {
           const line = raw.replace(/\r$/, "").trim();
           if (!line) continue;
+          let msg: Record<string, unknown>;
           try {
-            const msg = JSON.parse(line) as Record<string, unknown>;
-            if (typeof msg.id === "number" && (msg.result !== undefined || msg.error !== undefined)) {
-              const p = this.pending.get(msg.id);
-              if (p) {
-                clearTimeout(p.timer);
-                this.pending.delete(msg.id);
-                if (msg.error) {
-                  p.reject(new Error(JSON.stringify(msg.error)));
-                } else {
-                  p.resolve(msg.result);
-                }
-              }
-            } else if (typeof msg.method === "string") {
-              this.opts.handlers?.onNotification?.(msg.method, (msg.params as Record<string, unknown>) ?? {});
-            }
+            msg = JSON.parse(line) as Record<string, unknown>;
           } catch {
             this.opts.handlers?.onStderr?.(`[acp non-json] ${line}`);
+            continue;
+          }
+          try {
+            this.handleMessage(msg);
+          } catch (err) {
+            this.opts.handlers?.onStderr?.(`[acp handler error] ${String(err)}`);
           }
         }
       }
     } catch (err) {
       this.opts.handlers?.onStderr?.(String(err));
+    }
+  }
+
+  private handleMessage(msg: Record<string, unknown>): void {
+    const hasId = typeof msg.id === "number" || typeof msg.id === "string";
+    // Response to a request we sent.
+    if (hasId && (msg.result !== undefined || msg.error !== undefined)) {
+      const p = typeof msg.id === "number" ? this.pending.get(msg.id) : undefined;
+      if (p) {
+        if (p.timer) clearTimeout(p.timer);
+        this.pending.delete(msg.id as number);
+        if (msg.error) {
+          p.reject(new Error(JSON.stringify(msg.error)));
+        } else {
+          p.resolve(msg.result);
+        }
+      }
+      return;
+    }
+
+    if (typeof msg.method !== "string") return;
+    const params = (msg.params as Record<string, unknown>) ?? {};
+    if (hasId) {
+      // Agent-initiated request: it expects a response with the same id.
+      this.opts.handlers?.onRequest?.({ id: msg.id as string | number, method: msg.method, params });
+    } else {
+      this.opts.handlers?.onNotification?.(msg.method, params);
     }
   }
 
@@ -110,25 +147,42 @@ export class AcpClient {
     }
   }
 
-  request<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+  private sendRequest<T>(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): { id: number; done: Promise<T> } {
     const stdin = this.proc?.stdin;
     if (this.closed || !stdin || typeof stdin === "number") {
-      return Promise.reject(new Error("ACP stdin is closed"));
+      throw new Error("ACP stdin is closed");
     }
     const id = this.nextId++;
     const payload = { jsonrpc: "2.0", id, method, params };
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`ACP ${method} timed out`));
-      }, timeoutMs);
+    try {
+      stdin.write(`${JSON.stringify(payload)}\n`);
+    } catch (err) {
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = new Promise<T>((resolve, reject) => {
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          this.pending.delete(id);
+          reject(new Error(`ACP ${method} timed out`));
+        }, timeoutMs);
+      }
       this.pending.set(id, {
         resolve: (v) => resolve(v as T),
         reject,
         timer,
       });
-      stdin.write(`${JSON.stringify(payload)}\n`);
     });
+    return { id, done };
+  }
+
+  request<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+    return this.sendRequest<T>(method, params, timeoutMs).done;
   }
 
   async initialize(cwd: string): Promise<void> {
@@ -146,20 +200,78 @@ export class AcpClient {
     }
   }
 
-  async prompt(text: string): Promise<unknown> {
+  /**
+   * Dispatches a prompt turn and returns immediately with the turn's
+   * completion promise. `session/prompt` only resolves when the agent finishes
+   * the turn, so callers that need dispatch semantics (like pi's RPC prompt)
+   * should not await `done` inline.
+   */
+  startPrompt(text: string): { id: number; done: Promise<unknown> } {
     if (!this.sessionId) throw new Error("ACP session not initialized");
-    return await this.request(
+    // No timeout: a turn can legitimately run for a long time (or wait on an
+    // approval); it is bounded by `cancel()` or process exit instead.
+    return this.sendRequest(
       "session/prompt",
       {
         sessionId: this.sessionId,
         prompt: [{ type: "text", text }],
       },
-      120_000,
+      0,
     );
+  }
+
+  async prompt(text: string): Promise<unknown> {
+    return await this.startPrompt(text).done;
+  }
+
+  /** Cancels the in-flight turn (`session/cancel` notification per ACP). */
+  cancel(): boolean {
+    if (!this.sessionId) return false;
+    return this.writeMessage({
+      jsonrpc: "2.0",
+      method: "session/cancel",
+      params: { sessionId: this.sessionId },
+    });
+  }
+
+  /** Answers an agent-initiated request. Returns false when stdin is gone. */
+  respond(id: string | number, result: unknown): boolean {
+    return this.writeMessage({ jsonrpc: "2.0", id, result });
+  }
+
+  /** Answers an agent-initiated request with a JSON-RPC error. */
+  respondError(id: string | number, code: number, message: string): boolean {
+    return this.writeMessage({ jsonrpc: "2.0", id, error: { code, message } });
+  }
+
+  /**
+   * Answers `session/request_permission`. Passing `null` selects the ACP
+   * "cancelled" outcome (used when the operator denies or the session aborts).
+   */
+  respondPermission(id: string | number, optionId: string | null): boolean {
+    return optionId
+      ? this.respond(id, { outcome: { outcome: "selected", optionId } })
+      : this.respond(id, { outcome: { outcome: "cancelled" } });
+  }
+
+  private writeMessage(payload: Record<string, unknown>): boolean {
+    const stdin = this.proc?.stdin;
+    if (this.closed || !stdin || typeof stdin === "number") return false;
+    try {
+      stdin.write(`${JSON.stringify(payload)}\n`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   stop(): void {
     this.closed = true;
+    for (const [, p] of this.pending) {
+      if (p.timer) clearTimeout(p.timer);
+      p.reject(new Error("ACP client stopped"));
+    }
+    this.pending.clear();
     try {
       this.proc?.kill();
     } catch {

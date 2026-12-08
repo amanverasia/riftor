@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname as osHostname } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,8 @@ export interface NodeDaemonOptions {
   workdir?: string;
   machineId?: string;
   heartbeatMs?: number;
+  /** Cap on frames buffered for replay while the control plane socket is down. */
+  maxQueuedFrames?: number;
   browserManagerOptions?: Partial<BrowserManagerOptions>;
 }
 
@@ -31,6 +34,135 @@ export interface NodeDaemonHandle {
 interface PersistedNodeIdentity {
   machineId?: string;
   name?: string;
+}
+
+/** Pure liveness frames are regenerated after reconnect and must not be replayed. */
+const NON_QUEUEABLE_FRAME_TYPES: ReadonlySet<NodeToControlFrame["type"]> = new Set([
+  "node.hello",
+  "node.heartbeat",
+]);
+
+/**
+ * Streaming deltas are superseded by the next full message snapshot, so
+ * replaying them after a reconnect only wastes the bounded buffer.
+ */
+export function isReplayableSessionFrame(frame: Record<string, unknown>): boolean {
+  return String(frame.type ?? "") !== "message_update";
+}
+
+function nodeFramePriority(frame: NodeToControlFrame): number {
+  switch (frame.type) {
+    case "node.session.ui_request":
+    case "node.session.started":
+    case "node.session.exit":
+    case "node.rpc.result":
+      return 10;
+    case "node.session.frame":
+    case "node.session.stderr":
+    case "node.browser.status":
+    case "node.extension.status":
+    case "node.warning":
+      return 5;
+    default:
+      return 1;
+  }
+}
+
+export interface DroppedNodeFrames {
+  /** Live (non-replayable) frames lost per session, e.g. streaming deltas. */
+  liveBySession: Record<string, number>;
+  /** Replayable frames evicted from the bounded queue per session. */
+  queuedBySession: Record<string, number>;
+  /** Frames with no session scope that were dropped (browser frames, warnings). */
+  machine: number;
+}
+
+/**
+ * Bounded replay buffer for frames the node produced while its WebSocket was
+ * down. Critical control frames (approvals, turn exits, RPC results) outrank
+ * streaming/state frames and are the last to be evicted.
+ */
+export class BoundedNodeFrameQueue {
+  private entries: Array<{ frame: NodeToControlFrame; priority: number }> = [];
+  private readonly droppedLiveBySession = new Map<string, number>();
+  private readonly droppedQueuedBySession = new Map<string, number>();
+  private droppedMachine = 0;
+
+  constructor(private readonly limit = 256) {
+    if (!Number.isFinite(limit) || limit < 1) {
+      throw new Error("BoundedNodeFrameQueue limit must be a positive number");
+    }
+  }
+
+  get size(): number {
+    return this.entries.length;
+  }
+
+  push(frame: NodeToControlFrame): boolean {
+    if (NON_QUEUEABLE_FRAME_TYPES.has(frame.type)) return false;
+
+    if (frame.type === "node.session.frame" && !isReplayableSessionFrame(frame.frame)) {
+      this.bump(this.droppedLiveBySession, frame.sessionId);
+      return false;
+    }
+    if (frame.type === "node.browser.frame") {
+      this.droppedMachine += 1;
+      return false;
+    }
+
+    const priority = nodeFramePriority(frame);
+    if (this.entries.length >= this.limit) {
+      // Evict the lowest-priority queued frame (oldest wins ties); if nothing
+      // is less important than the incoming frame, drop the incoming one.
+      let evictIndex = -1;
+      for (let i = 0; i < this.entries.length; i += 1) {
+        const candidate = this.entries[i]!;
+        if (candidate.priority > priority) continue;
+        if (evictIndex === -1 || candidate.priority < this.entries[evictIndex]!.priority) {
+          evictIndex = i;
+        }
+      }
+      if (evictIndex === -1) {
+        this.noteQueuedDrop(frame);
+        return false;
+      }
+      const [evicted] = this.entries.splice(evictIndex, 1);
+      if (evicted) this.noteQueuedDrop(evicted.frame);
+    }
+
+    this.entries.push({ frame, priority });
+    return true;
+  }
+
+  drain(): NodeToControlFrame[] {
+    const frames = this.entries.map((entry) => entry.frame);
+    this.entries = [];
+    return frames;
+  }
+
+  takeDropped(): DroppedNodeFrames {
+    const dropped: DroppedNodeFrames = {
+      liveBySession: Object.fromEntries(this.droppedLiveBySession),
+      queuedBySession: Object.fromEntries(this.droppedQueuedBySession),
+      machine: this.droppedMachine,
+    };
+    this.droppedLiveBySession.clear();
+    this.droppedQueuedBySession.clear();
+    this.droppedMachine = 0;
+    return dropped;
+  }
+
+  private noteQueuedDrop(frame: NodeToControlFrame): void {
+    if ("sessionId" in frame && typeof frame.sessionId === "string") {
+      this.bump(this.droppedQueuedBySession, frame.sessionId);
+    } else {
+      this.droppedMachine += 1;
+    }
+  }
+
+  private bump(map: Map<string, number>, key: string): void {
+    map.set(key, (map.get(key) ?? 0) + 1);
+  }
 }
 
 function toHttpAndWsUrls(rawUrl: string): { httpUrl: string; wsBase: string } {
@@ -78,9 +210,51 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   const connectedWaiters: Array<{ resolve: (id: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }> = [];
 
+  /**
+   * Sends to the live socket, or buffers for replay when it is down. The queue
+   * is bounded and prioritizes control frames over streaming state.
+   */
+  const outboundQueue = new BoundedNodeFrameQueue(opts.maxQueuedFrames ?? 256);
+
   const sendNodeFrame = (frame: NodeToControlFrame) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(frame));
+      try {
+        ws.send(JSON.stringify(frame));
+        return;
+      } catch {
+        // Socket died mid-send: buffer instead of losing the frame.
+      }
+    }
+    outboundQueue.push(frame);
+  };
+
+  const flushOutboundQueue = () => {
+    for (const frame of outboundQueue.drain()) {
+      sendNodeFrame(frame);
+    }
+    const dropped = outboundQueue.takeDropped();
+    for (const [sessionId, count] of Object.entries(dropped.liveBySession)) {
+      sendNodeFrame({
+        type: "node.session.stderr",
+        sessionId,
+        chunk: `[riftor-node] Control plane was disconnected: ${count} live update(s) were dropped. Final turn and message state are replayed on reconnect.`,
+      });
+    }
+    for (const [sessionId, count] of Object.entries(dropped.queuedBySession)) {
+      sendNodeFrame({
+        type: "node.session.stderr",
+        sessionId,
+        chunk: `[riftor-node] Replay buffer limit reached: ${count} queued frame(s) for this session were dropped.`,
+      });
+    }
+    if (dropped.machine > 0) {
+      sendNodeFrame({
+        type: "node.warning",
+        warning: {
+          code: "frame_replay_overflow",
+          message: `${dropped.machine} node/browser frame(s) were dropped while the control plane was disconnected (replay buffer limit).`,
+        },
+      });
     }
   };
 
@@ -107,7 +281,38 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       browserManager.setMachineId(frame.machineId);
       writeFileSync(statePath, JSON.stringify({ machineId, name: nodeName }, null, 2), { mode: 0o600 });
       if (frame.extensionBundleSource) {
-        writeFileSync(extPath, frame.extensionBundleSource, "utf8");
+        const actualHash = createHash("sha256").update(frame.extensionBundleSource, "utf8").digest("hex");
+        const expectedHash = frame.extensionHash;
+        if (expectedHash && expectedHash !== actualHash) {
+          const detail =
+            `Extension bundle hash mismatch (expected ${expectedHash.slice(0, 12)}…, got ` +
+            `${actualHash.slice(0, 12)}…) — refused to overwrite ${extPath}.`;
+          console.error(`[riftor-node] ${detail}`);
+          sendNodeFrame({
+            type: "node.extension.status",
+            status: { ok: false, expectedHash, actualHash, written: false, detail },
+          });
+        } else {
+          try {
+            writeFileSync(extPath, frame.extensionBundleSource, "utf8");
+            sendNodeFrame({
+              type: "node.extension.status",
+              status: { ok: true, expectedHash, actualHash, written: true },
+            });
+          } catch (err) {
+            const detail = `Could not write ${extPath}: ${err instanceof Error ? err.message : String(err)}`;
+            console.error(`[riftor-node] ${detail}`);
+            sendNodeFrame({
+              type: "node.extension.status",
+              status: { ok: false, expectedHash, actualHash, written: false, detail },
+            });
+          }
+        }
+      } else {
+        sendNodeFrame({
+          type: "node.extension.status",
+          status: { ok: true, written: false, detail: "Control plane did not provide an extension bundle." },
+        });
       }
       backoffMs = 1_000;
       const pending = connectedWaiters.splice(0, connectedWaiters.length);
@@ -426,6 +631,8 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
             nodeVersion: "1.6.0",
           },
         });
+        // Replay control/state frames produced while the socket was down.
+        flushOutboundQueue();
       };
 
       sock.onmessage = (ev) => {
