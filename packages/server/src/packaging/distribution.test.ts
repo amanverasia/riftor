@@ -21,11 +21,11 @@ const FORMULA_PATH = join(REPO_ROOT, "Formula/riftor.rb");
 const INSTALL_SH_PATH = join(REPO_ROOT, "install.sh");
 const INSTALL_MJS_PATH = join(REPO_ROOT, "scripts/riftor-install.mjs");
 
-const V140_CHECKSUMS = {
-  "riftor-darwin-arm64.tar.gz": "4427e6f97cd0ed9b1a24f38aa014b54dd5e851a7a170d38b12c43e8a8bf7ad1e",
-  "riftor-darwin-x64.tar.gz": "0043ba7b5a7d8cd5a72bef3d2e152722ca22b6269024a51532ff1d7e977f3fa9",
-  "riftor-linux-arm64.tar.gz": "a1f3063886554c3cd83a10e67323d5845e857f15a8881c83e9f2b43dda128bb8",
-  "riftor-linux-x64.tar.gz": "0fd5be5f07e491599cc5b171a315711a6f8538707fdd705c8e1583a718421e62",
+const V150_CHECKSUMS = {
+  "riftor-darwin-arm64.tar.gz": "636cef6e92505ff2bf77b5580c1d30823e2b4b79a37d13fd0ee015dc39cf8297",
+  "riftor-darwin-x64.tar.gz": "ad0fc12bf126dfdbe3f14742d865121382aab21fd49b2453b13bd8b1f27e0b94",
+  "riftor-linux-arm64.tar.gz": "4eb1722e097eda28293280478c8466186e6e558aaa459afccc391d5bfedf7ee2",
+  "riftor-linux-x64.tar.gz": "416f584884b22fd498980677389f4fa4765b1662198dfd079f475913e94b23c4",
 } as const;
 
 const tempDirs: string[] = [];
@@ -136,13 +136,13 @@ afterAll(() => {
 test("parseSha256Sums handles standard formats, normalization, and validation errors", () => {
   const parsed = parseSha256Sums(`
 # Comment line
-${V140_CHECKSUMS["riftor-darwin-arm64.tar.gz"].toUpperCase()}  ./riftor-darwin-arm64.tar.gz
-${V140_CHECKSUMS["riftor-darwin-x64.tar.gz"]} *dist/riftor-darwin-x64.tar.gz
-${V140_CHECKSUMS["riftor-linux-arm64.tar.gz"]}  riftor-linux-arm64.tar.gz
-${V140_CHECKSUMS["riftor-linux-x64.tar.gz"]}  riftor-linux-x64.tar.gz
+${V150_CHECKSUMS["riftor-darwin-arm64.tar.gz"].toUpperCase()}  ./riftor-darwin-arm64.tar.gz
+${V150_CHECKSUMS["riftor-darwin-x64.tar.gz"]} *dist/riftor-darwin-x64.tar.gz
+${V150_CHECKSUMS["riftor-linux-arm64.tar.gz"]}  riftor-linux-arm64.tar.gz
+${V150_CHECKSUMS["riftor-linux-x64.tar.gz"]}  riftor-linux-x64.tar.gz
 `);
 
-  expect(parsed).toEqual(V140_CHECKSUMS);
+  expect(parsed).toEqual(V150_CHECKSUMS);
   expect(() => parseSha256Sums("not-a-valid-hash  riftor-linux-x64.tar.gz")).toThrow();
   expect(() => parseSha256Sums(`${"a".repeat(63)}  riftor-linux-x64.tar.gz`)).toThrow();
   expect(() =>
@@ -154,18 +154,18 @@ ${V140_CHECKSUMS["riftor-linux-x64.tar.gz"]}  riftor-linux-x64.tar.gz
 
 test("renderHomebrewFormula validates targets/hashes and matches committed Formula/riftor.rb", () => {
   const rendered = renderHomebrewFormula({
-    version: "v1.4.0",
+    version: "v1.5.0",
     repo: "amanverasia/riftor",
-    checksums: { ...V140_CHECKSUMS },
+    checksums: { ...V150_CHECKSUMS },
   });
 
   const committed = readFileSync(FORMULA_PATH, "utf8");
   expect(rendered).toBe(committed);
   expect(
     renderHomebrewFormula({
-      version: "1.4.0",
+      version: "1.5.0",
       repo: "amanverasia/riftor",
-      checksums: { ...V140_CHECKSUMS },
+      checksums: { ...V150_CHECKSUMS },
     }),
   ).toBe(committed);
   expect(rendered).toContain('libexec.install "riftor", "riftor-extension.mjs", "web-dist"');
@@ -176,18 +176,18 @@ test("renderHomebrewFormula validates targets/hashes and matches committed Formu
 
   expect(() =>
     renderHomebrewFormula({
-      version: "1.4.0",
+      version: "1.5.0",
       checksums: {
-        "riftor-darwin-arm64.tar.gz": V140_CHECKSUMS["riftor-darwin-arm64.tar.gz"],
+        "riftor-darwin-arm64.tar.gz": V150_CHECKSUMS["riftor-darwin-arm64.tar.gz"],
       },
     }),
   ).toThrow();
 
   expect(() =>
     renderHomebrewFormula({
-      version: "1.4.0",
+      version: "1.5.0",
       checksums: {
-        ...V140_CHECKSUMS,
+        ...V150_CHECKSUMS,
         "riftor-linux-x64.tar.gz": "deadbeef",
       },
     }),
@@ -196,7 +196,7 @@ test("renderHomebrewFormula validates targets/hashes and matches committed Formu
   expect(() =>
     renderHomebrewFormula({
       version: "not-semver",
-      checksums: { ...V140_CHECKSUMS },
+      checksums: { ...V150_CHECKSUMS },
     }),
   ).toThrow();
 
