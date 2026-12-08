@@ -15,7 +15,7 @@ Read these alongside this file before making architectural changes:
 
 | Package | Path | Responsibility |
 | --- | --- | --- |
-| `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types (`engagement.ts`, `session.ts`, `protocol.ts`, `access.ts`, `approval.ts`, `machine.ts`, `nodeProtocol.ts`), 67-item OWASP checklist, and boundary-anchored scope matcher (`scopeMatcher.ts`). |
+| `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types (`engagement.ts`, `session.ts`, `protocol.ts`, `access.ts`, `approval.ts`, `machine.ts`, `nodeProtocol.ts`), 140-item OWASP & business-logic methodology checklist, and boundary-anchored scope matcher (`scopeMatcher.ts`). |
 | `@riftor/extension` | `packages/extension/` | Single-file, **zero-dependency** ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. |
 | `@riftor/server` | `packages/server/` | `Bun.serve` Control Plane, SQLite WAL persistence & SHA-256 evidence chain (`db/`), `PiRpcClient`, `AcpClient`, `NodeHub`/`NodeDaemon`, SSH fallback, `SessionManager`, `EngagementOrchestrator`, report & redaction engine (`security/`), Caido client, and `/mcp` JSON-RPC 2.0 server. |
 | `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `tailscale`, `share`, `node`, `engagements`, `machines`, `attach`, `approvals`). |
