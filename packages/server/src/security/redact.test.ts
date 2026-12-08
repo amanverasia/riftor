@@ -132,6 +132,20 @@ test("redacts POSIX roots anywhere, Windows drives, UNC shares and file URLs wit
     "ssh://cache.internal:6379/0",
     "https://user@target.test/admin",
     "design=modern layout",
+    "GET /users/123/profile HTTP/1.1",
+    "GET /home/dashboard HTTP/1.1",
+    "GET /app/v1/orders HTTP/1.1",
+    "GET /data/export HTTP/1.1",
+    "GET /login.php HTTP/1.1",
+    "GET /.env HTTP/1.1",
+    "GET /.git/config HTTP/1.1",
+    "GET /robots.txt HTTP/1.1",
+    "GET /api/v1/users.json HTTP/1.1",
+    '{"redirect":"/users/dashboard","script":"/assets/app.js","endpoint":"/api/v1/orders.json"}',
+    "Location: /home/welcome",
+    "Path: " + ["/api/v1/accounts", "1234567890", "ProfileViews"].join("/"),
+    "Commit: " + ["01234567", "89abcdef", "ABCDEF01", "23456789", "abcdef01"].join(""),
+    "Found exposed /etc/passwd via LFI",
   ];
   const redactor = new ReportRedactor();
   const sanitized = redactor.redact(positives.map(([value]) => value));

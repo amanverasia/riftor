@@ -40,26 +40,36 @@ function cookieValues(header: string): string[] {
 }
 
 /**
- * POSIX roots and shapes that identify a filesystem path rather than an HTTP route.
- * `/api/v1/orders` and `/admin` stay readable; `/tmp/loot`, `/root/.ssh/id_rsa` and
- * `/srv/loot/creds.txt` do not.
+ * Case-sensitive macOS roots and exact lowercase POSIX OS/operator roots that
+ * identify a local filesystem path rather than an HTTP route.
  */
-const LOCAL_PATH_ROOTS = new Set([
-  "users", "home", "root", "tmp", "var", "private", "volumes", "mnt", "media",
-  "opt", "srv", "etc", "usr", "bin", "sbin", "lib", "lib32", "lib64", "proc",
-  "sys", "dev", "run", "snap", "data", "workspace", "workspaces", "app", "code",
-  "build", "builds", "git", "source", "src", "loot",
-]);
+const CASE_SENSITIVE_LOCAL_ROOTS = new Set(["Users", "Volumes", "Library", "Applications"]);
+const POSIX_LOCAL_ROOTS = new Set(["home", "root", "tmp", "private", "var", "mnt", "media", "srv", "opt"]);
 
-function isLikelyLocalPath(value: string): boolean {
+const HTTP_REQUEST_LINE_RE = /\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)\s+$/;
+const HTTP_URL_HEADER_RE = /\b(?:location|referer|origin|x-original-url|x-rewrite-url)\s*:\s*$/i;
+
+function isLikelyLocalPath(value: string, text: string, index: number): boolean {
   // file:// URLs, Windows drive paths and UNC shares are always local paths.
   if (!value.startsWith("/")) return true;
   if (value.startsWith("//")) return false;
+  const lineStart = text.lastIndexOf("\n", index - 1) + 1;
+  const before = text.slice(lineStart, index);
+  if (HTTP_REQUEST_LINE_RE.test(before) || HTTP_URL_HEADER_RE.test(before)) return false;
   const segments = value.split("/").filter(Boolean);
-  if (segments.length === 0) return false;
-  if (LOCAL_PATH_ROOTS.has(segments[0]!.toLowerCase())) return true;
-  if (segments.some((segment) => segment.startsWith("."))) return true;
-  return /\.[A-Za-z0-9]{1,8}$/.test(segments[segments.length - 1]!);
+  if (segments.length < 2) return false;
+  return CASE_SENSITIVE_LOCAL_ROOTS.has(segments[0]!) || POSIX_LOCAL_ROOTS.has(segments[0]!);
+}
+
+function isLikelyAwsSecretKey(token: string): boolean {
+  if (token.startsWith("/") || token.endsWith("/")) return false;
+  if ((token.match(/\//g) ?? []).length > 2) return false;
+  if (/^[0-9a-fA-F]{40}$/.test(token)) return false;
+  if (/[a-z]{9,}/.test(token)) return false;
+  if ((token.match(/[A-Z]/g) ?? []).length < 2) return false;
+  if ((token.match(/[a-z]/g) ?? []).length < 2) return false;
+  if (!/[0-9]/.test(token)) return false;
+  return new Set(token).size >= 16;
 }
 
 function* discover(text: string): Iterable<Match> {
@@ -143,7 +153,7 @@ function* discover(text: string): Iterable<Match> {
     // Complete PEM/PGP blocks, or a truncated block with no END line (redact to the end).
     ["PRIVATE_KEY", /-----BEGIN ((?:[A-Z0-9]+ )*(?:PRIVATE KEY(?: BLOCK)?))-----(?:[\s\S]*?-----END \1-----|[\s\S]*)/g],
     ["JWT", /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.(?:[A-Za-z0-9_-]+\b|(?=$|[\s"']))/g],
-    ["API_KEY", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,}|GOCSPX-[A-Za-z0-9_-]{6,}|whsec_[A-Za-z0-9]{6,}|npm_[A-Za-z0-9]{6,}|glpat[_-][A-Za-z0-9_-]{6,})\b|\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])|(?<![A-Za-z0-9/+=])(?=[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=]))(?=[A-Za-z0-9/+=]*[A-Z])(?=[A-Za-z0-9/+=]*[a-z])(?=[A-Za-z0-9/+=]*[0-9])[A-Za-z0-9/+=]{40}/g],
+    ["API_KEY", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,}|GOCSPX-[A-Za-z0-9_-]{6,}|whsec_[A-Za-z0-9]{6,}|npm_[A-Za-z0-9]{6,}|glpat[_-][A-Za-z0-9_-]{6,})\b|\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g],
     ["LOCAL_PATH", /\bfile:\/\/[^\s"'<>()[\]{}`]+/gi],
     ["LOCAL_PATH", /(?<=["'])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|\/)[^"'\r\n]+(?=["'])/g],
     ["LOCAL_PATH", /(?<![\w/])(?:[A-Za-z]:[\\/]|\\\\|\/(?!\/))[^\s"'<>()[\]{}`]+/g],
@@ -151,8 +161,14 @@ function* discover(text: string): Iterable<Match> {
   for (const [category, regex] of patterns) {
     for (const match of text.matchAll(regex)) {
       const value = category === "LOCAL_PATH" ? match[0].replace(/[.,;]+$/, "") : match[0];
-      if (category === "LOCAL_PATH" && !isLikelyLocalPath(value)) continue;
+      if (category === "LOCAL_PATH" && !isLikelyLocalPath(value, text, match.index)) continue;
       yield { category, value, index: match.index };
+    }
+  }
+  for (const match of text.matchAll(/(?<![A-Za-z0-9/+=_-])([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=_-])/g)) {
+    const token = match[1]!;
+    if (isLikelyAwsSecretKey(token)) {
+      yield { category: "API_KEY", value: token, index: match.index };
     }
   }
 }
