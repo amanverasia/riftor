@@ -82,12 +82,103 @@ export const DEFAULT_METHODOLOGY_ITEMS: ReadonlyArray<DefaultMethodologyTemplate
   { category: "API Security", name: "GraphQL introspection / batching" },
   { category: "API Security", name: "Excessive data exposure" },
 
-  // Business Logic
+  // Business Logic — value, money and entitlement
   { category: "Business Logic", name: "Price manipulation" },
+  { category: "Business Logic", name: "Currency / unit confusion" },
+  { category: "Business Logic", name: "Negative quantity or amount" },
+  { category: "Business Logic", name: "Rounding / precision abuse" },
+  { category: "Business Logic", name: "Discount stacking" },
   { category: "Business Logic", name: "Coupon/promo code abuse" },
-  { category: "Business Logic", name: "Feature abuse / workflow bypass" },
+  { category: "Business Logic", name: "Refund and chargeback abuse" },
   { category: "Business Logic", name: "Payment flow manipulation" },
+  { category: "Business Logic", name: "Payment status confusion (pending->paid)" },
+  { category: "Business Logic", name: "Trial / subscription abuse" },
+  { category: "Business Logic", name: "Plan downgrade / upgrade proration abuse" },
+  { category: "Business Logic", name: "Credit / wallet balance manipulation" },
+  { category: "Business Logic", name: "Loyalty points or rewards abuse" },
+  { category: "Business Logic", name: "Gift card / voucher enumeration" },
+
+  // Business Logic — workflow and state
+  { category: "Business Logic", name: "Feature abuse / workflow bypass" },
+  { category: "Business Logic", name: "Step skipping in multi-step flows" },
+  { category: "Business Logic", name: "Out-of-order request replay" },
+  { category: "Business Logic", name: "State machine bypass" },
+  { category: "Business Logic", name: "Replay of one-time actions" },
+  { category: "Business Logic", name: "Idempotency key abuse" },
+  { category: "Business Logic", name: "Approval / verification bypass" },
+  { category: "Business Logic", name: "Self-approval or self-assignment" },
+  { category: "Business Logic", name: "Limit bypass (quota, seats, storage)" },
+  { category: "Business Logic", name: "Rate-limit bypass via headers or parallel requests" },
+  { category: "Business Logic", name: "Time-of-check to time-of-use (TOCTOU)" },
+
+  // Business Logic — tenancy, identity and access model
   { category: "Business Logic", name: "Signup/invite abuse" },
+  { category: "Business Logic", name: "Invite acceptance for another tenant" },
+  { category: "Business Logic", name: "Team / organisation membership escalation" },
+  { category: "Business Logic", name: "Cross-tenant data leakage" },
+  { category: "Business Logic", name: "Email change without re-verification" },
+  { category: "Business Logic", name: "Account merge / transfer abuse" },
+  { category: "Business Logic", name: "Sub-account or child-user privilege inheritance" },
+  { category: "Business Logic", name: "Deleted or suspended account resurrection" },
+  { category: "Business Logic", name: "Role change race conditions" },
+  { category: "Business Logic", name: "Ownership transfer without acceptance" },
+  { category: "Business Logic", name: "Tenant identifier tampering in shared endpoints" },
+
+  // Business Logic — abuse, fraud and content
+  { category: "Business Logic", name: "Referral / affiliate self-abuse" },
+  { category: "Business Logic", name: "Unlimited trial via disposable identity" },
+  { category: "Business Logic", name: "Notification / SMS / email flooding" },
+  { category: "Business Logic", name: "Spam or content injection through trusted workflows" },
+  { category: "Business Logic", name: "KYC / verification bypass" },
+  { category: "Business Logic", name: "Geographic or age restriction bypass" },
+  { category: "Business Logic", name: "Feature flag / entitlement tampering" },
+  { category: "Business Logic", name: "Export or bulk-download abuse" },
+  { category: "Business Logic", name: "Search or report scraping (enumeration at scale)" },
+  { category: "Business Logic", name: "Data retention / deletion bypass" },
+
+  // Session Management
+  { category: "Session Management", name: "Session fixation" },
+  { category: "Session Management", name: "Session timeout and idle expiry" },
+  { category: "Session Management", name: "Logout invalidation (server-side)" },
+  { category: "Session Management", name: "Concurrent session policy" },
+  { category: "Session Management", name: "Remember-me token strength" },
+  { category: "Session Management", name: "Cross-subdomain cookie scope" },
+  { category: "Session Management", name: "Token leakage via URL or referrer" },
+
+  // Cryptography
+  { category: "Cryptography", name: "Weak TLS configuration (protocols, ciphers)" },
+  { category: "Cryptography", name: "Certificate validity and chain" },
+  { category: "Cryptography", name: "Hashing algorithm strength (password storage)" },
+  { category: "Cryptography", name: "Hardcoded secrets in client bundles" },
+  { category: "Cryptography", name: "Predictable tokens or identifiers" },
+  { category: "Cryptography", name: "Encryption at rest of sensitive fields" },
+
+  // File Handling
+  { category: "File Handling", name: "Upload content-type bypass" },
+  { category: "File Handling", name: "Upload extension bypass" },
+  { category: "File Handling", name: "Uploaded file served from same origin" },
+  { category: "File Handling", name: "Archive extraction path traversal (zip slip)" },
+  { category: "File Handling", name: "Metadata / EXIF disclosure" },
+  { category: "File Handling", name: "Unrestricted file download (export) access" },
+
+  // Cloud & Infrastructure
+  { category: "Cloud & Infrastructure", name: "Cloud metadata exposure (IMDS)" },
+  { category: "Cloud & Infrastructure", name: "Public storage bucket enumeration" },
+  { category: "Cloud & Infrastructure", name: "Exposed admin / management interfaces" },
+  { category: "Cloud & Infrastructure", name: "Default service configuration" },
+  { category: "Cloud & Infrastructure", name: "Container / orchestrator API exposure" },
+
+  // Privacy & Compliance
+  { category: "Privacy & Compliance", name: "Personal data in logs or error responses" },
+  { category: "Privacy & Compliance", name: "Data export completeness and access control" },
+  { category: "Privacy & Compliance", name: "Third-party analytics data leakage" },
+  { category: "Privacy & Compliance", name: "Consent and tracking bypass" },
+
+  // Reporting
+  { category: "Reporting", name: "Reproduction steps verified from a clean session" },
+  { category: "Reporting", name: "Impact statement with measured evidence" },
+  { category: "Reporting", name: "Evidence chain verification" },
+  { category: "Reporting", name: "Remediation guidance reviewed" },
 ];
 
 export const RECON_TASK_CHECKS: Record<string, string[]> = {
