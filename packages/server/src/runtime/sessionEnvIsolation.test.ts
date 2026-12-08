@@ -28,6 +28,10 @@ const ENV_KEYS = [
   "SHODAN_API_KEY",
   "GITHUB_TOKEN",
   "ANTHROPIC_API_KEY",
+  "OPENAI_BASE_URL",
+  "HTTPS_PROXY",
+  "UNRELATED_HOST_SECRET",
+  "CUSTOM_AGENT_OPT",
   "PATH",
   "HOME",
 ] as const;
@@ -94,6 +98,11 @@ describe("Agent session environment isolation", () => {
       "SHODAN_API_KEY",
       "GITHUB_TOKEN",
       "ANTHROPIC_API_KEY",
+      "OPENAI_BASE_URL",
+      "HTTPS_PROXY",
+      "UNRELATED_HOST_SECRET",
+      "CUSTOM_AGENT_OPT",
+      "RIFTOR_PASSTHROUGH_ENV",
     ]) {
       savedEnv[key] = process.env[key];
     }
@@ -103,6 +112,11 @@ describe("Agent session environment isolation", () => {
     process.env.SHODAN_API_KEY = "fake_shodan_key_for_test";
     process.env.GITHUB_TOKEN = "fake_github_token_for_test";
     process.env.ANTHROPIC_API_KEY = "fake_anthropic_key_for_test";
+    process.env.OPENAI_BASE_URL = "https://llm-proxy.example.test/v1";
+    process.env.HTTPS_PROXY = "http://proxy.example.test:8080";
+    process.env.UNRELATED_HOST_SECRET = "fake_unrelated_secret_value";
+    process.env.CUSTOM_AGENT_OPT = "custom_agent_opt_value";
+    process.env.RIFTOR_PASSTHROUGH_ENV = "CUSTOM_AGENT_OPT,RIFTOR_AUTH_TOKEN,CAIDO_TOKEN";
   });
 
   afterEach(() => {
@@ -132,18 +146,23 @@ describe("Agent session environment isolation", () => {
     return { session, snapshot };
   }
 
-  test("non-recon sessions inherit only the allowlisted environment, never Riftor or provider secrets", async () => {
+  test("non-recon sessions inherit allowlisted provider/proxy/passthrough vars, never Riftor, OSINT or arbitrary host secrets", async () => {
     const { session, snapshot } = await launchAndSnapshot("tester", "Isolated Tester");
 
     expect(snapshot.PATH).toBeTruthy();
     expect(snapshot.HOME).toBeTruthy();
+
+    expect(snapshot.ANTHROPIC_API_KEY).toBe("fake_anthropic_key_for_test");
+    expect(snapshot.OPENAI_BASE_URL).toBe("https://llm-proxy.example.test/v1");
+    expect(snapshot.HTTPS_PROXY).toBe("http://proxy.example.test:8080");
+    expect(snapshot.CUSTOM_AGENT_OPT).toBe("custom_agent_opt_value");
 
     expect(snapshot.RIFTOR_AUTH_TOKEN).toBeNull();
     expect(snapshot.CAIDO_TOKEN).toBeNull();
     expect(snapshot.BURP_MCP_TOKEN).toBeNull();
     expect(snapshot.SHODAN_API_KEY).toBeNull();
     expect(snapshot.GITHUB_TOKEN).toBeNull();
-    expect(snapshot.ANTHROPIC_API_KEY).toBeNull();
+    expect(snapshot.UNRELATED_HOST_SECRET).toBeNull();
 
     // The agent gets its own, freshly minted session token (never the master).
     expect(snapshot.RIFTOR_SESSION_TOKEN).toBeTruthy();
@@ -152,15 +171,16 @@ describe("Agent session environment isolation", () => {
     expect(sessionTokenCtx?.sessionId).toBe(session.id);
   });
 
-  test("recon sessions get OSINT keys but still no Riftor, proxy or provider secrets", async () => {
+  test("recon sessions get OSINT keys and provider vars, still no Riftor, Caido/Burp or unrelated host secrets", async () => {
     const { snapshot } = await launchAndSnapshot("recon", "Isolated Recon");
 
     expect(snapshot.SHODAN_API_KEY).toBe("fake_shodan_key_for_test");
     expect(snapshot.GITHUB_TOKEN).toBe("fake_github_token_for_test");
+    expect(snapshot.ANTHROPIC_API_KEY).toBe("fake_anthropic_key_for_test");
 
     expect(snapshot.RIFTOR_AUTH_TOKEN).toBeNull();
     expect(snapshot.CAIDO_TOKEN).toBeNull();
     expect(snapshot.BURP_MCP_TOKEN).toBeNull();
-    expect(snapshot.ANTHROPIC_API_KEY).toBeNull();
+    expect(snapshot.UNRELATED_HOST_SECRET).toBeNull();
   });
 });

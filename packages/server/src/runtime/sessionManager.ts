@@ -132,8 +132,8 @@ function isTerminalSessionStatus(status: AgentSession["status"]): boolean {
 
 /**
  * Environment variables an agent session may inherit from the control plane.
- * Everything else (Riftor auth tokens, Caido/Burp credentials, OSINT keys and
- * LLM provider secrets) stays out of the agent process and its bash tool.
+ * Control-plane tokens, Caido/Burp credentials, OSINT keys (for non-recon
+ * roles), and arbitrary host secrets stay out of the agent process.
  */
 const SESSION_ENV_ALLOWLIST = [
   "PATH",
@@ -159,7 +159,55 @@ const SESSION_ENV_ALLOWLIST = [
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
   "PI_CODING_AGENT_DIR",
+  // Outbound HTTP/SOCKS proxies
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  // LLM provider auth & custom endpoints
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_OAUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "OPENAI_API_KEY",
+  "OPENAI_BASE_URL",
+  "OPENAI_ORG_ID",
+  "OPENAI_ORGANIZATION",
+  "OPENAI_PROJECT",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "OPENROUTER_API_KEY",
+  "OPENROUTER_BASE_URL",
+  "GROQ_API_KEY",
+  "XAI_API_KEY",
+  "MISTRAL_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "ZAI_API_KEY",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "AZURE_OPENAI_API_KEY",
+  "AZURE_OPENAI_ENDPOINT",
+  "AZURE_OPENAI_API_VERSION",
+  "OLLAMA_HOST",
+  "OLLAMA_API_KEY",
 ] as const;
+
+const NEVER_INHERIT_SESSION_ENV = new Set([
+  "RIFTOR_AUTH_TOKEN",
+  "RIFTOR_SESSION_TOKEN",
+  "RIFTOR_NODE_TOKEN",
+  "CAIDO_TOKEN",
+  "BURP_MCP_TOKEN",
+  "SHODAN_API_KEY",
+  "GITHUB_TOKEN",
+  "GITHUB_PAT",
+]);
 
 function buildSessionBaseEnv(
   source: Record<string, string | undefined>,
@@ -170,6 +218,15 @@ function buildSessionBaseEnv(
   for (const key of SESSION_ENV_ALLOWLIST) {
     const value = source[key];
     if (typeof value === "string" && value.length > 0) env[key] = value;
+  }
+  const passthrough = source.RIFTOR_PASSTHROUGH_ENV;
+  if (typeof passthrough === "string" && passthrough.trim().length > 0) {
+    for (const rawKey of passthrough.split(",")) {
+      const key = rawKey.trim();
+      if (!key || NEVER_INHERIT_SESSION_ENV.has(key)) continue;
+      const value = source[key];
+      if (typeof value === "string" && value.length > 0) env[key] = value;
+    }
   }
   // OSINT credentials are only needed by the recon path. Injecting them into
   // every session would expose them to any prompt-injected bash command.
@@ -734,7 +791,11 @@ export class SessionManager {
         handlers: {
           onNotification: (method, params) => this.handleAcpNotification(session.id, acpRt, method, params),
           onRequest: (req) => this.handleAcpRequest(session.id, acpRt, req),
-          onStderr: (chunk) => this.recordDiagnostic(session.id, chunk),
+          onStderr: (chunk) => {
+            if (!acpRt.stopped && this.runtimes.get(session.id) === acpRt) {
+              this.recordDiagnostic(session.id, chunk);
+            }
+          },
           onExit: (code) => this.handleProcessExit(session.id, acpRt, code),
         },
       });
@@ -1035,6 +1096,9 @@ export class SessionManager {
     method: string,
     params: Record<string, unknown>,
   ): void {
+    if (rt.stopped || this.runtimes.get(sessionId) !== rt || this.retiredRuntimeSessions.has(sessionId)) return;
+    const session = this.stores.getSession(sessionId);
+    if (!session || isTerminalSessionStatus(session.status)) return;
     if (method !== "session/update") return;
     const update = params.update;
     if (!update || typeof update !== "object") return;
@@ -1095,6 +1159,19 @@ export class SessionManager {
   private handleAcpRequest(sessionId: string, rt: LiveRuntime, req: AcpServerRequest): void {
     const client = rt.acpClient;
     if (!client) return;
+    const session = this.stores.getSession(sessionId);
+    if (
+      rt.stopped ||
+      this.runtimes.get(sessionId) !== rt ||
+      this.retiredRuntimeSessions.has(sessionId) ||
+      !session ||
+      isTerminalSessionStatus(session.status)
+    ) {
+      if (req.method === "session/request_permission") {
+        client.respondPermission(req.id, null);
+      }
+      return;
+    }
 
     if (req.method === "session/request_permission") {
       this.handleAcpPermissionRequest(sessionId, rt, req);
@@ -1927,7 +2004,11 @@ export class SessionManager {
       args = sshLaunch.args;
     }
 
-    const client = new PiRpcClient({ command, args });
+    const client = new PiRpcClient({
+      command,
+      args,
+      ...(machine.kind === "local" ? { env: buildSessionBaseEnv(process.env, "tester", {}) } : {}),
+    });
     client.start();
     try {
       const raw = await client.getAvailableModels(10_000);

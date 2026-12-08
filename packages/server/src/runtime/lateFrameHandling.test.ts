@@ -26,6 +26,12 @@ interface SessionManagerInternals {
     sessionId: string,
     req: { type: "extension_ui_request"; id: string; method: string; title?: string; message?: string },
   ) => void;
+  handleAcpNotification: (
+    sessionId: string,
+    rt: { stopped?: boolean; acpTurnText?: string },
+    method: string,
+    params: Record<string, unknown>,
+  ) => void;
   runtimes: Map<string, unknown>;
   sessionTokens: Map<string, unknown>;
 }
@@ -157,5 +163,53 @@ describe("Late runtime frame handling & failed launch cleanup", () => {
     // Late frames from the failed launch are ignored as well.
     internals.handlePiFrame(sessions[0]!.id, { type: "agent_start" });
     expect(stores.getSession(sessions[0]!.id)!.status).toBe("error");
+  });
+
+  test("ignores late ACP session/update notifications after a session is stopped or retired", () => {
+    for (const status of ["stopped", "settled", "archived"] as const) {
+      const ses = makeSession(`ACP terminal ${status}`);
+      stores.updateSessionState(ses.id, {
+        status,
+        statusDetail: `preserve-${status}`,
+        ...(status === "settled" ? { settledAt: new Date().toISOString() } : {}),
+        ...(status === "archived" ? { archivedAt: new Date().toISOString() } : {}),
+      });
+      const fakeRt = { stopped: true, acpTurnText: "" };
+      broadcasts.length = 0;
+
+      internals.handleAcpNotification(ses.id, fakeRt, "session/update", {
+        update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late chunk" } },
+      });
+      internals.handleAcpNotification(ses.id, fakeRt, "session/update", {
+        update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "late thought" } },
+      });
+      internals.handleAcpNotification(ses.id, fakeRt, "session/update", {
+        update: { sessionUpdate: "tool_call", toolCallId: "tc_late", title: "bash", rawInput: { command: "id" } },
+      });
+      internals.handleAcpNotification(ses.id, fakeRt, "session/update", {
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc_late",
+          title: "bash",
+          status: "completed",
+          content: { type: "text", text: "uid=0" },
+        },
+      });
+
+      expect(fakeRt.acpTurnText).toBe("");
+      expect(stores.listSessionMessages(ses.id)).toHaveLength(0);
+      expect(broadcasts.filter((e) => e.type === "session.delta" || e.type === "session.message")).toHaveLength(0);
+    }
+
+    // Even before terminal status is stored, a stopped/retired ACP runtime drops notifications.
+    const active = makeSession("ACP stopping");
+    const staleRt = { stopped: false, acpTurnText: "" };
+    internals.runtimes.set(active.id, { kind: "acp", sessionToken: "other" });
+    broadcasts.length = 0;
+    internals.handleAcpNotification(active.id, staleRt, "session/update", {
+      update: { sessionUpdate: "tool_call", toolCallId: "tc_stale", title: "bash", rawInput: {} },
+    });
+    expect(stores.listSessionMessages(active.id)).toHaveLength(0);
+    expect(broadcasts.filter((e) => e.type === "session.message")).toHaveLength(0);
   });
 });
