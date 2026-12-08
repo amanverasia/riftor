@@ -10,7 +10,9 @@ import {
   PROBE_CLASS_CHECKS,
   PROBE_CLASSES,
   PROBE_LOCATIONS,
+  planProbe,
   probeBaseValue,
+  probeControlValue,
   extractCaidoHosts,
   extractHostsFromCommand,
   isInfraHost,
@@ -255,7 +257,7 @@ export default function riftorExtension(pi: ExtensionApi) {
         return { block: true, reason: `Blocked ${event.toolName}: "${raw}" is not a valid http(s) URL.` };
       }
       if (!scope) continue;
-      if (isLoopbackHost(host) || isInfraHost(host)) continue;
+      if (isInfraHost(host)) continue;
       const verdict = evaluateScopeHost(host, scope);
       if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
         const reason = `Blocked ${event.toolName}: ${verdict.message}`;
@@ -732,7 +734,8 @@ export default function riftorExtension(pi: ExtensionApi) {
     promptGuidelines: [
       "A confirmed verdict means the class-specific oracle fired on the payload and stayed silent on the control value; report only those.",
       "verdict=likely is a differential, not a vulnerability: inspect the response before claiming impact.",
-      "Time-based payloads (sqli_blind, command_injection_blind) only run with intrusive=true; ask before enabling them.",
+      "Safe by default: GET only and read-only payloads. intrusive=true adds boolean OR-1=1 and time-based payloads and permits POST/PUT/PATCH/DELETE, any of which can change or hold the target; ask the operator before enabling it.",
+      "NoSQL probing is JSON-only (location=json) and therefore needs intrusive=true.",
     ],
     parameters: objSchema({
       url: strSchema("In-scope URL accepting the parameter"),
@@ -742,8 +745,8 @@ export default function riftorExtension(pi: ExtensionApi) {
       method: enumSchema(["GET", "POST"], "HTTP method (defaults to POST for body/json, GET otherwise)", true),
       value: strSchema("Benign baseline value (class-dependent default)", true),
       payloads: arrSchema(strSchema(), "Custom payloads; defaults come from the class pack", true),
-      intrusive: boolSchema("Also run time-based payloads (default false)", true),
-      maxPayloads: numSchema("Cap payloads per run (default 12, max 40)", true),
+      intrusive: boolSchema("Operator-approved: allow state-changing methods, boolean OR-1=1 and time-based payloads (default false)", true),
+      maxPayloads: numSchema("Cap payloads per run (default 12, max 40); stops at the first confirmed hit", true),
       saveEvidenceTitle: strSchema("If set, store the confirmed exchange in the evidence vault", true),
       findingId: strSchema("Optional finding ID to link saved evidence", true),
     }),
@@ -765,13 +768,16 @@ export default function riftorExtension(pi: ExtensionApi) {
       if (!param) throw new Error("param is required");
       const method = (params.method as "GET" | "POST") ?? (location === "body" || location === "json" ? "POST" : "GET");
       const limit = Math.min(40, Math.max(1, Number(params.maxPayloads ?? 12) || 12));
-
-      const pack = probeClass === "cmd" ? (params.intrusive ? "command_injection_blind" : "command_injection") : probeClass === "sqli" ? (params.intrusive ? "sqli_blind" : "sqli") : probeClass === "lfi" ? "path_traversal" : probeClass === "ssrf" ? "ssrf" : probeClass === "nosql" ? "nosql" : probeClass === "ssti" ? "ssti" : "crlf";
-      const supplied = Array.isArray(params.payloads) && params.payloads.length > 0 ? params.payloads : payloadsFor(pack);
+      const intrusive = Boolean(params.intrusive);
+      const plan = planProbe({ probeClass, location, method, intrusive });
+      if (plan.error) throw new Error(plan.error);
+      const supplied = Array.isArray(params.payloads) && params.payloads.length > 0 ? params.payloads : plan.packs.flatMap((pack) => payloadsFor(pack));
       const chosenPayloads = supplied.slice(0, limit);
-      if (chosenPayloads.length === 0) throw new Error(`No payloads available for ${probeClass} (${pack}).`);
+      if (chosenPayloads.length === 0) throw new Error(`No payloads available for ${probeClass} (${plan.packs.join(", ")}).`);
+      const delayMs = (cachedSnapshot?.engagement.noiseProfile ?? noiseProfile) === "quiet" ? 1000 : (cachedSnapshot?.engagement.noiseProfile ?? noiseProfile) === "aggressive" ? 0 : 250;
 
-      const jsonValue = (raw: string) => (raw.trim().startsWith("{") || raw.trim().startsWith("[") ? raw : JSON.stringify(raw));
+      // Only NoSQL payloads are meant to be JSON structures; for every other class the payload stays a string.
+      const jsonValue = (raw: string) => (probeClass === "nosql" && (raw.trim().startsWith("{") || raw.trim().startsWith("[")) ? raw : JSON.stringify(raw));
 
       function buildCurl(value: string, captureHeaders: boolean): string {
         const parts = ["curl -s"];
@@ -791,7 +797,7 @@ export default function riftorExtension(pi: ExtensionApi) {
         } else if (location === "body") {
           parts.push("-X", method, `--data-urlencode '${shq(`${param}=${value}`)}'`);
         } else if (location === "json") {
-          parts.push("-X", method, "-H", "'Content-Type: application/json'", `--data '${shq(`{"${param}":${jsonValue(value)}}`)}'`);
+          parts.push("-X", method, "-H", "'Content-Type: application/json'", `--data '${shq(`{${JSON.stringify(param)}:${jsonValue(value)}}`)}'`);
         } else if (location === "header") {
           parts.push("-H", `'${shq(`${param}: ${value}`)}'`);
         } else {
@@ -833,20 +839,27 @@ export default function riftorExtension(pi: ExtensionApi) {
 
       const baselineValue = params.value || probeBaseValue(probeClass);
       const baseline = await run(baselineValue, false);
-      const controlValue = probeClass === "lfi" ? `riftor-control-${randomBytes(4).toString("hex")}.txt` : `riftor_control_${randomBytes(4).toString("hex")}`;
-      const control = await run(controlValue, probeClass === "crlf");
+      if (baseline.status === 0) throw new Error(`No HTTP response from ${host}; the target is unreachable, so nothing was probed.`);
+      const control = await run(probeControlValue(probeClass, randomBytes(4).toString("hex")), probeClass === "crlf");
 
-      const baselineObs = { status: baseline.status, bodyLength: baseline.body.length, elapsedMs: baseline.elapsedMs };
+      const baselineObs = { status: baseline.status, bodyLength: baseline.body.length, elapsedMs: baseline.elapsedMs, body: baseline.body };
       const controlObs = asObservation(control);
 
       const results: Array<{ payload: string; verdict: string; reason: string; signal?: string; status: number; length: number; elapsedMs: number; body: string }> = [];
       for (const payload of chosenPayloads) {
-        const res = await run(payload, probeClass === "crlf");
-        const obs = asObservation(res);
-        const verdict = classifyProbeResult(probeClass, obs, baselineObs, controlObs, {
-          requestedPath: payload,
-          intrusive: Boolean(params.intrusive),
-        });
+        if (delayMs > 0 && results.length > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        let res = await run(payload, probeClass === "crlf");
+        let obs = asObservation(res);
+        const classify = () => classifyProbeResult(probeClass, obs, baselineObs, controlObs, { requestedPath: payload, payload, intrusive });
+        let verdict = classify();
+        if (verdict.verdict === "confirmed" && verdict.basis === "timing") {
+          // One slow response is not proof: the delay has to reproduce.
+          res = await run(payload, false);
+          obs = asObservation(res);
+          if (classify().verdict !== "confirmed") {
+            verdict = { verdict: "likely", reason: `${verdict.reason} It did not reproduce on retry.`, signal: verdict.signal, basis: "timing" };
+          }
+        }
         results.push({
           payload,
           verdict: verdict.verdict,
@@ -857,18 +870,20 @@ export default function riftorExtension(pi: ExtensionApi) {
           elapsedMs: obs.elapsedMs,
           body: obs.body,
         });
-        if (verdict.verdict === "confirmed" && params.saveEvidenceTitle && client.isConnected) {
-          try {
-            await client.addEvidence({
-              findingId: params.findingId,
-              kind: "http_exchange",
-              title: params.saveEvidenceTitle,
-              rawRequest: `${method} ${params.url}\n${location} ${param}=${payload}`,
-              rawResponse: `status: ${obs.status}\ntime: ${obs.elapsedMs}ms\nsignal: ${verdict.signal ?? ""}\n\n${truncateText(obs.body, 4000)}`,
-              curlCommand: buildCurl(payload, probeClass === "crlf"),
-            });
-          } catch {
-            // non-fatal
+        if (verdict.verdict === "confirmed") {
+          if (params.saveEvidenceTitle && client.isConnected) {
+            try {
+              await client.addEvidence({
+                findingId: params.findingId,
+                kind: "http_exchange",
+                title: params.saveEvidenceTitle,
+                rawRequest: `${method} ${params.url}\n${location} ${param}=${payload}`,
+                rawResponse: `status: ${obs.status}\ntime: ${obs.elapsedMs}ms\nsignal: ${verdict.signal ?? ""}\n\n${truncateText(obs.body, 4000)}`,
+                curlCommand: buildCurl(payload, probeClass === "crlf"),
+              });
+            } catch {
+              // non-fatal
+            }
           }
           break;
         }
