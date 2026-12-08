@@ -1,6 +1,6 @@
 # Riftor product backlog
 
-Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline), `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging), `v1.2.0` capabilities (analyst workflow, runtime budget enforcement, remote credential diagnostics, webhook routing, and modular UI components), and `v1.3.0` capabilities (Playwright E2E smoke CI and package-manager distribution) have landed on `main`. See **Next · Field dogfooding** below for upcoming work.
+Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline), `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging), `v1.2.0` capabilities (analyst workflow, runtime budget enforcement, remote credential diagnostics, webhook routing, and modular UI components), `v1.3.0` capabilities (Playwright E2E smoke CI and package-manager distribution), and `v1.4.0` capabilities (hardened scope matching, RBAC-hardened Burp MCP bridge with a 141-item methodology catalog, and the unified lazy-provisioned Riftor Browser with live mirror, interactive login, and per-engagement auth profiles) have landed on `main`. See **Next · Field dogfooding** below for upcoming work.
 
 ## What the comparison showed (`ee560d4` baseline)
 
@@ -76,4 +76,4 @@ Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source a
 ## Next · Field dogfooding
 
 - [ ] **Dogfood `v1.3` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, finding review, and HTML/PDF handoff, capturing real-world friction.
-- [ ] **Update `Formula/riftor.rb` on `main` after `v1.3.0` release assets publish.** Regenerate committed `Formula/riftor.rb` from the published `v1.3.0` `SHA256SUMS.txt` via `scripts/generate-homebrew-formula.ts` so `main` tracks the latest release checksums.
+- [ ] **Update `Formula/riftor.rb` on `main` after `v1.4.0` release assets publish.** Regenerate committed `Formula/riftor.rb` from the published `v1.4.0` `SHA256SUMS.txt` via `scripts/generate-homebrew-formula.ts` so `main` tracks the latest release checksums.
