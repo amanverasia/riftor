@@ -296,6 +296,13 @@ describe("Session token RBAC and MCP engagement binding", () => {
     expect((await api(`/api/engagements/${engBId}/assets`, scopedOperatorToken)).status).toBe(403);
     expect((await mcpHttp(scopedOperatorToken, "riftor_list_engagements")).status).toBe(403);
 
+    const crossDelegate = await api("/api/agent/delegate", scopedOperatorToken, {
+      method: "POST",
+      body: JSON.stringify({ engagementId: engBId, task: "pivot into engagement B" }),
+    });
+    expect(crossDelegate.status).toBe(403);
+    expect(srv.stores.listSessions(engBId)).toHaveLength(0);
+
     const operatorList = await api("/mcp", unscopedOperatorToken, {
       method: "POST",
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),

@@ -1155,6 +1155,9 @@ export function createHttpHandler(deps: RouteDeps) {
         }>(req);
         const engagementId = sessionCtx?.engagementId || body.engagementId;
         if (!engagementId || !body.task) return errJson("engagementId and task are required");
+        if (principal?.engagementId && engagementId !== principal.engagementId) {
+          return errJson("Forbidden: token restricted to another engagement", 403);
+        }
         const session = await sessionManager.createSession({
           engagementId,
           parentSessionId: sessionCtx?.sessionId || body.parentSessionId,

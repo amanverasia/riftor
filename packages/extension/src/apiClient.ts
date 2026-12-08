@@ -10,7 +10,6 @@ import type {
   FindingSeverity,
   FindingStatus,
   Machine,
-  Scope,
   SessionMessage,
 } from "@riftor/contracts";
 
@@ -73,15 +72,6 @@ export class RiftorApiClient {
       "GET",
       `/api/engagements/${encodeURIComponent(this.engagementId!)}/snapshot`,
     );
-  }
-
-  async updateScope(scope: Partial<Scope>): Promise<Scope> {
-    const res = await this.request<{ engagement: { scope: Scope } }>(
-      "PUT",
-      `/api/engagements/${encodeURIComponent(this.engagementId!)}/scope`,
-      scope,
-    );
-    return res.engagement.scope;
   }
 
   async bulkAddAssets(
