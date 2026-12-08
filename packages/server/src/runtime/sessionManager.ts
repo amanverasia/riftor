@@ -107,6 +107,11 @@ export class SessionManager {
   private readonly modelCache = new Map<string, { fetchedAt: number; models: AvailableModel[] }>();
   private readonly nodeDisconnectGraceMs: number;
   private readonly nodeDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private browserHooks?: {
+    onBrowserInstallApproved?: (machineId: string, approval: ApprovalRequest) => void | Promise<void>;
+    onSessionClosed?: (sessionId: string) => void | Promise<void>;
+    onEngagementScopeUpdated?: (engagementId: string, scope: Engagement["scope"]) => void | Promise<void>;
+  };
   private actualServerPort: number;
   private shuttingDown = false;
 
@@ -274,6 +279,14 @@ export class SessionManager {
     this.actualServerPort = port;
   }
 
+  setBrowserHooks(hooks: {
+    onBrowserInstallApproved?: (machineId: string, approval: ApprovalRequest) => void | Promise<void>;
+    onSessionClosed?: (sessionId: string) => void | Promise<void>;
+    onEngagementScopeUpdated?: (engagementId: string, scope: Engagement["scope"]) => void | Promise<void>;
+  }): void {
+    this.browserHooks = hooks;
+  }
+
   verifySessionToken(token: string): SessionTokenContext | null {
     return this.sessionTokens.get(token) ?? null;
   }
@@ -296,6 +309,7 @@ export class SessionManager {
     rt.piClient?.stop();
     rt.acpClient?.stop();
     this.runtimes.delete(sessionId);
+    void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
   }
 
   private resolveMachineAndBinary(
@@ -915,7 +929,10 @@ export class SessionManager {
             outOfScope: eng.scope.outOfScope.filter((r) => r.toLowerCase() !== host.toLowerCase()),
           };
           const updEng = this.stores.updateEngagement(eng.id, { scope: nextScope });
-          if (updEng) this.wsHub.broadcast({ type: "engagement.updated", engagement: updEng });
+          if (updEng) {
+            this.wsHub.broadcast({ type: "engagement.updated", engagement: updEng });
+            void Promise.resolve(this.browserHooks?.onEngagementScopeUpdated?.(eng.id, updEng.scope)).catch(() => {});
+          }
         }
       }
     }
@@ -930,6 +947,29 @@ export class SessionManager {
     this.wsHub.broadcast({ type: "approval.resolved", approval: resolved });
 
     const rt = this.runtimes.get(existing.sessionId);
+    if (existing.kind === "browser_install") {
+      this.pendingUiToApproval.delete(approvalId);
+      const hasLiveRt = Boolean(rt && !rt.stopped);
+      const ses = this.stores.getSession(existing.sessionId);
+      if (ses && ses.status === "blocked" && ses.errorCategory === "approval_blocked") {
+        const updated = this.stores.updateSessionState(existing.sessionId, {
+          status: hasLiveRt ? "idle" : "stopped",
+          statusDetail: decision.approved
+            ? "Browser runtime install approved"
+            : decision.note?.trim()
+              ? `Browser install denied: ${decision.note.trim()}`
+              : "Browser runtime install denied",
+          errorCategory: null,
+        });
+        if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+      }
+      if (decision.approved) {
+        void Promise.resolve(this.browserHooks?.onBrowserInstallApproved?.(existing.machineId, resolved)).catch(
+          () => {},
+        );
+      }
+      return resolved;
+    }
     if (existing.kind === "budget_limit") {
       this.pendingUiToApproval.delete(approvalId);
       const hasLiveRt = Boolean(rt && !rt.stopped);
@@ -1033,6 +1073,7 @@ export class SessionManager {
         fn(code === 0 || code === null ? { ok: true } : { ok: false, error: `Exited with code ${code}` });
       }
       this.runtimes.delete(sessionId);
+      void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
     }
 
     try {

@@ -346,4 +346,11 @@ export class RiftorApiClient {
       { reason },
     );
   }
+
+  async browserAction(payload: Record<string, unknown>) {
+    return await this.request<Record<string, unknown>>("POST", "/api/agent/browser/action", {
+      ...payload,
+      engagementId: this.engagementId,
+    });
+  }
 }

@@ -19,6 +19,7 @@ import {
   type Scope,
 } from "@riftor/contracts";
 import { RiftorApiClient } from "./apiClient.ts";
+import { registerBrowserTool } from "./browserTool.ts";
 import { registerBurpTool } from "./burpTool.ts";
 import { getPayloads, PAYLOAD_CATEGORIES } from "./payloads.ts";
 import { isSubagentPollingCommand } from "./pollingGuard.ts";
@@ -669,6 +670,18 @@ export default function riftorExtension(pi: ExtensionApi) {
     client,
     nonce,
     refreshSnapshot,
+    assertScopeForHost,
+    wrapUntrusted,
+    truncateText,
+  });
+
+  // 4c. Scope-checked headless browser tool
+  registerBrowserTool({
+    pi,
+    client,
+    nonce,
+    refreshSnapshot,
+    getScope: currentScope,
     assertScopeForHost,
     wrapUntrusted,
     truncateText,

@@ -214,7 +214,7 @@ export function ApprovalDrawer({
                           className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
                         >
                           <Check className="h-3.5 w-3.5" />
-                          Allow Once
+                          {a.kind === "browser_install" ? "Approve & Install" : "Allow Once"}
                         </button>
                         <button
                           type="button"

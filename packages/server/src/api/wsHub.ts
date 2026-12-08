@@ -37,6 +37,10 @@ function eventEngagementId(event: ServerWsEvent): string | undefined {
     case "orchestration.event":
     case "activity.created":
       return event.event.engagementId;
+    case "browser.context.updated":
+      return event.context.engagementId;
+    case "browser.context.closed":
+      return event.engagementId;
     default:
       return undefined;
   }
@@ -91,9 +95,18 @@ export class WsHub {
 
   broadcast(event: ServerWsEvent): void {
     const payload = JSON.stringify(event);
+    let viewerRuntimePayload: string | undefined;
+    if (event.type === "browser.runtime.updated") {
+      const { executablePath: _ignored, ...rest } = event.status;
+      viewerRuntimePayload = JSON.stringify({
+        type: "browser.runtime.updated",
+        status: { ...rest, canInstall: false },
+      });
+    }
     const { engagementId: targetEng, sessionScoped } = this.engagementFor(event);
     for (const ws of this.clients) {
-      const scopedEng = ws.data?.kind === "ui" ? ws.data.principal.engagementId : undefined;
+      const principal = ws.data?.kind === "ui" ? ws.data.principal : undefined;
+      const scopedEng = principal?.engagementId;
       if (scopedEng && targetEng && scopedEng !== targetEng) {
         continue;
       }
@@ -101,8 +114,10 @@ export class WsHub {
       if (scopedEng && sessionScoped && !targetEng) {
         continue;
       }
+      const frameText =
+        viewerRuntimePayload && principal?.role === "viewer" ? viewerRuntimePayload : payload;
       try {
-        ws.send(payload);
+        ws.send(frameText);
       } catch {
         this.clients.delete(ws);
       }
