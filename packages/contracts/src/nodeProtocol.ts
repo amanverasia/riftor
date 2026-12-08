@@ -1,3 +1,4 @@
+import type { BrowserFramePayload, BrowserRuntimeStatus } from "./browser.ts";
 import type { MachineCapabilities } from "./machine.ts";
 import type { AgentRole, ProviderKind } from "./session.ts";
 
@@ -25,7 +26,9 @@ export type NodeToControlFrame =
   | { type: "node.session.ui_request"; sessionId: string; request: Record<string, unknown> }
   | { type: "node.session.stderr"; sessionId: string; chunk: string }
   | { type: "node.session.exit"; sessionId: string; code: number | null }
-  | { type: "node.rpc.result"; requestId: string; ok: boolean; data?: unknown; error?: string };
+  | { type: "node.rpc.result"; requestId: string; ok: boolean; data?: unknown; error?: string }
+  | { type: "node.browser.frame"; frame: BrowserFramePayload }
+  | { type: "node.browser.status"; status: Omit<BrowserRuntimeStatus, "machineId"> };
 
 export interface NodeSessionStartSpec {
   sessionId: string;
@@ -64,4 +67,5 @@ export type ControlToNodeFrame =
       cancelled?: boolean;
     }
   | { type: "ctrl.models.list"; requestId: string; provider: ProviderKind; binary?: string }
-  | { type: "ctrl.probe"; requestId: string };
+  | { type: "ctrl.probe"; requestId: string }
+  | { type: "ctrl.browser.rpc"; requestId: string; method: string; params?: Record<string, unknown> };

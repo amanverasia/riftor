@@ -4,6 +4,7 @@ import type { NavTab } from "./attentionQueue.ts";
 export const NAV_TABS: readonly NavTab[] = [
   "dashboard",
   "ops",
+  "browser",
   "activity",
   "scope",
   "findings",
