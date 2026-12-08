@@ -40,17 +40,24 @@ All animation stops under `prefers-reduced-motion`.
 `wrangler.jsonc` serves `dist/` on the `riftor.dev` custom domain with no
 `*.workers.dev` URL.
 
-**Workers Builds (recommended):** connect the repository in the Cloudflare
-dashboard with
+**Automatic:** Workers Builds deploys every push to `main` that touches the
+watch paths. The trigger lives on the `riftor-site` Worker (Settings → Build):
 
 | Setting | Value |
 | --- | --- |
+| Branch | `main` |
 | Root directory | `site` |
 | Build command | `npm run build` |
 | Deploy command | `npx wrangler@4 deploy` |
-| Build watch paths | `site/**`, `install.sh`, `package.json` |
+| Build watch paths | `site/*`, `install.sh`, `package.json` |
+| Build variable | `NODE_VERSION=22` |
 
-**By hand:** `npm run deploy` (needs `wrangler login`).
+**By hand:** `npm run deploy` (needs `wrangler login`). Only needed to redeploy
+without a commit.
+
+Cloudflare Web Analytics is allowed: the CSP in `public/_headers` permits
+`static.cloudflareinsights.com` (beacon script) and `cloudflareinsights.com`
+(beacon reports). Keep both if you tighten the policy.
 
 Before the first deploy, remove the old GitHub Pages DNS records for
 `riftor.dev`. The custom domain route creates its own record and fails if one

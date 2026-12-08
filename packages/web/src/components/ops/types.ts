@@ -11,6 +11,9 @@ export interface OpsConsoleProps {
   sessions: AgentSession[];
   activeSessionId: string | null;
   messages: SessionMessage[];
+  messagesLoading?: boolean;
+  messagesError?: string | null;
+  onRetryMessages?: () => void;
   liveDeltas: Record<string, { text: string; thinking: string }>;
   readOnly?: boolean;
   initialSessionFilter?: "all" | "attention" | "working";
