@@ -5,14 +5,16 @@ Cloudflare Worker + D1 that receives the anonymous usage data described in
 ("Usage data"). It lives in this public repo so anyone can audit what happens to
 the data after it leaves a control plane.
 
-**Nothing here is public-facing beyond the two ingest endpoints.** There is no
-dashboard, no CORS, no public read endpoint, and no `*.workers.dev` URL.
+The ingest and health endpoints are public. The stats API requires the collector
+stats token. The dashboard uses a path-scoped Cloudflare Access application.
+CORS and `*.workers.dev` URLs are disabled.
 
 | Route | Access | Purpose |
 | --- | --- | --- |
 | `POST /v1/heartbeat` | anyone | Heartbeat from a release control plane. Replies `{ "intervalSec": N }`. |
 | `POST /v1/rollup` | anyone | Daily rollup (accepts both v1 from v1.6.0 installs and v2). One per install per finished UTC day; repeats are ignored. |
 | `GET /v1/stats` | `Authorization: Bearer $STATS_TOKEN` | Private aggregate stats (live, DAU/WAU/MAU, mixes, 30-day model/token, report, and probe totals). |
+| `GET /v1/stats/dashboard` | Cloudflare Access browser sign-in | Private HTML dashboard with install activity, version adoption, runtime mix, and model usage. |
 | `GET /healthz` | anyone | Liveness. |
 
 Payloads must pass the same strict validators the client uses
@@ -30,9 +32,10 @@ triggers per account).
 - **2 D1 rows written per stored heartbeat, or 3 for the first of the day.**
   This includes the budget reservation. Tables use `WITHOUT ROWID` and have
   no secondary indexes.
-- **No cron trigger.** About 1 stored heartbeat in 2000 attempts a bounded
-  cleanup of expired rows. Cleanup reserves its maximum write cost first and
-  waits for a later attempt when the budget is too low.
+- **One hourly cron trigger** refreshes the dashboard snapshot. Each successful
+  refresh uses two rows of the daily write budget, including the reservation.
+  Dashboard requests read that row by primary key. About 1 stored heartbeat in
+  2000 attempts a bounded cleanup of expired ingest rows.
 - **Remote throttle without a release.** Raise `HEARTBEAT_INTERVAL_SEC` (900 to
   86400) in `wrangler.jsonc` and redeploy. Clients follow it, but never send faster
   than their own 15-minute default.
@@ -89,6 +92,20 @@ bunx wrangler@4 secret put STATS_TOKEN                           # >= 24 chars, 
 curl -s -H "Authorization: Bearer $(cat ~/.config/riftor/telemetry-stats-token)" \
   https://telemetry.riftor.dev/v1/stats | jq
 ```
+
+Open `/v1/stats/dashboard` on the collector to view the latest hourly snapshot.
+Each page includes its UTC generation time. If refreshes stop, the last snapshot
+remains available and is marked overdue after two hours.
+
+The Worker requires the authenticated Access audience to match
+`DASHBOARD_ACCESS_AUD`. If you recreate the Access application, update the audience
+in both `vars` and `access.dev` in `wrangler.jsonc`.
+
+For local preview, apply migrations with
+`bunx wrangler@4 d1 migrations apply riftor-telemetry --local`, then run
+`bunx wrangler@4 dev --test-scheduled` on loopback. Wrangler simulates the
+dashboard's Access audience in local development. Visit `/__scheduled` to
+generate the first snapshot.
 
 ## Tests
 

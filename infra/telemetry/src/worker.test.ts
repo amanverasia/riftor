@@ -17,8 +17,10 @@ import {
   MAX_HEARTBEAT_INTERVAL_SEC,
   MIN_HEARTBEAT_GAP_MS,
   prune,
+  refreshDashboardSnapshot,
   RETENTION_DAYS,
 } from "./index.ts";
+import worker from "./worker.ts";
 
 // ── D1 stand-in on bun:sqlite (D1 is SQLite; batch() is one transaction) ─────
 
@@ -165,6 +167,101 @@ function getStats(token?: string): Request {
 }
 
 const noPrune = { now: NOW, random: () => 0.99 };
+
+describe("private telemetry dashboard", () => {
+  const url = "https://telemetry.riftor.dev/v1/stats/dashboard";
+  const audience = "test-dashboard-audience";
+  const basic = `Basic ${btoa(`riftor:${TOKEN}`)}`;
+  const access = { aud: audience };
+  const waitUntil = () => {};
+  const request = () => new Request(url);
+
+  test("requires the dashboard Access audience from the runtime before querying D1", async () => {
+    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN, DASHBOARD_ACCESS_AUD: audience });
+    db.close();
+    const untrustedHeaders: HeadersInit[] = [
+      {},
+      { authorization: basic },
+      { authorization: `Bearer ${TOKEN}` },
+      { "cf-access-jwt-assertion": audience },
+    ];
+    for (const headers of untrustedHeaders) {
+      const response = await worker.fetch(new Request(url, { headers }), env, { waitUntil });
+      expect(response.status).toBe(403);
+      expect(response.headers.has("www-authenticate")).toBe(false);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+    expect((await worker.fetch(request(), env, { waitUntil, access: { aud: "different-app" } })).status).toBe(403);
+    expect((await worker.fetch(request(), { ...env, DASHBOARD_ACCESS_AUD: undefined }, { waitUntil, access })).status).toBe(403);
+    expect((await worker.fetch(getStats(), env, { waitUntil, access })).status).toBe(401);
+  });
+
+  test("serves precomputed metrics through one snapshot read and marks old data", async () => {
+    const { env, db } = makeEnv({ DASHBOARD_ACCESS_AUD: audience });
+    try {
+      const pending = await worker.fetch(request(), env, { waitUntil, access });
+      expect(pending.status).toBe(200);
+      expect(pending.headers.has("www-authenticate")).toBe(false);
+      expect(await pending.text()).toContain("first hourly snapshot is pending");
+
+      await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
+      await handle(post("/v1/rollup", rollup()), env, noPrune);
+      // Test the render boundary independently of the ingest validator.
+      db.exec("UPDATE install_days SET version = '<script>'");
+      await refreshDashboardSnapshot(env, NOW);
+      await refreshDashboardSnapshot(env, NOW - 60_000);
+
+      const statements: string[] = [];
+      const readEnv = {
+        ...env,
+        DB: {
+          ...env.DB,
+          prepare(sql: string) {
+            statements.push(sql);
+            return env.DB.prepare(sql);
+          },
+        },
+      };
+      const response = await handle(request(), readEnv, {
+        now: NOW + 2 * 60 * 60 * 1000,
+        accessAudience: audience,
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("text/html");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(statements).toEqual(["SELECT snapshot FROM dashboard_snapshots WHERE schema_version = ?1"]);
+      const html = await response.text();
+      expect(html).toContain("Active this week</dt><dd>1");
+      expect(html).toContain("2026-12-08T12:00:00.000Z");
+      expect(html).toContain("Refresh overdue");
+      expect(html).toContain("claude-opus-5.5");
+      expect(html).toContain("$4.25");
+      expect(html).toContain("&lt;script&gt;");
+      expect(html).not.toContain("<script>");
+      expect(html).not.toContain(ID_A);
+      expect(html).not.toContain(TOKEN);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("charges the refresh to the existing write budget and preserves the last good snapshot", async () => {
+    const { env, db } = makeEnv({ DASHBOARD_ACCESS_AUD: audience, WRITE_BUDGET_PER_DAY: "100" });
+    try {
+      await refreshDashboardSnapshot(env, NOW);
+      const writes = db.query("SELECT writes FROM ingest_budget").get();
+      expect(writes).toEqual({ writes: 2 });
+      db.exec("UPDATE ingest_budget SET writes = 99");
+      await refreshDashboardSnapshot(env, NOW + 60_000);
+      expect(db.query("SELECT generated_at FROM dashboard_snapshots").get()).toEqual({ generated_at: NOW });
+      expect(db.query("SELECT writes FROM ingest_budget").get()).toEqual({ writes: 99 });
+      await refreshDashboardSnapshot({ ...env, INGEST_PAUSED: "1" }, NOW + DAY);
+      expect(db.query("SELECT COUNT(*) AS n FROM ingest_budget").get()).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+  });
+});
 
 describe("telemetry ingest worker", () => {
   test("heartbeat is stored, replies with the interval, and writes the daily row once", async () => {
