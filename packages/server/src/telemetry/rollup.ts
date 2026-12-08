@@ -1,11 +1,13 @@
 import type { Database } from "bun:sqlite";
 import {
   TELEMETRY_MAX_MODEL_ROWS,
+  TELEMETRY_PROBE_CLASSES,
   TELEMETRY_REPORT_FORMATS,
-  TELEMETRY_SCHEMA_VERSION,
+  TELEMETRY_ROLLUP_SCHEMA_VERSION,
   normalizeTelemetryModel,
   normalizeTelemetryProvider,
   type TelemetryModelRow,
+  type TelemetryProbeClass,
   type TelemetryReportCounts,
   type TelemetryReportFormat,
   type TelemetryRollup,
@@ -50,6 +52,79 @@ export function recordReportGenerated(
      ON CONFLICT(day, key) DO UPDATE SET count = count + 1`,
   ).run(day, `report.${format}.${redacted ? "redacted" : "unredacted"}`);
   db.query("DELETE FROM telemetry_counters WHERE day < ?").run(addDays(day, -COUNTER_RETENTION_DAYS));
+}
+
+function clampTokenInt(v: number): number {
+  return Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+}
+
+function tokenDelta(cur: number, prev: number | undefined): number {
+  if (prev === undefined) return cur;
+  return cur >= prev ? cur - prev : cur;
+}
+
+/**
+ * Records cumulative session token counts by storing only the incremental delta
+ * since the previous update into today's UTC bucket. Resilient to process
+ * restarts (counter resets) and excludes synthetic sample engagements.
+ */
+export function recordSessionTokenUsage(
+  db: Database,
+  session: { id: string; engagementId: string; provider: string; model?: string | null },
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number },
+  now: Date = new Date(),
+): void {
+  const provider = normalizeTelemetryProvider(session.provider);
+  if (!provider) return;
+  const real = db
+    .query(`SELECT 1 AS ok FROM engagements e WHERE e.id = ? AND ${REAL_ENGAGEMENT}`)
+    .get(session.engagementId, SAMPLE_ENGAGEMENT_NAME);
+  if (!real) return;
+
+  const model = normalizeTelemetryModel(session.model);
+  const input = clampTokenInt(tokens.input);
+  const output = clampTokenInt(tokens.output);
+  const cacheRead = clampTokenInt(tokens.cacheRead);
+  const cacheWrite = clampTokenInt(tokens.cacheWrite);
+  const day = utcDay(now);
+  const nowIso = now.toISOString();
+
+  db.transaction(() => {
+    const prev = db
+      .query(
+        `SELECT input_tokens AS input, output_tokens AS output, cache_read_tokens AS cacheRead, cache_write_tokens AS cacheWrite
+         FROM session_token_watermarks WHERE session_id = ?`,
+      )
+      .get(session.id) as { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
+
+    const dInput = tokenDelta(input, prev?.input);
+    const dOutput = tokenDelta(output, prev?.output);
+    const dCacheRead = tokenDelta(cacheRead, prev?.cacheRead);
+    const dCacheWrite = tokenDelta(cacheWrite, prev?.cacheWrite);
+
+    db.query(
+      `INSERT INTO session_token_watermarks (session_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET
+         input_tokens = excluded.input_tokens,
+         output_tokens = excluded.output_tokens,
+         cache_read_tokens = excluded.cache_read_tokens,
+         cache_write_tokens = excluded.cache_write_tokens,
+         updated_at = excluded.updated_at`,
+    ).run(session.id, input, output, cacheRead, cacheWrite, nowIso);
+
+    db.query(
+      `INSERT INTO telemetry_token_daily (day, session_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(day, session_id, provider, model) DO UPDATE SET
+         input_tokens = input_tokens + excluded.input_tokens,
+         output_tokens = output_tokens + excluded.output_tokens,
+         cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+         cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens`,
+    ).run(day, session.id, provider, model, dInput, dOutput, dCacheRead, dCacheWrite);
+
+    db.query("DELETE FROM telemetry_token_daily WHERE day < ?").run(addDays(day, -COUNTER_RETENTION_DAYS));
+  })();
 }
 
 // ── Sender bookkeeping (SQLite, never telemetry.json) ─────────────────────
@@ -110,6 +185,11 @@ export function buildRollup(db: Database, installId: string, day: string, versio
         reviewsApproved: 0,
         reviewsRejected: 0,
         reviewsNeedMoreEvidence: 0,
+        sessionsReportingUsage: 0,
+        tokensInput: 0,
+        tokensOutput: 0,
+        tokensCacheRead: 0,
+        tokensCacheWrite: 0,
       };
       rows.set(key, row);
     }
@@ -184,8 +264,45 @@ export function buildRollup(db: Database, installId: string, day: string, versio
     if (row) row.costUsd = Math.round(cents) / 100;
   }
 
+  const tokenRows = db
+    .query(
+      `SELECT provider, model,
+              COUNT(DISTINCT session_id) AS reporting,
+              COALESCE(SUM(input_tokens), 0) AS input,
+              COALESCE(SUM(output_tokens), 0) AS output,
+              COALESCE(SUM(cache_read_tokens), 0) AS cacheRead,
+              COALESCE(SUM(cache_write_tokens), 0) AS cacheWrite
+       FROM telemetry_token_daily
+       WHERE day = ?
+       GROUP BY provider, model`,
+    )
+    .all(day) as Array<{
+    provider: string;
+    model: string;
+    reporting: number;
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+  }>;
+  for (const r of tokenRows) {
+    const row = rowFor(r.provider, r.model);
+    if (!row) continue;
+    row.sessionsReportingUsage += clampTokenInt(r.reporting);
+    row.tokensInput += clampTokenInt(r.input);
+    row.tokensOutput += clampTokenInt(r.output);
+    row.tokensCacheRead += clampTokenInt(r.cacheRead);
+    row.tokensCacheWrite += clampTokenInt(r.cacheWrite);
+  }
+
   const models = [...rows.values()]
-    .sort((a, b) => b.sessionsStarted + b.findingsCreated - (a.sessionsStarted + a.findingsCreated))
+    .sort(
+      (a, b) =>
+        b.sessionsStarted +
+        b.findingsCreated +
+        b.sessionsReportingUsage -
+        (a.sessionsStarted + a.findingsCreated + a.sessionsReportingUsage),
+    )
     .slice(0, TELEMETRY_MAX_MODEL_ROWS);
 
   const reportsGenerated = Object.fromEntries(
@@ -201,20 +318,50 @@ export function buildRollup(db: Database, installId: string, day: string, versio
     reportsGenerated[format as TelemetryReportFormat][mode] += Math.max(0, Math.trunc(c.count));
   }
 
+  const probesRun = Object.fromEntries(TELEMETRY_PROBE_CLASSES.map((c) => [c, 0])) as Record<TelemetryProbeClass, number>;
+  const probeCalls = db
+    .query(
+      `SELECT m.tool_input_json AS inputJson
+       FROM session_messages m
+       JOIN sessions s ON s.id = m.session_id
+       JOIN engagements e ON e.id = s.engagement_id
+       WHERE m.kind = 'tool_call'
+         AND m.tool_name = 'riftor_probe'
+         AND m.created_at >= ? AND m.created_at < ?
+         AND ${REAL_ENGAGEMENT}`,
+    )
+    .all(from, to, SAMPLE_ENGAGEMENT_NAME) as Array<{ inputJson: string | null }>;
+  for (const call of probeCalls) {
+    if (!call.inputJson) continue;
+    try {
+      const parsed = JSON.parse(call.inputJson) as { vulnClass?: unknown };
+      if (
+        typeof parsed?.vulnClass === "string" &&
+        TELEMETRY_PROBE_CLASSES.includes(parsed.vulnClass as TelemetryProbeClass)
+      ) {
+        probesRun[parsed.vulnClass as TelemetryProbeClass] += 1;
+      }
+    } catch {
+      // ignore malformed tool_input_json
+    }
+  }
+
   return {
-    schemaVersion: TELEMETRY_SCHEMA_VERSION,
+    schemaVersion: TELEMETRY_ROLLUP_SCHEMA_VERSION,
     kind: "rollup",
     installId,
     version,
     day,
     models,
     reportsGenerated,
+    probesRun,
   };
 }
 
 export function isEmptyRollup(rollup: TelemetryRollup): boolean {
   return (
     rollup.models.length === 0 &&
-    Object.values(rollup.reportsGenerated).every((c) => c.redacted === 0 && c.unredacted === 0)
+    Object.values(rollup.reportsGenerated).every((c) => c.redacted === 0 && c.unredacted === 0) &&
+    Object.values(rollup.probesRun).every((n) => n === 0)
   );
 }

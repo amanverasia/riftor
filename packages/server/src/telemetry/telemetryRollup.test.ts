@@ -5,12 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   TELEMETRY_MAX_MODEL_ROWS,
+  TELEMETRY_PROBE_CLASSES,
+  TELEMETRY_ROLLUP_SCHEMA_VERSION,
   isValidTelemetryRollup,
   normalizeTelemetryModel,
   type AgentRole,
   type ProviderKind,
   type TelemetryModelRow,
   type TelemetryPreview,
+  type TelemetryProbeClass,
   type TelemetryRollup,
   type TelemetryStatus,
 } from "@riftor/contracts";
@@ -54,19 +57,26 @@ function emptyRow(provider: TelemetryModelRow["provider"], model: string): Telem
     reviewsApproved: 0,
     reviewsRejected: 0,
     reviewsNeedMoreEvidence: 0,
+    sessionsReportingUsage: 0,
+    tokensInput: 0,
+    tokensOutput: 0,
+    tokensCacheRead: 0,
+    tokensCacheWrite: 0,
   };
 }
 
 function validRollup(overrides: Partial<TelemetryRollup> = {}): TelemetryRollup {
   const fmt = { redacted: 0, unredacted: 0 };
+  const probesRun = Object.fromEntries(TELEMETRY_PROBE_CLASSES.map((c) => [c, 0])) as Record<TelemetryProbeClass, number>;
   return {
-    schemaVersion: 1,
+    schemaVersion: TELEMETRY_ROLLUP_SCHEMA_VERSION,
     kind: "rollup",
     installId: INSTALL_ID,
     version: "1.5.0",
     day: DAY,
     models: [emptyRow("omp", "claude-opus-5.5")],
     reportsGenerated: { markdown: fmt, hackerone: fmt, json: fmt, sarif: fmt, html: fmt, pdf: fmt },
+    probesRun,
     ...overrides,
   };
 }
@@ -245,6 +255,11 @@ describe("rollup builder", () => {
       reviewsApproved: 1,
       reviewsRejected: 1,
       reviewsNeedMoreEvidence: 1,
+      sessionsReportingUsage: 0,
+      tokensInput: 0,
+      tokensOutput: 0,
+      tokensCacheRead: 0,
+      tokensCacheWrite: 0,
     });
     expect(byKey["pi/other"]).toMatchObject({ sessionsStarted: 1, sessionsSettled: 0, findingsCreated: 1, costUsd: 0.1 });
     expect(byKey["acp/unreported"]).toMatchObject({ sessionsStarted: 1, findingsCreated: 0 });

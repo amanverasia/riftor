@@ -19,10 +19,11 @@
  */
 import {
   isValidTelemetryHeartbeat,
-  isValidTelemetryRollup,
+  isValidTelemetryRollupPayload,
+  TELEMETRY_PROBE_CLASSES,
   TELEMETRY_REPORT_FORMATS,
   type TelemetryHeartbeat,
-  type TelemetryRollup,
+  type TelemetryRollupPayload,
 } from "../../../packages/contracts/src/telemetry.ts";
 import type { D1PreparedStatement, Env, ExecutionContext } from "./env";
 
@@ -148,7 +149,7 @@ export async function ingestHeartbeat(env: Env, hb: TelemetryHeartbeat, now: num
 
 export type RollupResult = "accepted" | "duplicate" | "out_of_range" | "over_budget";
 
-export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): Promise<RollupResult> {
+export async function ingestRollup(env: Env, r: TelemetryRollupPayload, now: number): Promise<RollupResult> {
   const dayMs = Date.parse(`${r.day}T00:00:00Z`);
   const today = Date.parse(`${utcDay(now)}T00:00:00Z`);
   // Only finished days, and only within the client's backfill window.
@@ -164,11 +165,22 @@ export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): P
     ),
   ];
   for (const m of r.models) {
+    const usage =
+      "sessionsReportingUsage" in m
+        ? {
+            reporting: m.sessionsReportingUsage,
+            input: m.tokensInput,
+            output: m.tokensOutput,
+            cacheRead: m.tokensCacheRead,
+            cacheWrite: m.tokensCacheWrite,
+          }
+        : { reporting: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     stmts.push(
       env.DB.prepare(
         `INSERT INTO model_daily (day, provider, model, installs, sessions_started, sessions_settled, cost_cents,
-           findings_created, reviews_approved, reviews_rejected, reviews_need_more_evidence)
-         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+           findings_created, reviews_approved, reviews_rejected, reviews_need_more_evidence,
+           sessions_reporting_usage, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(day, provider, model) DO UPDATE SET
            installs = installs + 1,
            sessions_started = sessions_started + excluded.sessions_started,
@@ -177,7 +189,12 @@ export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): P
            findings_created = findings_created + excluded.findings_created,
            reviews_approved = reviews_approved + excluded.reviews_approved,
            reviews_rejected = reviews_rejected + excluded.reviews_rejected,
-           reviews_need_more_evidence = reviews_need_more_evidence + excluded.reviews_need_more_evidence`,
+           reviews_need_more_evidence = reviews_need_more_evidence + excluded.reviews_need_more_evidence,
+           sessions_reporting_usage = sessions_reporting_usage + excluded.sessions_reporting_usage,
+           tokens_input = tokens_input + excluded.tokens_input,
+           tokens_output = tokens_output + excluded.tokens_output,
+           tokens_cache_read = tokens_cache_read + excluded.tokens_cache_read,
+           tokens_cache_write = tokens_cache_write + excluded.tokens_cache_write`,
       ).bind(
         r.day,
         m.provider,
@@ -189,6 +206,11 @@ export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): P
         m.reviewsApproved,
         m.reviewsRejected,
         m.reviewsNeedMoreEvidence,
+        usage.reporting,
+        usage.input,
+        usage.output,
+        usage.cacheRead,
+        usage.cacheWrite,
       ),
     );
   }
@@ -202,6 +224,18 @@ export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): P
            redacted = redacted + excluded.redacted, unredacted = unredacted + excluded.unredacted`,
       ).bind(r.day, format, c.redacted, c.unredacted),
     );
+  }
+  if (r.schemaVersion === 2) {
+    for (const probeClass of TELEMETRY_PROBE_CLASSES) {
+      const runs = r.probesRun[probeClass];
+      if (runs === 0) continue;
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO probes_daily (day, probe_class, runs) VALUES (?1, ?2, ?3)
+           ON CONFLICT(day, probe_class) DO UPDATE SET runs = runs + excluded.runs`,
+        ).bind(r.day, probeClass, runs),
+      );
+    }
   }
 
   // Known duplicates are answered from a read, without spending budget.
@@ -275,7 +309,10 @@ export async function buildStats(env: Env, now: number) {
       `SELECT provider, model, SUM(installs) AS installDays, SUM(sessions_started) AS sessionsStarted,
          SUM(sessions_settled) AS sessionsSettled, SUM(cost_cents) / 100.0 AS costUsd,
          SUM(findings_created) AS findingsCreated, SUM(reviews_approved) AS reviewsApproved,
-         SUM(reviews_rejected) AS reviewsRejected, SUM(reviews_need_more_evidence) AS reviewsNeedMoreEvidence
+         SUM(reviews_rejected) AS reviewsRejected, SUM(reviews_need_more_evidence) AS reviewsNeedMoreEvidence,
+         SUM(sessions_reporting_usage) AS sessionsReportingUsage, SUM(tokens_input) AS tokensInput,
+         SUM(tokens_output) AS tokensOutput, SUM(tokens_cache_read) AS tokensCacheRead,
+         SUM(tokens_cache_write) AS tokensCacheWrite
        FROM model_daily WHERE day >= ?1 GROUP BY provider, model ORDER BY sessionsStarted DESC`,
     )
       .bind(since(30))
@@ -286,6 +323,15 @@ export async function buildStats(env: Env, now: number) {
     await env.DB.prepare(
       `SELECT format, SUM(redacted) AS redacted, SUM(unredacted) AS unredacted FROM reports_daily
        WHERE day >= ?1 GROUP BY format ORDER BY format`,
+    )
+      .bind(since(30))
+      .all()
+  ).results;
+
+  const probes = (
+    await env.DB.prepare(
+      `SELECT probe_class AS probeClass, SUM(runs) AS runs FROM probes_daily
+       WHERE day >= ?1 GROUP BY probe_class ORDER BY runs DESC, probe_class ASC`,
     )
       .bind(since(30))
       .all()
@@ -302,7 +348,7 @@ export async function buildStats(env: Env, now: number) {
       arch: await mix("arch"),
       installMethods: await mix("install_method"),
     },
-    last30Days: { models, reports },
+    last30Days: { models, reports, probes },
     writeBudget: {
       limit: writeBudgetPerDay(env),
       usedToday: await count(`SELECT writes AS n FROM ingest_budget WHERE day = ?1`, today),
@@ -372,7 +418,7 @@ export async function handle(req: Request, env: Env, opts: HandleOptions = {}): 
       case "POST /v1/rollup": {
         const body = await readJson(req);
         if (!body.ok) return body.res;
-        if (!isValidTelemetryRollup(body.value)) return json({ error: "invalid rollup" }, 400);
+        if (!isValidTelemetryRollupPayload(body.value)) return json({ error: "invalid rollup" }, 400);
         const result = paused ? "paused" : await ingestRollup(env, body.value, now);
         // Over budget: a non-2xx makes the client keep the day and retry later, so real data is not lost.
         if (result === "over_budget") return json({ result }, 503);

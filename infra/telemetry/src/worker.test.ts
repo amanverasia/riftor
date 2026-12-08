@@ -3,7 +3,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TelemetryHeartbeat, TelemetryRollup } from "../../../packages/contracts/src/telemetry.ts";
+import type {
+  TelemetryHeartbeat,
+  TelemetryRollup,
+  TelemetryRollupV1,
+} from "../../../packages/contracts/src/telemetry.ts";
 import { migrateSchema } from "../../../packages/server/src/db/database.ts";
 import { TelemetrySender, type TelemetryStores } from "../../../packages/server/src/telemetry/sender.ts";
 import type { D1Database, D1PreparedStatement, D1Result, Env } from "./env";
@@ -76,13 +80,45 @@ function heartbeat(installId = ID_A, extra: Partial<TelemetryHeartbeat> = {}): T
   };
 }
 
-function rollup(installId = ID_A, day = "2026-12-07"): TelemetryRollup {
+function rollupV1(installId = ID_A, day = "2026-12-07"): TelemetryRollupV1 {
   const zero = { redacted: 0, unredacted: 0 };
   return {
     schemaVersion: 1,
     kind: "rollup",
     installId,
-    version: "1.5.0",
+    version: "1.6.0",
+    day,
+    models: [
+      {
+        provider: "omp",
+        model: "claude-opus-5.5",
+        sessionsStarted: 1,
+        sessionsSettled: 1,
+        costUsd: 1.5,
+        findingsCreated: 2,
+        reviewsApproved: 1,
+        reviewsRejected: 0,
+        reviewsNeedMoreEvidence: 0,
+      },
+    ],
+    reportsGenerated: {
+      markdown: zero,
+      hackerone: zero,
+      json: zero,
+      sarif: zero,
+      html: zero,
+      pdf: zero,
+    },
+  };
+}
+
+function rollup(installId = ID_A, day = "2026-12-07"): TelemetryRollup {
+  const zero = { redacted: 0, unredacted: 0 };
+  return {
+    schemaVersion: 2,
+    kind: "rollup",
+    installId,
+    version: "1.6.1",
     day,
     models: [
       {
@@ -95,6 +131,11 @@ function rollup(installId = ID_A, day = "2026-12-07"): TelemetryRollup {
         reviewsApproved: 3,
         reviewsRejected: 1,
         reviewsNeedMoreEvidence: 1,
+        sessionsReportingUsage: 2,
+        tokensInput: 1000,
+        tokensOutput: 250,
+        tokensCacheRead: 4000,
+        tokensCacheWrite: 100,
       },
     ],
     reportsGenerated: {
@@ -105,6 +146,7 @@ function rollup(installId = ID_A, day = "2026-12-07"): TelemetryRollup {
       html: zero,
       pdf: { redacted: 1, unredacted: 1 },
     },
+    probesRun: { sqli: 3, nosql: 0, lfi: 1, ssrf: 2, cmd: 0, ssti: 0, crlf: 0 },
   };
 }
 
@@ -146,6 +188,16 @@ describe("telemetry ingest worker", () => {
     expect((await handle(post("/v1/heartbeat", heartbeat(), { "content-type": "text/plain" }), env, noPrune)).status).toBe(415);
     expect((await handle(post("/v1/heartbeat", "x".repeat(40_000)), env, noPrune)).status).toBe(413);
     expect((await handle(post("/v1/rollup", { ...rollup(), target: "https://acme.example" }), env, noPrune)).status).toBe(400);
+    expect((await handle(post("/v1/rollup", { ...rollupV1(), target: "https://acme.example" }), env, noPrune)).status).toBe(400);
+    expect(
+      (
+        await handle(
+          post("/v1/rollup", { ...rollup(), probesRun: { ...rollup().probesRun, xss: 1 } }),
+          env,
+          noPrune,
+        )
+      ).status,
+    ).toBe(400);
     expect(db.query("SELECT COUNT(*) AS n FROM installs_live").get()).toEqual({ n: 0 });
     expect(db.query("SELECT COUNT(*) AS n FROM rollup_receipts").get()).toEqual({ n: 0 });
   });
@@ -167,6 +219,36 @@ describe("telemetry ingest worker", () => {
     expect(db.query("SELECT format, redacted, unredacted FROM reports_daily ORDER BY format").all()).toEqual([
       { format: "markdown", redacted: 4, unredacted: 0 },
       { format: "pdf", redacted: 2, unredacted: 2 },
+    ]);
+    expect(db.query("SELECT probe_class, runs FROM probes_daily ORDER BY probe_class").all()).toEqual([
+      { probe_class: "lfi", runs: 2 },
+      { probe_class: "sqli", runs: 6 },
+      { probe_class: "ssrf", runs: 4 },
+    ]);
+  });
+
+  test("accepts both v1 (v1.6.0) and v2 rollups and aggregates tokens and probes into stats", async () => {
+    const { env } = makeEnv({ STATS_TOKEN: TOKEN });
+    expect((await (await handle(post("/v1/rollup", rollupV1(ID_A)), env, noPrune)).json())).toEqual({ result: "accepted" });
+    expect((await (await handle(post("/v1/rollup", rollup(ID_B)), env, noPrune)).json())).toEqual({ result: "accepted" });
+
+    const stats = (await (await handle(getStats(TOKEN), env, noPrune)).json()) as any;
+    expect(stats.last30Days.models[0]).toMatchObject({
+      provider: "omp",
+      model: "claude-opus-5.5",
+      installDays: 2,
+      sessionsStarted: 4,
+      costUsd: 5.75,
+      sessionsReportingUsage: 2,
+      tokensInput: 1000,
+      tokensOutput: 250,
+      tokensCacheRead: 4000,
+      tokensCacheWrite: 100,
+    });
+    expect(stats.last30Days.probes).toEqual([
+      { probeClass: "sqli", runs: 3 },
+      { probeClass: "ssrf", runs: 2 },
+      { probeClass: "lfi", runs: 1 },
     ]);
   });
 
@@ -315,6 +397,29 @@ describe("abuse limits (account-wide free tier)", () => {
     expect(intervals[29]).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC * 4); // 90/100
     const stats = (await (await handle(getStats(TOKEN), env, noPrune)).json()) as any;
     expect(stats.writeBudget).toEqual({ limit: 100, usedToday: 90 });
+  });
+
+  test("probe rows in a v2 rollup are charged against the daily write budget", async () => {
+    // budget 100: consume 96 rows (32 installs * 3 rows), leaving 4 rows.
+    // A v2 rollup with 1 receipt + 1 model + 3 probe classes + 1 budget row = 6 writes -> 503.
+    const { env, db } = makeEnv({ WRITE_BUDGET_PER_DAY: "100" });
+    for (let i = 1; i <= 32; i++) {
+      await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, noPrune);
+    }
+    const before = realWrites(db);
+    const v2 = rollup(ID_A);
+    v2.reportsGenerated = {
+      markdown: { redacted: 0, unredacted: 0 },
+      hackerone: { redacted: 0, unredacted: 0 },
+      json: { redacted: 0, unredacted: 0 },
+      sarif: { redacted: 0, unredacted: 0 },
+      html: { redacted: 0, unredacted: 0 },
+      pdf: { redacted: 0, unredacted: 0 },
+    };
+    const res = await handle(post("/v1/rollup", v2), env, noPrune);
+    expect(res.status).toBe(503);
+    expect(realWrites(db)).toBe(before);
+    expect(db.query("SELECT COUNT(*) AS n FROM probes_daily").get()).toEqual({ n: 0 });
   });
 });
 
