@@ -19,6 +19,7 @@ import {
   type Scope,
 } from "@riftor/contracts";
 import { RiftorApiClient } from "./apiClient.ts";
+import { registerBurpTool } from "./burpTool.ts";
 import { getPayloads, PAYLOAD_CATEGORIES } from "./payloads.ts";
 import { isSubagentPollingCommand } from "./pollingGuard.ts";
 import { buildRiftorSystemPrompt } from "./prompts.ts";
@@ -660,6 +661,17 @@ export default function riftorExtension(pi: ExtensionApi) {
         details: { url: params.url, method, exitCode: res.code },
       };
     },
+  });
+
+  // 4b. Burp MCP bridge tool
+  registerBurpTool({
+    pi,
+    client,
+    nonce,
+    refreshSnapshot,
+    assertScopeForHost,
+    wrapUntrusted,
+    truncateText,
   });
 
   // 5. Findings tool

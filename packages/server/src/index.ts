@@ -2,6 +2,7 @@ import { isTailscaleOrLoopbackIp, type BindMode } from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler, extractBearerToken } from "./api/routes.ts";
 import { CaidoClient } from "./caido/caidoClient.ts";
+import { BurpMcpClient } from "./burp/burpMcpClient.ts";
 import { loadConfig, loadSecrets, type RiftorConfig } from "./config.ts";
 import { openDatabase } from "./db/database.ts";
 import { RiftorStores } from "./db/stores.ts";
@@ -31,6 +32,7 @@ export * from "./runtime/errorClassifier.ts";
 export * from "./runtime/sessionManager.ts";
 export * from "./runtime/orchestrator.ts";
 export * from "./caido/caidoClient.ts";
+export * from "./burp/burpMcpClient.ts";
 export * from "./mcp/mcpServer.ts";
 
 export interface RiftorServerHandle {
@@ -43,6 +45,7 @@ export interface RiftorServerHandle {
   sessionManager: SessionManager;
   orchestrator: EngagementOrchestrator;
   caido: CaidoClient;
+  burp: BurpMcpClient;
   stop: () => void;
 }
 
@@ -61,6 +64,10 @@ export async function startRiftorServer(
   const db = openDatabase(config.dbPath);
   const stores = new RiftorStores(db, config.dataDir);
   stores.reconcileStaleOnStartup();
+  // Existing engagements pick up checklist items added by newer releases.
+  for (const engagement of stores.listEngagements()) {
+    stores.syncMethodologyDefaults(engagement.id);
+  }
 
   const wsHub = new WsHub();
   wsHub.setSessionEngagementResolver((sessionId) => stores.getSession(sessionId)?.engagementId);
@@ -76,6 +83,10 @@ export async function startRiftorServer(
   const caido = new CaidoClient({
     url: secrets.caidoUrl || "http://127.0.0.1:8080",
     token: secrets.caidoToken,
+  });
+  const burp = new BurpMcpClient({
+    url: secrets.burpMcpUrl || "",
+    token: secrets.burpMcpToken,
   });
 
   const nodeHub = new NodeHub(stores, wsHub, config);
@@ -102,6 +113,7 @@ export async function startRiftorServer(
     orchestrator,
     mcpServer,
     caido,
+    burp,
     webhookNotifier,
   });
 
@@ -200,6 +212,7 @@ export async function startRiftorServer(
   const stop = () => {
     nodeHub.disconnectAll();
     sessionManager.stopAll();
+    burp.close();
     server.stop(true);
     db.close();
   };
@@ -214,6 +227,7 @@ export async function startRiftorServer(
     sessionManager,
     orchestrator,
     caido,
+    burp,
     stop,
   };
 }

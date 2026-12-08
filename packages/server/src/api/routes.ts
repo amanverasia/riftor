@@ -3,6 +3,8 @@ import { join, normalize, resolve } from "node:path";
 import {
   ACTIVITY_TYPES,
   evaluateScopeHost,
+  isInfraHost,
+  normalizeHost,
   type AccessRole,
   type ActivityType,
   type AgentRole,
@@ -26,6 +28,7 @@ import {
   type SessionProviderBinary,
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
+import { type BurpMcpClient, burpCallTargets } from "../burp/burpMcpClient.ts";
 import { loadSecrets, saveSecrets, type EngagementWebhookOverride, type RiftorConfig } from "../config.ts";
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
 import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../db/findingDedup.ts";
@@ -54,7 +57,24 @@ export interface RouteDeps {
   orchestrator: EngagementOrchestrator;
   mcpServer: RiftorMcpServer;
   caido: CaidoClient;
+  burp: BurpMcpClient;
   webhookNotifier?: WebhookNotifier;
+}
+
+function extractHostForScope(target: string): string {
+  const trimmed = target.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("://")) {
+    try {
+      return normalizeHost(new URL(trimmed).hostname);
+    } catch {
+      return normalizeHost(trimmed);
+    }
+  }
+  if (trimmed.includes("::") && !trimmed.startsWith("[")) {
+    return normalizeHost(`[${trimmed}]`);
+  }
+  return normalizeHost(trimmed);
 }
 
 function json(data: unknown, status = 200): Response {
@@ -126,7 +146,7 @@ function serveStaticFile(webDistPath: string, pathname: string): Response {
 }
 
 export function createHttpHandler(deps: RouteDeps) {
-  const { config, stores, wsHub, nodeHub, sessionManager, orchestrator, mcpServer, caido, webhookNotifier } = deps;
+  const { config, stores, wsHub, nodeHub, sessionManager, orchestrator, mcpServer, caido, burp, webhookNotifier } = deps;
 
   return async function handleRequest(req: Request, _clientIp = ""): Promise<Response> {
     const url = new URL(req.url);
@@ -1213,6 +1233,59 @@ export function createHttpHandler(deps: RouteDeps) {
         return json({ approval });
       }
 
+      // ── Burp MCP ──
+      if ((path === "/api/burp/status" || path === "/api/agent/burp/status") && method === "GET") {
+        return json(await burp.getStatus());
+      }
+      if ((path === "/api/burp/tools" || path === "/api/agent/burp/tools") && method === "GET") {
+        try {
+          return json({ tools: await burp.listTools() });
+        } catch (error) {
+          return errJson(error instanceof Error ? error.message : String(error), 502);
+        }
+      }
+      if ((path === "/api/burp/call" || path === "/api/agent/burp/call") && method === "POST") {
+        if (principal?.role === "viewer") {
+          return errJson("Forbidden: viewer token is read-only", 403);
+        }
+        const body = await readJsonBody<{ name?: string; arguments?: Record<string, unknown>; engagementId?: string }>(req);
+        if (!body.name) return errJson("name is required");
+        if (
+          body.arguments !== undefined &&
+          (!body.arguments || typeof body.arguments !== "object" || Array.isArray(body.arguments))
+        ) {
+          return errJson("arguments must be a JSON object");
+        }
+        const args = body.arguments ?? {};
+        const requestedEngId =
+          typeof body.engagementId === "string" && body.engagementId.trim() ? body.engagementId.trim() : undefined;
+        const pinnedEngagementId = sessionCtx?.engagementId || principal?.engagementId;
+        if (pinnedEngagementId && requestedEngId && requestedEngId !== pinnedEngagementId) {
+          return errJson("Forbidden: token restricted to another engagement", 403);
+        }
+        const burpEngagementId = pinnedEngagementId || requestedEngId;
+        const engagement = burpEngagementId ? stores.getEngagement(burpEngagementId) : null;
+        if (burpEngagementId && !engagement) {
+          return errJson("Engagement not found", 404);
+        }
+        const scope = engagement?.scope;
+        if (scope) {
+          for (const target of burpCallTargets(args)) {
+            const host = extractHostForScope(target);
+            if (!host || isInfraHost(host)) continue;
+            const verdict = evaluateScopeHost(host, scope);
+            if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+              return errJson(`Blocked Burp call: ${verdict.message}`, 403);
+            }
+          }
+        }
+        try {
+          return json({ result: await burp.callTool(body.name, args) });
+        } catch (error) {
+          return errJson(error instanceof Error ? error.message : String(error), 502);
+        }
+      }
+
       // ── Caido Integration ──
       if (path === "/api/caido/status" && method === "GET") {
         return json(await caido.getStatus());
@@ -1276,6 +1349,8 @@ export function createHttpHandler(deps: RouteDeps) {
         return json({
           caidoUrl: s.caidoUrl,
           caidoTokenConfigured: Boolean(s.caidoToken),
+          burpMcpUrl: s.burpMcpUrl,
+          burpMcpTokenConfigured: Boolean(s.burpMcpToken),
           shodanConfigured: Boolean(s.shodanApiKey),
           githubConfigured: Boolean(s.githubToken),
           webhookConfigured: Boolean(s.webhookUrl),
@@ -1288,6 +1363,8 @@ export function createHttpHandler(deps: RouteDeps) {
         const body = await readJsonBody<{
           caidoUrl?: string;
           caidoToken?: string;
+          burpMcpUrl?: string;
+          burpMcpToken?: string;
           shodanApiKey?: string;
           githubToken?: string;
           webhookUrl?: string;
@@ -1361,6 +1438,8 @@ export function createHttpHandler(deps: RouteDeps) {
         saveSecrets(config.dataDir, {
           caidoUrl: body.caidoUrl,
           caidoToken: body.caidoToken,
+          burpMcpUrl: body.burpMcpUrl,
+          burpMcpToken: body.burpMcpToken,
           shodanApiKey: body.shodanApiKey,
           githubToken: body.githubToken,
           webhookUrl: body.webhookUrl,
@@ -1368,6 +1447,13 @@ export function createHttpHandler(deps: RouteDeps) {
           ...(webhookCooldownSec !== undefined ? { webhookCooldownSec } : {}),
           ...(engagementWebhooksUpdate !== undefined ? { engagementWebhooks: engagementWebhooksUpdate } : {}),
         });
+        if (body.burpMcpUrl !== undefined || body.burpMcpToken !== undefined) {
+          const nextSecrets = loadSecrets(config.dataDir);
+          burp?.setConfig({
+            url: nextSecrets.burpMcpUrl || "",
+            token: nextSecrets.burpMcpToken,
+          });
+        }
         return json({ ok: true });
       }
       if (path === "/api/notifications/test" && method === "POST") {
