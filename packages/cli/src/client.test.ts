@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  apiRequest,
   friendlyConnectionError,
   normalizeBaseUrl,
   readAuthTokenFromConfig,
@@ -114,5 +115,87 @@ describe("friendlyConnectionError", () => {
 
   test("falls back to the raw detail for unknown errors", () => {
     expect(friendlyConnectionError("http://127.0.0.1:4777", new Error("boom"))).toContain("boom");
+  });
+});
+
+describe("apiRequest", () => {
+  test("times out by default on slow requests but allows disabling the timeout for long prompts", async () => {
+    const server = Bun.serve({
+      port: 0,
+      async fetch() {
+        await new Promise((r) => setTimeout(r, 80));
+        return Response.json({ ok: true });
+      },
+    });
+    try {
+      const conn = { baseUrl: `http://127.0.0.1:${server.port}`, token: "test-token", timeoutMs: 25 };
+      await expect(apiRequest(conn, "POST", "/api/sessions/s1/prompt", { message: "hi" })).rejects.toThrow(
+        /timed out/,
+      );
+      const res = await apiRequest<{ ok: boolean }>(
+        conn,
+        "POST",
+        "/api/sessions/s1/prompt",
+        { message: "hi" },
+        { timeoutMs: null },
+      );
+      expect(res.ok).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("machines add accepts --no-auth and forwards checkAuth=false", async () => {
+    let readinessBody: unknown;
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/machines" && req.method === "POST") {
+          return Response.json({
+            machine: { id: "mch_1", sshTarget: "op@10.0.0.5" },
+          });
+        }
+        if (url.pathname === "/api/machines/mch_1/readiness" && req.method === "POST") {
+          readinessBody = await req.json();
+          return Response.json({
+            machine: { id: "mch_1", capabilities: { os: "linux", isKali: false } },
+            readiness: {
+              status: "ready",
+              online: true,
+              providers: [],
+              tools: { ok: [], broken: [] },
+              issues: [],
+            },
+          });
+        }
+        return Response.json({ error: "not found" }, { status: 404 });
+      },
+    });
+    try {
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          "run",
+          join(import.meta.dir, "index.ts"),
+          "machines",
+          "add",
+          "kali",
+          "--ssh",
+          "op@10.0.0.5",
+          "--no-auth",
+          "--url",
+          `http://127.0.0.1:${server.port}`,
+          "--token",
+          "test-token",
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const exitCode = await proc.exited;
+      expect(exitCode).toBe(0);
+      expect(readinessBody).toEqual({ checkAuth: false });
+    } finally {
+      server.stop(true);
+    }
   });
 });

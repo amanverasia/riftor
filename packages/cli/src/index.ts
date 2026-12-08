@@ -84,7 +84,7 @@ Usage:
   riftor engagements export <engagementId> [--out <file.json>]
   riftor engagements import <file.json>
   riftor machines list [--json]
-  riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor]
+  riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
   riftor machines probe <machineId> [--no-auth] [--refresh] [--json]   (readiness diagnostics)
   riftor attach <sessionId>
   riftor approvals [approve <id> | deny <id>] [--json]
@@ -325,13 +325,13 @@ function printReadiness(r: MachineReadiness): void {
 }
 
 const MACHINES_USAGE =
-  "riftor machines list | add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] | probe <machineId> [--no-auth] [--refresh] [--json]";
+  "riftor machines list | add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth] | probe <machineId> [--no-auth] [--refresh] [--json]";
 
 async function cmdMachines(args: string[], flags: Record<string, string | boolean>) {
   const sub = args[0] || "list";
   const subFlags: Record<string, readonly string[]> = {
     list: ["json"],
-    add: ["ssh", "port", "identity", "workdir"],
+    add: ["ssh", "port", "identity", "workdir", "no-auth"],
     probe: ["no-auth", "refresh", "json"],
   };
   assertKnownFlags(flags, [...CONN_FLAGS, ...(subFlags[sub] ?? [])], MACHINES_USAGE);
@@ -459,7 +459,13 @@ async function cmdAttach(args: string[], flags: Record<string, string | boolean>
       console.log("[aborted]");
       continue;
     }
-    await apiRequest(conn, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/prompt`, { message: trimmed });
+    await apiRequest(
+      conn,
+      "POST",
+      `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      { message: trimmed },
+      { timeoutMs: flags.timeout !== undefined ? conn.timeoutMs : null },
+    );
   }
   ws.close();
   rl.close();

@@ -130,16 +130,23 @@ function authHint(conn: ApiConnection): string {
   return `Pass --token <token>, set RIFTOR_AUTH_TOKEN${where}.`;
 }
 
+export interface ApiRequestOptions {
+  /** Override `conn.timeoutMs` for this call, or `null` to disable the timeout. */
+  timeoutMs?: number | null;
+}
+
 /** JSON API request with a timeout and human-readable connection/auth errors. */
 export async function apiRequest<T>(
   conn: ApiConnection,
   method: string,
   path: string,
   body?: unknown,
+  opts?: ApiRequestOptions,
 ): Promise<T> {
   if (!conn.token) {
     throw new Error(`No auth token found for ${conn.baseUrl}. ${authHint(conn)}`);
   }
+  const effectiveTimeoutMs = opts && "timeoutMs" in opts ? opts.timeoutMs : conn.timeoutMs;
   let res: Response;
   try {
     res = await fetch(`${conn.baseUrl}${path}`, {
@@ -149,10 +156,10 @@ export async function apiRequest<T>(
         "Content-Type": "application/json",
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(conn.timeoutMs),
+      ...(effectiveTimeoutMs != null ? { signal: AbortSignal.timeout(effectiveTimeoutMs) } : {}),
     });
   } catch (err) {
-    throw new Error(friendlyConnectionError(conn.baseUrl, err, conn.timeoutMs));
+    throw new Error(friendlyConnectionError(conn.baseUrl, err, effectiveTimeoutMs ?? undefined));
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
