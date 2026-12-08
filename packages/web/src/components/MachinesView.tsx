@@ -22,6 +22,7 @@ import {
 import { apiFetch } from "../api.ts";
 import { formatMachineStatusLabel } from "../lib/attentionQueue.ts";
 import { useModalFocus } from "../lib/useModalFocus.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 interface Props {
   machines: Machine[];
@@ -43,6 +44,9 @@ export function MachinesView({
   const [probingId, setProbingId] = useState<string | null>(null);
   const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
   const [peers, setPeers] = useState<TailscalePeer[]>([]);
+  const [pendingRemove, setPendingRemove] = useState<Machine | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
 
   // Node relay token onboarding
   const [nodeTokens, setNodeTokens] = useState<NodeJoinTokenRecord[]>([]);
@@ -156,8 +160,17 @@ export function MachinesView({
   }
 
   async function removeMachine(id: string) {
-    await apiFetch(`/api/machines/${id}`, { method: "DELETE" });
-    onMachineDeleted(id);
+    setRemoveBusy(true);
+    setRemoveError(null);
+    try {
+      await apiFetch(`/api/machines/${id}`, { method: "DELETE" });
+      onMachineDeleted(id);
+      setPendingRemove(null);
+    } catch (err) {
+      setRemoveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemoveBusy(false);
+    }
   }
 
   function prefillFromPeer(peer: TailscalePeer) {
@@ -329,7 +342,10 @@ export function MachinesView({
                   <button
                     type="button"
                     aria-label={`Remove machine ${m.name}`}
-                    onClick={() => removeMachine(m.id)}
+                    onClick={() => {
+                      setRemoveError(null);
+                      setPendingRemove(m);
+                    }}
                     className="rounded-lg border border-danger/30 p-1.5 text-danger hover:bg-danger-surface"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -545,6 +561,27 @@ export function MachinesView({
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title={pendingRemove ? `Remove machine "${pendingRemove.name}"?` : "Remove machine?"}
+        message={
+          pendingRemove
+            ? `"${pendingRemove.name}" will be removed from Node Fleet. Sessions assigned to it lose their execution host until you enroll it again. The remote host itself is not changed.`
+            : ""
+        }
+        confirmLabel="Remove machine"
+        busy={removeBusy}
+        error={removeError}
+        onCancel={() => {
+          if (removeBusy) return;
+          setPendingRemove(null);
+          setRemoveError(null);
+        }}
+        onConfirm={() => {
+          if (pendingRemove) void removeMachine(pendingRemove.id);
+        }}
+      />
     </div>
   );
 }

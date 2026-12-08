@@ -73,7 +73,8 @@ export interface BuildAttentionQueueInput {
   sessions: AgentSession[];
   machines: Machine[];
   findings: Finding[];
-  chainValid: boolean;
+  /** null while the evidence-chain check is pending or unavailable. */
+  chainValid: boolean | null;
   brokenAtId?: string | null;
   readOnly?: boolean;
   budgetUsd?: number;
@@ -186,7 +187,7 @@ export function buildAttentionQueue({
   const sessionById = new Map(engSessions.map((s) => [s.id, s]));
   const machineById = new Map(machines.map((m) => [m.id, m]));
 
-  if (!chainValid) {
+  if (chainValid === false) {
     items.push({
       id: `integrity:${engagementId}`,
       kind: "evidence_integrity",

@@ -98,6 +98,28 @@ describe("attentionQueue", () => {
     expect(items).toEqual([]);
   });
 
+  test("does not claim an integrity alert (or a clean chain) while the check is pending", () => {
+    const pending = buildAttentionQueue({
+      engagementId: "eng_1",
+      approvals: [],
+      sessions: [makeSession({ status: "working" })],
+      machines: [makeMachine({ status: "online" })],
+      findings: [makeFinding()],
+      chainValid: null,
+    });
+    expect(pending).toEqual([]);
+
+    const failed = buildAttentionQueue({
+      engagementId: "eng_1",
+      approvals: [],
+      sessions: [makeSession({ status: "working" })],
+      machines: [makeMachine({ status: "online" })],
+      findings: [makeFinding()],
+      chainValid: false,
+    });
+    expect(failed.map((i) => i.kind)).toEqual(["evidence_integrity"]);
+  });
+
   test("orders integrity, approvals, errors, blocked sessions, offline nodes, and needs_review findings", () => {
     const items = buildAttentionQueue({
       engagementId: "eng_1",

@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { STATUS_STYLE } from "./types.ts";
+import { ConfirmDialog } from "../ConfirmDialog.tsx";
 
 interface OrchestrationInspectorProps {
   session: AgentSession;
@@ -68,6 +69,8 @@ export function OrchestrationInspector({
   const [childMachineId, setChildMachineId] = useState(machines[0]?.id ?? "mch_local");
   const [settleSummary, setSettleSummary] = useState("");
   const [showSettleInput, setShowSettleInput] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"stop" | "archive" | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   useEffect(() => {
     setShowChildForm(false);
@@ -111,6 +114,18 @@ export function OrchestrationInspector({
     if (ok) {
       setShowSettleInput(false);
       setSettleSummary("");
+    }
+  }
+
+  async function confirmDestructiveAction() {
+    if (!pendingAction) return;
+    setConfirmBusy(true);
+    try {
+      if (pendingAction === "stop") await onStop(session);
+      else await onArchive(session);
+      setPendingAction(null);
+    } finally {
+      setConfirmBusy(false);
     }
   }
 
@@ -194,7 +209,7 @@ export function OrchestrationInspector({
               <button
                 type="button"
                 disabled={actionBusy}
-                onClick={() => void onStop(session)}
+                onClick={() => setPendingAction("stop")}
                 className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink-2 hover:bg-surface-hover"
               >
                 <Square className="h-3 w-3" />
@@ -221,7 +236,7 @@ export function OrchestrationInspector({
             <button
               type="button"
               disabled={actionBusy}
-              onClick={() => void onArchive(session)}
+              onClick={() => setPendingAction("archive")}
               className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink-muted hover:bg-surface-hover hover:text-ink"
             >
               <Archive className="h-3 w-3" />
@@ -350,6 +365,30 @@ export function OrchestrationInspector({
           </div>
         </form>
       )}
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        title={
+          pendingAction === "stop"
+            ? `Stop "${session.title}"?`
+            : pendingAction === "archive"
+              ? `Archive "${session.title}"?`
+              : "Confirm session action?"
+        }
+        message={
+          pendingAction === "stop"
+            ? "The running agent process is terminated. Unsent work is lost; you can resume the session later from the inspector."
+            : pendingAction === "archive"
+              ? "The session is removed from the active map. Its transcript, findings, and evidence are kept and it can be resumed from history."
+              : ""
+        }
+        confirmLabel={pendingAction === "stop" ? "Stop session" : "Archive session"}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setPendingAction(null);
+        }}
+        onConfirm={() => void confirmDestructiveAction()}
+      />
     </div>
   );
 }
