@@ -1,0 +1,42 @@
+---
+// Replaces Starlight's Dark/Light/Auto <select> with a one-click toggle, like riftor.dev.
+// Starlight's ThemeProvider already applies the stored or system theme before paint;
+// this only flips it and stores the choice under the same `starlight-theme` key.
+---
+
+<riftor-theme-toggle>
+  <button type="button" class="theme-toggle" aria-label="Switch light or dark theme" title="Switch light or dark theme">
+    <span aria-hidden="true">◐</span>
+  </button>
+</riftor-theme-toggle>
+
+<style>
+  riftor-theme-toggle { display: inline-flex; }
+  .theme-toggle {
+    width: 2.25rem;
+    height: 2.25rem;
+    display: inline-grid;
+    place-items: center;
+    font-size: 1.1rem;
+    line-height: 1;
+    background: transparent;
+    color: var(--sl-color-white);
+    border: 2px solid var(--sl-color-gray-5);
+    cursor: pointer;
+  }
+  .theme-toggle:hover { border-color: var(--sl-color-accent); color: var(--sl-color-accent); }
+</style>
+
+<script>
+  class RiftorThemeToggle extends HTMLElement {
+    connectedCallback() {
+      this.querySelector('button')?.addEventListener('click', () => {
+        const root = document.documentElement;
+        const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+        root.dataset.theme = next;
+        try { localStorage.setItem('starlight-theme', next); } catch {}
+      });
+    }
+  }
+  if (!customElements.get('riftor-theme-toggle')) customElements.define('riftor-theme-toggle', RiftorThemeToggle);
+</script>
