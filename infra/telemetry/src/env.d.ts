@@ -22,7 +22,7 @@ export interface D1Database {
 
 export interface Env {
   DB: D1Database;
-  /** Bearer token for GET /v1/stats. Set with `wrangler secret put STATS_TOKEN`. */
+  /** Read credential for the private stats API and dashboard. */
   STATS_TOKEN?: string;
   /** Seconds between client heartbeats (min 900, max 86400). Raise to stay under the free tier. */
   HEARTBEAT_INTERVAL_SEC?: string;

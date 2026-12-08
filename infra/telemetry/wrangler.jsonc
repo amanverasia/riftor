@@ -2,7 +2,7 @@
   // Riftor telemetry ingest Worker (issue #59). Deploy: see README.md in this directory.
   "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
   "name": "riftor-telemetry",
-  "main": "src/index.ts",
+  "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
   // Only reachable on the custom domain; no *.workers.dev or preview URLs.
   "workers_dev": false,
@@ -10,7 +10,8 @@
   "routes": [{ "pattern": "telemetry.riftor.dev", "custom_domain": true }],
   // Request logs/traces off: nothing about callers is retained by this Worker.
   "observability": { "enabled": false },
-  // No cron triggers (free plan allows 5 per account); pruning is opportunistic.
+  // Refresh the private dashboard snapshot hourly. Ingest pruning is opportunistic.
+  "triggers": { "crons": ["0 * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",

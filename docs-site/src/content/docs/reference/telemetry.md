@@ -26,6 +26,14 @@ Targets, hostnames, IPs, scope, finding text, evidence, severities, reports, pro
 
 In **Settings → Usage data**, choose **Show exactly what's sent** to view the next payload. The same data is available from `GET /api/settings/telemetry/preview`.
 
+## Private usage dashboard
+
+Collector maintainers can open `/v1/stats/dashboard` on the telemetry Worker
+and sign in as `riftor` with the collector stats token as the password. The
+dashboard shows an hourly snapshot of install activity, version adoption,
+runtime usage, and reported model costs. Aggregate usage data is private
+during this rollout stage.
+
 ## Turn it off
 
 Any one of these works:

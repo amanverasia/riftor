@@ -17,6 +17,7 @@ import {
   MAX_HEARTBEAT_INTERVAL_SEC,
   MIN_HEARTBEAT_GAP_MS,
   prune,
+  refreshDashboardSnapshot,
   RETENTION_DAYS,
 } from "./index.ts";
 
@@ -165,6 +166,88 @@ function getStats(token?: string): Request {
 }
 
 const noPrune = { now: NOW, random: () => 0.99 };
+
+describe("private telemetry dashboard", () => {
+  const url = "https://telemetry.riftor.dev/v1/stats/dashboard";
+  const basic = `Basic ${btoa(`riftor:${TOKEN}`)}`;
+  const request = (authorization = basic) => new Request(url, { headers: { authorization } });
+
+  test("challenges unauthorized visitors before querying D1", async () => {
+    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN });
+    db.close();
+    for (const authorization of ["", "Basic !!!", `Basic ${btoa(`other:${TOKEN}`)}`, "Bearer wrong"]) {
+      const response = await handle(request(authorization), env, noPrune);
+      expect(response.status).toBe(401);
+      expect(response.headers.get("www-authenticate")).toContain("Basic");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await response.text()).not.toContain("Active this week");
+    }
+    expect((await handle(request(), { ...env, STATS_TOKEN: undefined }, noPrune)).status).toBe(401);
+    expect((await handle(new Request(`${url}?token=${TOKEN}`), env, noPrune)).status).toBe(401);
+    expect((await handle(new Request(getStats(), { headers: { authorization: basic } }), env, noPrune)).status).toBe(401);
+  });
+
+  test("serves precomputed metrics through one snapshot read and marks old data", async () => {
+    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN });
+    try {
+      const pending = await handle(request(), env, noPrune);
+      expect(await pending.text()).toContain("first hourly snapshot is pending");
+
+      await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
+      await handle(post("/v1/rollup", rollup()), env, noPrune);
+      // Test the render boundary independently of the ingest validator.
+      db.exec("UPDATE install_days SET version = '<script>'");
+      await refreshDashboardSnapshot(env, NOW);
+      await refreshDashboardSnapshot(env, NOW - 60_000);
+
+      const statements: string[] = [];
+      const readEnv = {
+        ...env,
+        DB: {
+          ...env.DB,
+          prepare(sql: string) {
+            statements.push(sql);
+            return env.DB.prepare(sql);
+          },
+        },
+      };
+      const response = await handle(request(`Bearer ${TOKEN}`), readEnv, { now: NOW + 2 * 60 * 60 * 1000 });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("text/html");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(statements).toEqual(["SELECT snapshot FROM dashboard_snapshots WHERE schema_version = ?1"]);
+      const html = await response.text();
+      expect(html).toContain("Active this week</dt><dd>1");
+      expect(html).toContain("2026-12-08T12:00:00.000Z");
+      expect(html).toContain("Refresh overdue");
+      expect(html).toContain("claude-opus-5.5");
+      expect(html).toContain("$4.25");
+      expect(html).toContain("&lt;script&gt;");
+      expect(html).not.toContain("<script>");
+      expect(html).not.toContain(ID_A);
+      expect(html).not.toContain(TOKEN);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("charges the refresh to the existing write budget and preserves the last good snapshot", async () => {
+    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN, WRITE_BUDGET_PER_DAY: "100" });
+    try {
+      await refreshDashboardSnapshot(env, NOW);
+      const writes = db.query("SELECT writes FROM ingest_budget").get();
+      expect(writes).toEqual({ writes: 2 });
+      db.exec("UPDATE ingest_budget SET writes = 99");
+      await refreshDashboardSnapshot(env, NOW + 60_000);
+      expect(db.query("SELECT generated_at FROM dashboard_snapshots").get()).toEqual({ generated_at: NOW });
+      expect(db.query("SELECT writes FROM ingest_budget").get()).toEqual({ writes: 99 });
+      await refreshDashboardSnapshot({ ...env, INGEST_PAUSED: "1" }, NOW + DAY);
+      expect(db.query("SELECT COUNT(*) AS n FROM ingest_budget").get()).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+  });
+});
 
 describe("telemetry ingest worker", () => {
   test("heartbeat is stored, replies with the interval, and writes the daily row once", async () => {
