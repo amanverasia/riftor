@@ -12,6 +12,7 @@ import type {
 import { ArrowLeft, ArrowRight, ClipboardPaste, Loader2, RefreshCw, Rocket, X, Zap } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import { formatMachineStatusLabel } from "../lib/attentionQueue.ts";
+import { useModalFocus } from "../lib/useModalFocus.ts";
 import {
   AUTH_TEXT,
   buildEngagementPayload,
@@ -95,20 +96,12 @@ export function SetupWizard({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const firstFieldRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const checkSeq = useRef(0);
 
-  useEffect(() => {
-    firstFieldRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, submitting]);
+  useModalFocus(true, dialogRef, () => {
+    if (!submitting) onClose();
+  });
 
   async function runReadiness(id: string, refresh = false) {
     const seq = ++checkSeq.current;
@@ -224,6 +217,7 @@ export function SetupWizard({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-xs sm:p-4">
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="setup-wizard-title"
@@ -274,7 +268,7 @@ export function SetupWizard({
                 <label className="block text-xs font-medium text-ink-2">
                   Engagement name
                   <input
-                    ref={firstFieldRef}
+                    data-autofocus
                     value={draft.name}
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                     placeholder="Acme Bug Bounty"

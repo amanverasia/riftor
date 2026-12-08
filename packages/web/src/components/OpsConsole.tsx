@@ -16,6 +16,9 @@ export function OpsConsole({
   sessions,
   activeSessionId,
   messages,
+  messagesLoading,
+  messagesError,
+  onRetryMessages,
   liveDeltas,
   readOnly = false,
   initialSessionFilter,
@@ -182,6 +185,9 @@ export function OpsConsole({
         sessionModels={sessionModels}
         sending={sending}
         errorMsg={errorMsg}
+        messagesLoading={messagesLoading}
+        messagesError={messagesError}
+        onRetryMessages={onRetryMessages}
         readOnly={readOnly}
         onSendPrompt={handleSendPrompt}
         onSwitchModel={handleSwitchModel}

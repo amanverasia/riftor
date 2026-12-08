@@ -8,6 +8,7 @@ import type {
 } from "@riftor/contracts";
 import { Check, Copy, Globe, KeyRound, Lock, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
 import { apiFetch, getStoredToken } from "../api.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 interface Props {
   engagements: Engagement[];
@@ -20,6 +21,9 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
   const [loading, setLoading] = useState(false);
   const [serveBusy, setServeBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingRevoke, setPendingRevoke] = useState<AccessTokenRecord | null>(null);
+  const [revokeBusy, setRevokeBusy] = useState(false);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
 
   const [label, setLabel] = useState("");
   const [role, setRole] = useState<AccessRole>("operator");
@@ -96,11 +100,24 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
     }
   }
 
-  async function revokeToken(id: string) {
-    await apiFetch(`/api/access/tokens/${id}`, { method: "DELETE" });
-    setTokens((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, revokedAt: new Date().toISOString() } : t)),
-    );
+  async function revokeToken(id: string): Promise<string | null> {
+    setRevokeBusy(true);
+    setRevokeError(null);
+    try {
+      await apiFetch(`/api/access/tokens/${id}`, { method: "DELETE" });
+      setTokens((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, revokedAt: new Date().toISOString() } : t)),
+      );
+      setPendingRevoke(null);
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      setRevokeError(msg);
+      return msg;
+    } finally {
+      setRevokeBusy(false);
+    }
   }
 
   const currentToken = getStoredToken() || "";
@@ -355,7 +372,10 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                     </div>
                     {!t.revokedAt && (
                       <button
-                        onClick={() => revokeToken(t.id)}
+                        onClick={() => {
+                          setRevokeError(null);
+                          setPendingRevoke(t);
+                        }}
                         className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-danger/35 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger-surface"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -374,6 +394,25 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
           Signed in as <strong className="text-ink">{principal?.label}</strong> ({principal?.role}). Admin role is required to issue or revoke access tokens.
         </div>
       )}
+
+      <ConfirmDialog
+        open={pendingRevoke !== null}
+        title={pendingRevoke ? `Revoke access token "${pendingRevoke.label}"?` : "Revoke access token?"}
+        message={
+          pendingRevoke
+            ? `Anyone using the ${pendingRevoke.role} token ${pendingRevoke.tokenPrefix}… loses access immediately. This cannot be undone; issue a new token if needed.`
+            : ""
+        }
+        confirmLabel="Revoke token"
+        busy={revokeBusy}
+        error={revokeError}
+        onCancel={() => {
+          if (!revokeBusy) setPendingRevoke(null);
+        }}
+        onConfirm={() => {
+          if (pendingRevoke) void revokeToken(pendingRevoke.id);
+        }}
+      />
     </div>
   );
 }
