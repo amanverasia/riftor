@@ -12,7 +12,7 @@
     },
     "packages/cli": {
       "name": "@riftor/cli",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "bin": {
         "riftor": "./src/index.ts",
       },
@@ -23,25 +23,25 @@
     },
     "packages/contracts": {
       "name": "@riftor/contracts",
-      "version": "1.7.0",
+      "version": "1.7.1",
     },
     "packages/extension": {
       "name": "@riftor/extension",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "dependencies": {
         "@riftor/contracts": "workspace:*",
       },
     },
     "packages/server": {
       "name": "@riftor/server",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "dependencies": {
         "@riftor/contracts": "workspace:*",
       },
     },
     "packages/web": {
       "name": "@riftor/web",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "dependencies": {
         "@riftor/contracts": "workspace:*",
         "lucide-react": "^0.511.0",
