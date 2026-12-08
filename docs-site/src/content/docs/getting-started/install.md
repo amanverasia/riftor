@@ -65,6 +65,8 @@ bun run riftor start
 
 To package your own standalone binaries, run `bun run build:binary`. For development with live reload, `bun run dev` runs the server and the Vite web UI together.
 
+To upgrade that checkout later, run `riftor upgrade` from inside it (or pass `--dir`). It fast-forwards the branch from its upstream, runs `bun install` and rebuilds the extension bundle and Web UI. Use `riftor upgrade --check` to see whether commits are waiting first. Standalone installs upgrade by re-running the installer or `brew upgrade --formula riftor`.
+
 ## Check the install
 
 ```sh

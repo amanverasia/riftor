@@ -49,6 +49,22 @@ riftor doctor [--json]
 
 Runs local checks (config file and permissions, Web UI bundle, port, Tailscale, evidence chain, SQLite) and reports `PASS`, `WARN` or `FAIL` for each. Exits `1` if any check fails. Accepts `--data-dir`, `--host`, `--port` and `--url` to point it at a setup.
 
+## `riftor upgrade`
+
+```text
+riftor upgrade [--check] [--no-build] [--dir <path>]
+```
+
+Upgrades a git source checkout of Riftor. It finds the checkout from the CLI location or the current directory, verifies the branch tracks an upstream and has no uncommitted tracked changes, fetches, fast-forwards, runs `bun install`, then `bun run build` to rebuild the extension bundle, server and Web UI. Restart `riftor start` afterwards.
+
+| Flag | Meaning |
+| --- | --- |
+| `--check` | Fetch and report how many commits the checkout is behind, without changing anything. |
+| `--no-build` | Pull and install dependencies, but skip `bun run build`. |
+| `--dir <path>` | Point at a checkout when not running from inside one. |
+
+`upgrade` needs `git` and Bun, and refuses to pull when the branch has diverged or the working tree has uncommitted tracked changes. It only applies to source checkouts; standalone installs upgrade by re-running the installer or `brew upgrade --formula riftor`.
+
 ## `riftor status`
 
 ```text
