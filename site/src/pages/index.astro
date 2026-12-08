@@ -259,12 +259,11 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
 
     <section id="install" class="wrap band">
       <div class="head"><h2 class="h2" style="font-size:clamp(32px,5vw,44px)">Press start.</h2><p>macOS and Linux. You need at least one signed-in agent CLI (omp or pi). No Docker, no Postgres.</p></div>
-      <div class="grid">
+      <div class="insts">
         {installs.map((i) => (
           <div class="box drop inst" style={`--drop:${i.col}`}>
-            <div class="px" style={`color:${i.col}`}>{i.n}</div>
-            <div class="term copy small"><code>{i.cmd}</code><button type="button" data-copy={i.cmd}>COPY</button></div>
-            <div class="small muted">{i.d}</div>
+            <div class="inst-name"><div class="px" style={`color:${i.col}`}>{i.n}</div><div class="small muted">{i.d}</div></div>
+            <div class="term copy"><span class="p">$</span><code>{i.cmd}</code><button type="button" data-copy={i.cmd}>COPY</button></div>
           </div>
         ))}
       </div>
@@ -371,8 +370,10 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
   .qs summary::-webkit-details-marker { display: none; }
   .qs details p { margin: -6px 0 18px; font-size: 15px; }
 
-  .inst { padding: 22px; display: flex; flex-direction: column; gap: 12px; }
-  .inst .term { padding: 12px; }
+  .insts { display: grid; gap: 20px; }
+  .inst { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
+  .inst-name { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+  .inst .term { padding: 12px 14px; font-size: 14px; }
 
   .foot { border-top: 2px solid var(--edge); }
   .foot-grid { display: grid; gap: 32px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); padding-block: 48px 24px; }
