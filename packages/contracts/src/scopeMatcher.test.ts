@@ -6,6 +6,7 @@ import {
   extractCaidoHosts,
   extractHostsFromCommand,
   isAddableHost,
+  isAmbiguousIpLiteral,
   isCidr,
   isInfraHost,
   isIp,
@@ -292,5 +293,154 @@ describe("isIpv6 and isAddableHost destination validation", () => {
     ]) {
       expect(isAddableHost(h)).toBe(false);
     }
+  });
+});
+
+describe("IPv6 canonicalization and CIDR matching", () => {
+  test("canonicalizes expanded, compressed, and mixed-case IPv6 literals", () => {
+    expect(normalizeHost("2001:0DB8:0000:0000:0000:0000:0000:0001")).toBe("2001:db8::1");
+    expect(normalizeHost("2001:db8:0:0:0:0:0:1")).toBe("2001:db8::1");
+    expect(normalizeHost("2001:db8::1")).toBe("2001:db8::1");
+    expect(normalizeHost("[2001:0db8::1]:443")).toBe("2001:db8::1");
+    expect(normalizeHost("::FFFF:127.0.0.1")).toBe("::ffff:127.0.0.1");
+    expect(normalizeHost("fe80::1%en0")).toBe("fe80::1");
+    expect(normalizeHost("::")).toBe("::");
+  });
+
+  test("validates and matches IPv6 CIDRs", () => {
+    expect(isIpv6("::")).toBe(true);
+    expect(isIpv6("2001:0db8:0000:0000:0000:0000:0000:0005")).toBe(true);
+    expect(isCidr("2001:db8::/32")).toBe(true);
+    expect(isCidr("::/0")).toBe(true);
+    expect(isCidr("2001:db8::1/128")).toBe(true);
+    expect(isCidr("2001:db8::/129")).toBe(false);
+    expect(isCidr("2001:db8::/12x")).toBe(false);
+
+    expect(isIpInCidr("2001:db8::5", "2001:db8::/32")).toBe(true);
+    expect(isIpInCidr("2001:0db8:0:0:0:0:0:5", "2001:db8::/32")).toBe(true);
+    expect(isIpInCidr("2001:db9::5", "2001:db8::/32")).toBe(false);
+    expect(isIpInCidr("::1", "::/0")).toBe(true);
+    expect(isIpInCidr("2001:db8::1", "2001:db8::1/128")).toBe(true);
+    expect(isIpInCidr("2001:db8::2", "2001:db8::1/128")).toBe(false);
+    expect(isIpInCidr("10.0.0.1", "2001:db8::/32")).toBe(false);
+    expect(isIpInCidr("2001:db8::1", "10.0.0.0/8")).toBe(false);
+  });
+
+  test("IPv6 scope rules match canonical and compressed forms", () => {
+    expect(matchesScopeEntry("2001:db8::5", "2001:db8::/32")).toBe(true);
+    expect(matchesScopeEntry("2001:0db8:0:0:0:0:0:5", "2001:db8::/32")).toBe(true);
+    expect(matchesScopeEntry("2001:db9::5", "2001:db8::/32")).toBe(false);
+    expect(matchesScopeEntry("2001:db8::5", "2001:0db8:0000:0000:0000:0000:0000:0005")).toBe(true);
+    expect(matchesScopeEntry("2001:db8::5", "2001:db8::6")).toBe(false);
+
+    const scope: Scope = {
+      target: "2001:db8::/32",
+      inScope: ["2001:db8::/32"],
+      outOfScope: ["2001:db8:dead::/48"],
+      mode: "strict",
+    };
+    expect(evaluateScopeHost("2001:db8::5", scope).verdict).toBe("in_scope");
+    expect(evaluateScopeHost("[2001:0DB8::5]:443", scope).verdict).toBe("in_scope");
+    expect(evaluateScopeHost("2001:db8:dead::5", scope).verdict).toBe("out_of_scope");
+    expect(evaluateScopeHost("2001:db9::5", scope).verdict).toBe("unlisted");
+  });
+});
+
+describe("ambiguous IPv4 literal spellings", () => {
+  test("isIp rejects leading-zero, hex, single-integer, and inet_aton shorthand forms", () => {
+    expect(isIp("10.0.0.1")).toBe(true);
+    expect(isIp("0.0.0.0")).toBe(true);
+    expect(isIp("010.0.0.1")).toBe(false);
+    expect(isIp("10.00.0.1")).toBe(false);
+    expect(isIp("0x7f.1")).toBe(false);
+    expect(isIp("2130706433")).toBe(false);
+    expect(isIp("127.1")).toBe(false);
+
+    expect(isAmbiguousIpLiteral("010.0.0.1")).toBe(true);
+    expect(isAmbiguousIpLiteral("0x7f.1")).toBe(true);
+    expect(isAmbiguousIpLiteral("2130706433")).toBe(true);
+    expect(isAmbiguousIpLiteral("127.1")).toBe(true);
+    expect(isAmbiguousIpLiteral("10.0.0.1")).toBe(false);
+    expect(isAmbiguousIpLiteral("api.example.com")).toBe(false);
+
+    // WHATWG URL parsers treat "\" as "/" for special schemes; the authority
+    // is what comes before it, not the userinfo after it.
+    expect(normalizeHost("http://010.0.0.1\\@10.0.0.1/")).toBe("010.0.0.1");
+    expect(normalizeHost("http://10.0.0.1\\@010.0.0.1/")).toBe("10.0.0.1");
+  });
+
+  test("ambiguous spellings never match CIDR, wildcard, or domain scope rules", () => {
+    const scope: Scope = {
+      target: "example.test",
+      inScope: ["10.0.0.0/8", "0.0.0.0/0", "*.0.0.1", "0x7f.1"],
+      outOfScope: [],
+      mode: "strict",
+    };
+    for (const host of ["010.0.0.1", "0x7f.1", "2130706433", "127.1"]) {
+      expect(evaluateScopeHost(host, scope).verdict).toBe("out_of_scope");
+      expect(evaluateScopeHost(host, { ...scope, mode: "flexible" }).verdict).toBe("out_of_scope");
+    }
+    expect(evaluateScopeHost("10.1.2.3", scope).verdict).toBe("in_scope");
+  });
+
+  test("extractHostsFromCommand surfaces ambiguous URL authorities for the scope gate", () => {
+    expect(extractHostsFromCommand("curl -s http://010.0.0.1/")).toContain("010.0.0.1");
+    expect(extractHostsFromCommand("curl -s http://010.0.0.1:8080/x")).toContain("010.0.0.1");
+    expect(extractHostsFromCommand("curl -s http://2130706433/")).toContain("2130706433");
+    expect(extractHostsFromCommand("curl -s http://0x7f.1/")).toContain("0x7f.1");
+    expect(extractHostsFromCommand("curl -s http://0x7f000001/")).toContain("0x7f000001");
+    expect(extractHostsFromCommand("curl -s http://010.0.0.1\\@10.0.0.1/")).toContain("010.0.0.1");
+  });
+});
+
+describe("IDN host normalization", () => {
+  test("converts unicode labels to punycode and normalizes dots and percent-encoding", () => {
+    expect(normalizeHost("münchen.de")).toBe("xn--mnchen-3ya.de");
+    expect(normalizeHost("MÜNCHEN.DE")).toBe("xn--mnchen-3ya.de");
+    expect(normalizeHost("xn--mnchen-3ya.de")).toBe("xn--mnchen-3ya.de");
+    expect(normalizeHost("münchen\u3002de")).toBe("xn--mnchen-3ya.de");
+    expect(normalizeHost("münchen\uff0ede")).toBe("xn--mnchen-3ya.de");
+    expect(normalizeHost("m%C3%BCnchen.de")).toBe("xn--mnchen-3ya.de");
+    expect(normalizeHost("http://m%C3%BCnchen.de:8080/x")).toBe("xn--mnchen-3ya.de");
+    expect(normalizeHost("bücher.example")).toBe("xn--bcher-kva.example");
+    expect(normalizeHost("例え.テスト")).toBe("xn--r8jz45g.xn--zckzah");
+    expect(normalizeHost("ｅｘａｍｐｌｅ.com")).toBe("example.com");
+    expect(normalizeHost("example%2Ecom")).toBe("example.com");
+    expect(extractHostsFromCommand("curl -s https://münchen.de/")).toContain("xn--mnchen-3ya.de");
+  });
+
+  test("unicode and punycode scope rules match each other", () => {
+    expect(matchesScopeEntry("xn--mnchen-3ya.de", "münchen.de")).toBe(true);
+    expect(matchesScopeEntry("münchen.de", "xn--mnchen-3ya.de")).toBe(true);
+    expect(matchesScopeEntry("sub.xn--mnchen-3ya.de", "*.münchen.de")).toBe(true);
+    expect(matchesScopeEntry("notmünchen.de", "münchen.de")).toBe(false);
+
+    const scope: Scope = {
+      target: "münchen.de",
+      inScope: ["*.münchen.de"],
+      outOfScope: ["shop.münchen.de"],
+      mode: "strict",
+    };
+    expect(evaluateScopeHost("api.xn--mnchen-3ya.de", scope).verdict).toBe("in_scope");
+    expect(evaluateScopeHost("shop.xn--mnchen-3ya.de", scope).verdict).toBe("out_of_scope");
+    expect(evaluateScopeHost("other.example", scope).verdict).toBe("unlisted");
+  });
+
+  test("percent-encoded separators cannot smuggle a different authority", () => {
+    expect(normalizeHost("http://example.com%2Fevil.test/")).toBe("");
+    expect(normalizeHost("http://evil.test%40good.test/")).toBe("");
+  });
+});
+
+describe("extractHostsFromCommand IPv6", () => {
+  test("extracts IPv6 URL authorities, bare addresses, and CIDRs", () => {
+    expect(extractHostsFromCommand("curl -s http://[2001:db8::1]:8080/x")).toContain("2001:db8::1");
+    expect(extractHostsFromCommand("curl -s https://[2001:0DB8::5]/")).toContain("2001:db8::5");
+    expect(extractHostsFromCommand("ping6 2001:db8::1")).toContain("2001:db8::1");
+    expect(extractHostsFromCommand("nmap -6 2001:db8::/32")).toContain("2001:db8::");
+    expect(extractHostsFromCommand("nmap -6 2001:db8::/129")).toEqual([]);
+    expect(extractHostsFromCommand("curl -s http://[::ffff:10.0.0.5]/")).toContain("::ffff:10.0.0.5");
+    // Short hex fragments are valid IPv6 but almost always code, not targets.
+    expect(extractHostsFromCommand("nmap a::b")).toEqual([]);
   });
 });
