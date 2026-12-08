@@ -4,29 +4,29 @@
 class Riftor < Formula
   desc "Multi-machine red-team agent harness and mission control"
   homepage "https://github.com/amanverasia/riftor"
-  version "1.6.0"
+  version "1.7.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.6.0/riftor-darwin-arm64.tar.gz"
-      sha256 "0e9585ec990d5218e70bd267e29ff1df8edb17304fcde3b492653f18430b10f7"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.7.0/riftor-darwin-arm64.tar.gz"
+      sha256 "01fa3c84b544892910d330154322c7a934cc7aa31bf7aef95065046f3549f69d"
     end
 
     on_intel do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.6.0/riftor-darwin-x64.tar.gz"
-      sha256 "7a81d71493c01b6b1751347de4a0047f11b15ffd06943fc81695e0cc9f7bd76a"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.7.0/riftor-darwin-x64.tar.gz"
+      sha256 "8161ea380a8c9719b000d9f3c7a3349a04120bcd2e45e93234fab9f2884dce35"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.6.0/riftor-linux-arm64.tar.gz"
-      sha256 "5d0f03519795223bc90b97410810e638d19042fcef7580777ea52358d70ca9dd"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.7.0/riftor-linux-arm64.tar.gz"
+      sha256 "cece97a6a278eba64c470f754ffab277ba9e8c10ce194ed6036cee0debec90aa"
     end
 
     on_intel do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.6.0/riftor-linux-x64.tar.gz"
-      sha256 "f076bf7a656d74950ab099b1da48322292e2ed7504b15c2e0cb5714cbc16fb5c"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.7.0/riftor-linux-x64.tar.gz"
+      sha256 "41f11af43d717696b58e014499daba57539cc60b7bd4f42d8a798d5dcdaf7c89"
     end
   end
 
