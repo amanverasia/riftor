@@ -423,7 +423,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
             name: nodeName,
             capabilities,
             activeSessionIds: [...liveSessions.keys()],
-            nodeVersion: "1.4.0",
+            nodeVersion: "1.5.0",
           },
         });
       };
