@@ -336,10 +336,10 @@ printf '  Wrapper: %s\n' "${WRAPPER_PATH}"
 
 case ":${PATH:-}:" in
   *":${BIN_DIR}:"*)
-    printf '\nRun `riftor --help` to get started.\n'
+    printf '\nRun riftor --help to get started.\n'
     ;;
   *)
     printf '\nNote: %s is not in your PATH.\n' "${BIN_DIR}"
-    printf 'Add it to your shell profile:\n  export PATH="%s:$PATH"\n' "${BIN_DIR}"
+    printf 'Add it to your shell profile:\n  export PATH="%s:%s"\n' "${BIN_DIR}" "\$PATH"
     ;;
 esac
