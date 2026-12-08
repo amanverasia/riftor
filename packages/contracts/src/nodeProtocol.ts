@@ -78,6 +78,7 @@ export type ControlToNodeFrame =
   | { type: "ctrl.session.set_thinking"; requestId: string; sessionId: string; level: string }
   | { type: "ctrl.session.abort"; requestId: string; sessionId: string }
   | { type: "ctrl.session.stop"; requestId: string; sessionId: string }
+  | { type: "ctrl.session.stats"; requestId: string; sessionId: string }
   | {
       type: "ctrl.session.ui_response";
       sessionId: string;

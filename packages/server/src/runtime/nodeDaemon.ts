@@ -478,6 +478,45 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       return;
     }
 
+    if (frame.type === "ctrl.session.stats") {
+      const entry = liveSessions.get(frame.sessionId);
+      if (!entry) {
+        sendNodeFrame({
+          type: "node.rpc.result",
+          requestId: frame.requestId,
+          ok: false,
+          error: `Session ${frame.sessionId} is not active on node ${nodeName}`,
+        });
+        return;
+      }
+      try {
+        const res = await entry.client.request({ type: "get_session_stats" }, 2_000);
+        if (!res.success) {
+          sendNodeFrame({
+            type: "node.rpc.result",
+            requestId: frame.requestId,
+            ok: false,
+            error: res.error || "get_session_stats failed",
+          });
+          return;
+        }
+        sendNodeFrame({
+          type: "node.rpc.result",
+          requestId: frame.requestId,
+          ok: true,
+          data: res.data,
+        });
+      } catch (err) {
+        sendNodeFrame({
+          type: "node.rpc.result",
+          requestId: frame.requestId,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
     if (frame.type === "ctrl.session.ui_response") {
       const entry = liveSessions.get(frame.sessionId);
       if (!entry) return;
