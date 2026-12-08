@@ -7,15 +7,16 @@
  *   GET  /healthz        liveness
  * Private:
  *   GET  /v1/stats       aggregate stats; requires `Authorization: Bearer $STATS_TOKEN`
+ *   GET  /v1/stats/dashboard  Cloudflare Access dashboard from a scheduled snapshot
  *
- * There is no dashboard, no CORS, and no public read endpoint. Payloads must pass
+ * There is no CORS or public stats endpoint. Payloads must pass
  * the same strict allowlist validators the client uses. The request IP, headers
  * and body are never stored or logged.
  *
  * Free tier: the heartbeat reply tells clients how often to send (`intervalSec`,
  * from HEARTBEAT_INTERVAL_SEC). Clients only ever slow down, so raising it sheds
  * load without a release. INGEST_PAUSED=1 acknowledges everything without writing.
- * No cron trigger is used; old rows are pruned opportunistically.
+ * Old ingest rows are pruned opportunistically.
  */
 import {
   isValidTelemetryHeartbeat,
@@ -25,7 +26,8 @@ import {
   type TelemetryHeartbeat,
   type TelemetryRollupPayload,
 } from "../../../packages/contracts/src/telemetry.ts";
-import type { D1PreparedStatement, Env, ExecutionContext } from "./env";
+import type { D1PreparedStatement, Env } from "./env";
+import { dashboardResponse, type DashboardModel, type DashboardSnapshot } from "./dashboard.ts";
 
 export const MAX_BODY_BYTES = 32 * 1024;
 /** An install counts as live if it sent a heartbeat this recently. */
@@ -272,7 +274,7 @@ function isAuthorized(req: Request, env: Env): boolean {
   return !!m && timingSafeEqual(m[1]!.trim(), token);
 }
 
-export async function buildStats(env: Env, now: number) {
+export async function buildStats(env: Env, now: number, versionLimit = -1) {
   const today = utcDay(now);
   const since = (days: number) => utcDay(now - (days - 1) * DAY_MS);
   const count = async (sql: string, ...args: unknown[]) =>
@@ -298,9 +300,9 @@ export async function buildStats(env: Env, now: number) {
     (
       await env.DB.prepare(
         `SELECT ${column} AS key, COUNT(DISTINCT install_id) AS installs FROM install_days
-         WHERE day >= ?1 GROUP BY ${column} ORDER BY installs DESC`,
+         WHERE day >= ?1 GROUP BY ${column} ORDER BY installs DESC, ${column} ASC LIMIT ?2`,
       )
-        .bind(since(7))
+        .bind(since(7), column === "version" ? versionLimit : -1)
         .all<{ key: string; installs: number }>()
     ).results;
 
@@ -316,7 +318,7 @@ export async function buildStats(env: Env, now: number) {
        FROM model_daily WHERE day >= ?1 GROUP BY provider, model ORDER BY sessionsStarted DESC`,
     )
       .bind(since(30))
-      .all()
+      .all<DashboardModel>()
   ).results;
 
   const reports = (
@@ -356,6 +358,29 @@ export async function buildStats(env: Env, now: number) {
   };
 }
 
+const DASHBOARD_SNAPSHOT_VERSION = 1;
+
+export async function refreshDashboardSnapshot(env: Env, now = Date.now()): Promise<void> {
+  if (env.INGEST_PAUSED === "1" || !env.DASHBOARD_ACCESS_AUD) return;
+  // One row for the budget reservation and one for the snapshot upsert.
+  if ((await spendWriteBudget(env, now, 2)) === null) return;
+  const stats = await buildStats(env, now, 8);
+  const snapshot: DashboardSnapshot = {
+    generatedAt: stats.generatedAt,
+    live: stats.live,
+    active: stats.active,
+    versions: stats.last7Days.versions,
+    models: stats.last30Days.models.map(({ provider, model, sessionsStarted, costUsd }) => ({
+      provider, model, sessionsStarted, costUsd,
+    })),
+  };
+  await env.DB.prepare(
+    `INSERT INTO dashboard_snapshots (schema_version, generated_at, snapshot) VALUES (?1, ?2, ?3)
+     ON CONFLICT(schema_version) DO UPDATE SET generated_at = excluded.generated_at, snapshot = excluded.snapshot
+       WHERE excluded.generated_at > dashboard_snapshots.generated_at`,
+  ).bind(DASHBOARD_SNAPSHOT_VERSION, now, JSON.stringify(snapshot)).run();
+}
+
 export async function prune(env: Env, now: number): Promise<void> {
   const rowsPerTable = 20;
   const cutoffMs = now - RETENTION_DAYS * DAY_MS;
@@ -391,6 +416,7 @@ export interface HandleOptions {
   now?: number;
   random?: () => number;
   waitUntil?: (p: Promise<unknown>) => void;
+  accessAudience?: string;
 }
 
 export async function handle(req: Request, env: Env, opts: HandleOptions = {}): Promise<Response> {
@@ -428,6 +454,15 @@ export async function handle(req: Request, env: Env, opts: HandleOptions = {}): 
       case "GET /v1/stats":
         if (!isAuthorized(req, env)) return json({ error: "unauthorized" }, 401);
         return json(await buildStats(env, now));
+      case "GET /v1/stats/dashboard": {
+        if (!env.DASHBOARD_ACCESS_AUD || opts.accessAudience !== env.DASHBOARD_ACCESS_AUD) {
+          return json({ error: "Cloudflare Access required" }, 403);
+        }
+        const row = await env.DB.prepare("SELECT snapshot FROM dashboard_snapshots WHERE schema_version = ?1")
+          .bind(DASHBOARD_SNAPSHOT_VERSION)
+          .first<{ snapshot: string }>();
+        return dashboardResponse(row ? JSON.parse(row.snapshot) as DashboardSnapshot : null, now);
+      }
       default:
         return json({ error: "not found" }, 404);
     }
@@ -436,9 +471,3 @@ export async function handle(req: Request, env: Env, opts: HandleOptions = {}): 
     return json({ error: "internal error" }, 500);
   }
 }
-
-export default {
-  fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    return handle(req, env, { waitUntil: (p) => ctx.waitUntil(p) });
-  },
-};
