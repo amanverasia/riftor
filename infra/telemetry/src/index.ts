@@ -38,6 +38,44 @@ export const DEFAULT_HEARTBEAT_INTERVAL_SEC = 15 * 60;
 export const MAX_HEARTBEAT_INTERVAL_SEC = 24 * 60 * 60;
 /** Roughly one heartbeat in this many triggers a prune (instead of a cron trigger). */
 export const PRUNE_ONE_IN = 2000;
+/**
+ * Default daily cap on D1 rows written by this Worker: 20% of the account-wide free
+ * limit (100k/day), so a flood of forged payloads can never starve other databases.
+ */
+export const DEFAULT_WRITE_BUDGET_PER_DAY = 20_000;
+/** Heartbeats from one install closer together than this cost no writes. */
+export const MIN_HEARTBEAT_GAP_MS = 10 * 60 * 1000;
+
+export function writeBudgetPerDay(env: Env): number {
+  const n = Number(env.WRITE_BUDGET_PER_DAY);
+  if (!env.WRITE_BUDGET_PER_DAY || !Number.isFinite(n)) return DEFAULT_WRITE_BUDGET_PER_DAY;
+  return Math.min(90_000, Math.max(100, Math.round(n)));
+}
+
+/**
+ * Reserves `cost` rows from today's write budget in one statement (which is itself
+ * one of the rows). Returns rows used so far today, or null when over budget, in
+ * which case the caller must write nothing.
+ */
+export async function spendWriteBudget(env: Env, now: number, cost: number): Promise<number | null> {
+  const row = await env.DB.prepare(
+    `INSERT INTO ingest_budget (day, writes) VALUES (?1, ?2)
+     ON CONFLICT(day) DO UPDATE SET writes = writes + excluded.writes
+       WHERE writes + excluded.writes <= ?3
+     RETURNING writes`,
+  )
+    .bind(utcDay(now), cost, writeBudgetPerDay(env))
+    .first<{ writes: number }>();
+  return row ? row.writes : null;
+}
+
+/** The configured interval, stretched as today's write budget fills up. */
+export function adaptiveIntervalSec(env: Env, used: number | null): number {
+  const base = heartbeatIntervalSec(env);
+  const fraction = used === null ? 1 : used / writeBudgetPerDay(env);
+  const factor = fraction >= 0.8 ? 4 : fraction >= 0.5 ? 2 : 1;
+  return Math.min(MAX_HEARTBEAT_INTERVAL_SEC, base * factor);
+}
 
 export function heartbeatIntervalSec(env: Env): number {
   const n = Number(env.HEARTBEAT_INTERVAL_SEC);
@@ -73,8 +111,20 @@ async function readJson(req: Request): Promise<{ ok: true; value: unknown } | { 
   }
 }
 
-export async function ingestHeartbeat(env: Env, hb: TelemetryHeartbeat, now: number): Promise<void> {
-  await env.DB.batch([
+export type HeartbeatResult = { stored: boolean; used: number | null; reason?: "too_soon" | "over_budget" };
+
+export async function ingestHeartbeat(env: Env, hb: TelemetryHeartbeat, now: number): Promise<HeartbeatResult> {
+  // One read decides everything, so replays and floods of a known id cost no writes.
+  const prev = await env.DB.prepare(`SELECT last_seen FROM installs_live WHERE install_id = ?1`)
+    .bind(hb.installId)
+    .first<{ last_seen: number }>();
+  if (prev && now - prev.last_seen < MIN_HEARTBEAT_GAP_MS) return { stored: false, used: 0, reason: "too_soon" };
+  const firstToday = !prev || utcDay(prev.last_seen) !== utcDay(now);
+
+  const used = await spendWriteBudget(env, now, 2 + (firstToday ? 1 : 0));
+  if (used === null) return { stored: false, used: null, reason: "over_budget" };
+
+  const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
       `INSERT INTO installs_live (install_id, last_seen, version, os, arch, install_method, sessions_running, nodes_online)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -83,15 +133,20 @@ export async function ingestHeartbeat(env: Env, hb: TelemetryHeartbeat, now: num
          install_method = excluded.install_method, sessions_running = excluded.sessions_running,
          nodes_online = excluded.nodes_online`,
     ).bind(hb.installId, now, hb.version, hb.os, hb.arch, hb.installMethod, hb.sessionsRunning, hb.nodesOnline),
-    // First heartbeat of the day only: later ones are ignored, costing no write.
-    env.DB.prepare(
-      `INSERT OR IGNORE INTO install_days (day, install_id, version, os, arch, install_method)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
-    ).bind(utcDay(now), hb.installId, hb.version, hb.os, hb.arch, hb.installMethod),
-  ]);
+  ];
+  if (firstToday) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO install_days (day, install_id, version, os, arch, install_method)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
+      ).bind(utcDay(now), hb.installId, hb.version, hb.os, hb.arch, hb.installMethod),
+    );
+  }
+  await env.DB.batch(stmts);
+  return { stored: true, used };
 }
 
-export type RollupResult = "accepted" | "duplicate" | "out_of_range";
+export type RollupResult = "accepted" | "duplicate" | "out_of_range" | "over_budget";
 
 export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): Promise<RollupResult> {
   const dayMs = Date.parse(`${r.day}T00:00:00Z`);
@@ -148,6 +203,14 @@ export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): P
       ).bind(r.day, format, c.redacted, c.unredacted),
     );
   }
+
+  // Known duplicates are answered from a read, without spending budget.
+  const seen = await env.DB.prepare(`SELECT 1 AS x FROM rollup_receipts WHERE install_id = ?1 AND day = ?2`)
+    .bind(r.installId, r.day)
+    .first();
+  if (seen) return "duplicate";
+  // +1 for the budget row itself.
+  if ((await spendWriteBudget(env, now, stmts.length + 1)) === null) return "over_budget";
 
   try {
     await env.DB.batch(stmts);
@@ -240,16 +303,42 @@ export async function buildStats(env: Env, now: number) {
       installMethods: await mix("install_method"),
     },
     last30Days: { models, reports },
+    writeBudget: {
+      limit: writeBudgetPerDay(env),
+      usedToday: await count(`SELECT writes AS n FROM ingest_budget WHERE day = ?1`, today),
+    },
   };
 }
 
 export async function prune(env: Env, now: number): Promise<void> {
-  const cutoffDay = utcDay(now - RETENTION_DAYS * DAY_MS);
-  await env.DB.batch([
-    env.DB.prepare(`DELETE FROM installs_live WHERE last_seen < ?1`).bind(now - RETENTION_DAYS * DAY_MS),
-    env.DB.prepare(`DELETE FROM install_days WHERE day < ?1`).bind(cutoffDay),
-    env.DB.prepare(`DELETE FROM rollup_receipts WHERE day < ?1`).bind(cutoffDay),
-  ]);
+  const rowsPerTable = 20;
+  const cutoffMs = now - RETENTION_DAYS * DAY_MS;
+  const cutoffDay = utcDay(cutoffMs);
+  const statements = [
+    env.DB.prepare(
+      `DELETE FROM installs_live WHERE install_id IN (
+         SELECT install_id FROM installs_live WHERE last_seen < ?1 LIMIT ?2
+       )`,
+    ).bind(cutoffMs, rowsPerTable),
+    env.DB.prepare(
+      `DELETE FROM install_days WHERE (day, install_id) IN (
+         SELECT day, install_id FROM install_days WHERE day < ?1 LIMIT ?2
+       )`,
+    ).bind(cutoffDay, rowsPerTable),
+    env.DB.prepare(
+      `DELETE FROM rollup_receipts WHERE (install_id, day) IN (
+         SELECT install_id, day FROM rollup_receipts WHERE day < ?1 LIMIT ?2
+       )`,
+    ).bind(cutoffDay, rowsPerTable),
+    env.DB.prepare(
+      `DELETE FROM ingest_budget WHERE day IN (
+         SELECT day FROM ingest_budget WHERE day < ?1 LIMIT ?2
+       )`,
+    ).bind(utcDay(now - 7 * DAY_MS), rowsPerTable),
+  ];
+  // Reserve the maximum batch size before deleting, including the reservation write.
+  const used = await spendWriteBudget(env, now, statements.length * rowsPerTable + 1);
+  if (used !== null) await env.DB.batch(statements);
 }
 
 export interface HandleOptions {
@@ -271,21 +360,22 @@ export async function handle(req: Request, env: Env, opts: HandleOptions = {}): 
         const body = await readJson(req);
         if (!body.ok) return body.res;
         if (!isValidTelemetryHeartbeat(body.value)) return json({ error: "invalid heartbeat" }, 400);
-        if (!paused) {
-          await ingestHeartbeat(env, body.value, now);
-          if ((opts.random ?? Math.random)() * PRUNE_ONE_IN < 1) {
-            const p = prune(env, now).catch(() => {});
-            if (opts.waitUntil) opts.waitUntil(p);
-            else await p;
-          }
+        if (paused) return json({ intervalSec: MAX_HEARTBEAT_INTERVAL_SEC });
+        const result = await ingestHeartbeat(env, body.value, now);
+        if (result.stored && (opts.random ?? Math.random)() * PRUNE_ONE_IN < 1) {
+          const p = prune(env, now).catch(() => {});
+          if (opts.waitUntil) opts.waitUntil(p);
+          else await p;
         }
-        return json({ intervalSec: paused ? MAX_HEARTBEAT_INTERVAL_SEC : heartbeatIntervalSec(env) });
+        return json({ intervalSec: adaptiveIntervalSec(env, result.used) });
       }
       case "POST /v1/rollup": {
         const body = await readJson(req);
         if (!body.ok) return body.res;
         if (!isValidTelemetryRollup(body.value)) return json({ error: "invalid rollup" }, 400);
         const result = paused ? "paused" : await ingestRollup(env, body.value, now);
+        // Over budget: a non-2xx makes the client keep the day and retry later, so real data is not lost.
+        if (result === "over_budget") return json({ result }, 503);
         // Duplicates and out-of-range days are acknowledged so clients advance and never retry them.
         return json({ result }, 200);
       }

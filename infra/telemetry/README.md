@@ -27,15 +27,25 @@ triggers per account).
 
 - **Heartbeat every 15 minutes** (client default). An install running all day sends
   96; a typical 8-hour day about 32.
-- **~1 D1 row written per heartbeat.** Tables are `WITHOUT ROWID` with no secondary
-  indexes, and the daily-active row uses `INSERT OR IGNORE`, so only the first
-  heartbeat of the day writes it.
-- **No cron trigger.** About 1 heartbeat in 2000 prunes rows older than 90 days.
+- **2 D1 rows written per stored heartbeat, or 3 for the first of the day.**
+  This includes the budget reservation. Tables use `WITHOUT ROWID` and have
+  no secondary indexes.
+- **No cron trigger.** About 1 stored heartbeat in 2000 attempts a bounded
+  cleanup of expired rows. Cleanup reserves its maximum write cost first and
+  waits for a later attempt when the budget is too low.
 - **Remote throttle without a release.** Raise `HEARTBEAT_INTERVAL_SEC` (900 to
   86400) in `wrangler.jsonc` and redeploy. Clients follow it, but never send faster
   than their own 15-minute default.
 - **Kill switch.** `INGEST_PAUSED = "1"` acknowledges everything without touching
   D1 and backs clients off to one heartbeat a day.
+- **Daily write budget.** `WRITE_BUDGET_PER_DAY` (default 20,000, 20% of the
+  account's D1 limit) caps every row this Worker writes, the budget row included.
+  Once spent, heartbeats are acknowledged without writing and rollups get `503`
+  (clients keep the day and retry), until midnight UTC. As the budget passes 50% /
+  80%, heartbeat replies double / quadruple `intervalSec`. `GET /v1/stats` shows
+  `writeBudget.usedToday`.
+- **Replays are free.** A heartbeat from an install seen in the last 10 minutes, or
+  a rollup already received, is answered from a read and writes nothing.
 - If the free limits are hit anyway, Cloudflare rejects requests until midnight UTC.
   Clients drop failed sends silently. On the free plan there is no overage billing.
 
@@ -43,6 +53,26 @@ triggers per account).
 > The 100k requests/day is per **account**, shared with every other Worker on it. If
 > telemetry ever gets close, raise `HEARTBEAT_INTERVAL_SEC` first. Check usage under
 > Workers & Pages → Overview.
+
+## Abuse protection
+
+The ingest endpoints must be unauthenticated (installs are anonymous), so anyone
+can send well-formed payloads. Forged data can skew the numbers; keep stats
+private and treat them as approximate. To protect the rest of the account:
+
+1. **Write budget** (above): forged traffic can never use more than
+   `WRITE_BUDGET_PER_DAY` D1 rows a day.
+2. **Rate-limiting rule** in the `riftor.dev` zone. Cloudflare Free matches
+   request paths across the zone. The rule covers both ingest paths and blocks
+   bursts before they reach the Worker. In Security → WAF → Rate limiting rules,
+   use these settings:
+   - Expression: `http.request.uri.path in {"/v1/heartbeat" "/v1/rollup"}`
+   - Characteristics: IP, counted per Cloudflare location
+   - Threshold: 10 requests per 10 seconds
+   - Action: Block for 10 seconds
+
+A flood spread across many IPs can still use up the account's Worker request
+quota for the day. Only a separate Cloudflare account fully isolates that.
 
 ## Deploy
 
