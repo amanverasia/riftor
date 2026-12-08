@@ -500,6 +500,18 @@ export class NodeHub {
     );
   }
 
+  async getRemoteSessionStats(
+    machineId: string,
+    sessionId: string,
+    timeoutMs = 3_000,
+  ): Promise<unknown> {
+    return await this.requestToNode<unknown>(
+      machineId,
+      (requestId) => ({ type: "ctrl.session.stats", requestId, sessionId }),
+      timeoutMs,
+    );
+  }
+
   stopRemoteSession(machineId: string, sessionId: string): void {
     const ws = this.sockets.get(machineId);
     if (!ws) return;
