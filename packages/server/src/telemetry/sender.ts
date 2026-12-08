@@ -46,12 +46,18 @@ const PLACEHOLDER_INSTALL_ID = "0".repeat(32);
 
 /** Builds exactly what the sender would send next, through the same builders. */
 export function buildTelemetryPreview(
-  opts: Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release" | "now">,
+  opts: Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release" | "now"> & { readOnly?: boolean },
 ): TelemetryPreview {
   const env = opts.env ?? process.env;
   const release = opts.release ?? isReleaseBuild(env);
   const now = opts.now?.() ?? new Date();
-  const { status, settings } = resolveTelemetryStatus({ dataDir: opts.dataDir, env, release, now });
+  const { status, settings } = resolveTelemetryStatus({
+    dataDir: opts.dataDir,
+    env,
+    release,
+    now,
+    readOnly: opts.readOnly,
+  });
   const installId = settings?.installId ?? PLACEHOLDER_INSTALL_ID;
   return {
     status,
