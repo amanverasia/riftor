@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_TELEMETRY_ENDPOINT,
@@ -36,6 +36,7 @@ function newInstallId(): string {
 }
 
 function writeSettings(dataDir: string, settings: TelemetrySettingsFile): void {
+  mkdirSync(dataDir, { recursive: true });
   const path = telemetrySettingsPath(dataDir);
   writeFileSync(path, JSON.stringify(settings, null, 2), { encoding: "utf8", mode: 0o600 });
   try {
@@ -52,14 +53,19 @@ function writeSettings(dataDir: string, settings: TelemetrySettingsFile): void {
  * Fails closed: an unreadable or malformed file is reported as `{ ok: false }` and
  * treated as disabled, so a corrupted file can never silently undo an opt-out.
  */
-export function loadTelemetrySettings(dataDir: string, now: Date = new Date()): LoadedTelemetrySettings {
+export function loadTelemetrySettings(
+  dataDir: string,
+  now: Date = new Date(),
+  opts: { readOnly?: boolean } = {},
+): LoadedTelemetrySettings {
   const path = telemetrySettingsPath(dataDir);
   if (!existsSync(path)) {
     const created: TelemetrySettingsFile = {
       enabled: true,
-      installId: newInstallId(),
+      installId: opts.readOnly ? "0".repeat(32) : newInstallId(),
       installIdCreatedAt: now.toISOString(),
     };
+    if (opts.readOnly) return { ok: true, settings: created };
     try {
       writeSettings(dataDir, created);
     } catch {
@@ -99,10 +105,12 @@ export function loadTelemetrySettings(dataDir: string, now: Date = new Date()): 
   if (now.getTime() - Date.parse(settings.installIdCreatedAt) >= INSTALL_ID_ROTATION_MS) {
     settings.installId = newInstallId();
     settings.installIdCreatedAt = now.toISOString();
-    try {
-      writeSettings(dataDir, settings);
-    } catch {
-      // keep using the rotated id in memory
+    if (!opts.readOnly) {
+      try {
+        writeSettings(dataDir, settings);
+      } catch {
+        // keep using the rotated id in memory
+      }
     }
   }
   return { ok: true, settings };
@@ -177,11 +185,12 @@ export function resolveTelemetryStatus(opts: {
   env?: Env;
   release?: boolean;
   now?: Date;
+  readOnly?: boolean;
 }): { status: TelemetryStatus; settings?: TelemetrySettingsFile } {
   const env = opts.env ?? process.env;
   const release = opts.release ?? isReleaseBuild(env);
   const endpoint = resolveTelemetryEndpoint(env);
-  const loaded = loadTelemetrySettings(opts.dataDir, opts.now);
+  const loaded = loadTelemetrySettings(opts.dataDir, opts.now, { readOnly: opts.readOnly });
 
   if (!loaded.ok) {
     return {
