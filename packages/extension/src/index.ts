@@ -123,6 +123,132 @@ function truncateText(text: string, maxChars = 24000): string {
   return `${text.slice(0, maxChars)}\n... [truncated ${text.length - maxChars} chars]`;
 }
 
+/**
+ * Request state for the scope-checked HTTP tool. Redirects are walked manually,
+ * one hop at a time, so engagement scope can be re-checked on every Location.
+ */
+export interface ScopedHttpRequest {
+  url: string;
+  method: string;
+  headers: string[];
+  body?: string;
+  cookie?: string;
+}
+
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/** Headers that must never cross a host boundary on a redirect. */
+const SENSITIVE_REDIRECT_HEADERS: ReadonlySet<string> = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "x-api-key",
+  "x-auth-token",
+  "api-key",
+]);
+
+export function isRedirectStatus(status: number): boolean {
+  return REDIRECT_STATUSES.has(status);
+}
+
+function headerName(header: string): string {
+  return (header.split(":", 1)[0] ?? "").trim().toLowerCase();
+}
+
+/**
+ * Decide what the next hop of a redirect chain may send.
+ * Returns null when the response is not a followable redirect.
+ * `assertInScope` receives the next hop's host and is expected to throw when it
+ * is outside the engagement scope; the hop is refused before anything is sent.
+ */
+export function planRedirectHop(
+  current: ScopedHttpRequest,
+  status: number,
+  location: string | null | undefined,
+  assertInScope: (host: string) => void,
+): ScopedHttpRequest | null {
+  if (!location || !isRedirectStatus(status)) return null;
+
+  let nextUrl: URL;
+  try {
+    nextUrl = new URL(location, current.url);
+  } catch {
+    return null;
+  }
+  // Never let a redirect pivot the request into file://, gopher://, etc.
+  if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") return null;
+
+  assertInScope(nextUrl.hostname);
+
+  const crossHost = nextUrl.hostname.toLowerCase() !== new URL(current.url).hostname.toLowerCase();
+  let method = current.method;
+  let body = current.body;
+  let headers = [...current.headers];
+
+  // Match curl -L: 303 (and 301/302 after POST) become GET without a body.
+  if (status === 303 || ((status === 301 || status === 302) && method.toUpperCase() === "POST")) {
+    method = method.toUpperCase() === "HEAD" ? "HEAD" : "GET";
+    body = undefined;
+  }
+  if (crossHost) {
+    headers = headers.filter((h) => !SENSITIVE_REDIRECT_HEADERS.has(headerName(h)));
+    // A body can carry credentials or state-changing intent; never replay it to another host.
+    body = undefined;
+  }
+  if (body === undefined) {
+    headers = headers.filter((h) => {
+      const name = headerName(h);
+      return name !== "content-type" && name !== "content-length";
+    });
+  }
+
+  return {
+    url: nextUrl.toString(),
+    method,
+    headers,
+    body,
+    cookie: crossHost ? undefined : current.cookie,
+  };
+}
+
+export interface CurlRedirectMeta {
+  status: number | null;
+  redirectUrl: string | null;
+}
+
+/** Parse the `-w` trailer emitted by buildScopedCurlCommand (the last marker wins). */
+export function parseCurlRedirectMeta(output: string): CurlRedirectMeta {
+  const statuses = [...output.matchAll(/---RIFTOR_HTTP_CODE:(\d{3})---/g)];
+  const redirects = [...output.matchAll(/---RIFTOR_REDIRECT_URL:([^\n]*)---/g)];
+  const statusRaw = statuses[statuses.length - 1]?.[1];
+  const redirectRaw = redirects[redirects.length - 1]?.[1]?.trim();
+  return {
+    status: statusRaw ? Number(statusRaw) : null,
+    redirectUrl: redirectRaw ? redirectRaw : null,
+  };
+}
+
+function curlMetaTrailer(): string {
+  return "\\n---RIFTOR_HTTP_CODE:%{http_code}---\\n---RIFTOR_REDIRECT_URL:%{redirect_url}---\\n---RIFTOR_TIME_TOTAL:%{time_total}---";
+}
+
+/**
+ * Build a single-hop curl command. It deliberately never passes `-L`: the
+ * caller walks redirects itself so each Location can be scope-checked.
+ */
+export function buildScopedCurlCommand(
+  req: ScopedHttpRequest,
+  opts: { insecure?: boolean } = {},
+): string {
+  let cmd = `curl -s -D - -X '${shq(req.method)}' -w '${curlMetaTrailer()}'`;
+  if (opts.insecure) cmd += " -k";
+  if (req.cookie) cmd += ` -b '${shq(req.cookie)}'`;
+  for (const h of req.headers) cmd += ` -H '${shq(h)}'`;
+  if (req.body) cmd += ` -d '${shq(req.body)}'`;
+  cmd += ` '${shq(req.url)}'`;
+  return cmd;
+}
+
 function noiseFlags(profile: NoiseProfile) {
   switch (profile) {
     case "quiet":
@@ -547,7 +673,7 @@ export default function riftorExtension(pi: ExtensionApi) {
   pi.registerTool({
     name: "riftor_recon",
     label: "Recon",
-    description: "Run structured, scope-checked reconnaissance (subdomains, ports, tech, dirs, headers, whois, dns, nuclei, ssl, wayback, js_files, params, shodan, github_dorks, batch).",
+    description: "Run structured, scope-checked reconnaissance (subdomains, ports, tech, dirs, headers, whois, dns, nuclei, ssl, wayback, js_files, params, shodan, github_dorks, batch). Redirects are not followed during recon; use riftor_http to walk an in-scope redirect chain.",
     promptGuidelines: ["Use batch for initial target discovery; it respects engagement scope and noise profile."],
     parameters: objSchema({
       task: enumSchema([
@@ -575,9 +701,9 @@ export default function riftorExtension(pi: ExtensionApi) {
         subdomains: `( subfinder -d '${t}' -silent 2>/dev/null & curl -s --max-time 10 "https://crt.sh/?q=%25.${t}&output=json" 2>/dev/null | jq -r ".[].name_value" 2>/dev/null & wait ) | sort -u`,
         ports: `nmap -sV --top-ports 1000 ${flags.nmap} '${t}' 2>/dev/null || echo "nmap not installed"`,
         ports_full: `nmap -sV -p- ${flags.nmap} '${t}' 2>/dev/null || echo "nmap not installed"`,
-        tech: `( httpx -u '${t}' -tech-detect -status-code -title -follow-redirects -silent 2>/dev/null; whatweb -q '${t}' 2>/dev/null ) || curl -sI "https://${t}"`,
+        tech: `( httpx -u '${t}' -tech-detect -status-code -title -silent 2>/dev/null; whatweb -q '${t}' 2>/dev/null ) || curl -sI "https://${t}"`,
         dirs: `${WORDLIST_RESOLVER}; feroxbuster -u "https://${t}" -w "$WL" --silent ${flags.ferox} 2>/dev/null || ffuf -u "https://${t}/FUZZ" -w "$WL" -mc 200,301,302,403 ${flags.ffufRate} -s 2>/dev/null || gobuster dir -u "https://${t}" -w "$WL" -q 2>/dev/null || echo "No dir brute tool installed"`,
-        headers: `curl -sI -L --max-time 10 "https://${t}" && echo "---" && curl -sI -L --max-time 10 "http://${t}"`,
+        headers: `curl -sI --max-time 10 "https://${t}" && echo "---" && curl -sI --max-time 10 "http://${t}"`,
         whois: `whois '${t}' 2>/dev/null || echo "whois not installed"`,
         dns: `for rt in A AAAA NS MX TXT CNAME SOA; do echo "=== $rt ==="; dig "$rt" '${t}' +short 2>/dev/null; done`,
         nuclei: `nuclei -u "https://${t}" -severity critical,high,medium ${flags.nucleiRate} -silent 2>/dev/null || echo "nuclei not installed"`,
@@ -645,14 +771,14 @@ export default function riftorExtension(pi: ExtensionApi) {
   pi.registerTool({
     name: "riftor_http",
     label: "HTTP",
-    description: "Send a scope-checked HTTP request via curl, optionally saving the exchange into the evidence chain.",
+    description: "Send a scope-checked HTTP request via curl, optionally saving the exchange into the evidence chain. Redirects are followed one hop at a time: every Location is re-checked against engagement scope, and Authorization/Cookie/API-key headers, cookies and request bodies are stripped when a redirect crosses to a different host.",
     parameters: objSchema({
       url: strSchema("Target URL"),
       method: enumSchema(["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"], "HTTP method", true),
       headers: arrSchema(strSchema(), "Headers as 'Key: Value'", true),
       body: strSchema("Request body", true),
       cookie: strSchema("Cookie header value", true),
-      followRedirects: boolSchema("Follow redirects (default true)", true),
+      followRedirects: boolSchema("Follow redirects (default true), re-checking scope on every hop", true),
       insecure: boolSchema("Skip TLS verification", true),
       saveEvidenceTitle: strSchema("If set, store this exchange in the Riftor evidence vault", true),
       findingId: strSchema("Optional finding ID to link saved evidence", true),
@@ -668,18 +794,48 @@ export default function riftorExtension(pi: ExtensionApi) {
       assertScopeForHost(host);
 
       const method = params.method || "GET";
-      let cmd = `curl -s -w '\\n---HTTP_CODE:%{http_code}---\\n---TIME_TOTAL:%{time_total}---' -D - -X '${shq(method)}'`;
-      if (params.followRedirects !== false) cmd += " -L";
-      if (params.insecure) cmd += " -k";
-      if (params.cookie) cmd += ` -b '${shq(params.cookie)}'`;
-      if (Array.isArray(params.headers)) {
-        for (const h of params.headers) cmd += ` -H '${shq(h)}'`;
-      }
-      if (params.body) cmd += ` -d '${shq(params.body)}'`;
-      cmd += ` '${shq(params.url)}'`;
+      const followRedirects = params.followRedirects !== false;
+      const maxRedirects = 10;
 
-      const res = await pi.exec("bash", ["-c", cmd], { signal, timeout: 30_000 });
-      const rawOutput = truncateText(res.stdout || res.stderr || "(no response)");
+      let state: ScopedHttpRequest = {
+        url: params.url,
+        method,
+        headers: Array.isArray(params.headers) ? params.headers.map(String) : [],
+        body: params.body,
+        cookie: params.cookie,
+      };
+      const curlCommands: string[] = [];
+      const chunks: string[] = [];
+      let redirects = 0;
+      let exitCode: number | null = null;
+
+      for (;;) {
+        const cmd = buildScopedCurlCommand(state, { insecure: Boolean(params.insecure) });
+        curlCommands.push(cmd);
+        const res = await pi.exec("bash", ["-c", cmd], { signal, timeout: 30_000 });
+        exitCode = res.code;
+        const hopOutput = res.stdout || res.stderr || "(no response)";
+        chunks.push(redirects === 0 ? hopOutput : `\n=== RIFTOR REDIRECT ${redirects}: ${state.url} ===\n${hopOutput}`);
+
+        if (!followRedirects) break;
+        const meta = parseCurlRedirectMeta(hopOutput);
+        let next: ScopedHttpRequest | null;
+        try {
+          next = planRedirectHop(state, meta.status ?? 0, meta.redirectUrl, assertScopeForHost);
+        } catch (error) {
+          chunks.push(`\n[riftor] Redirect NOT followed: ${(error as Error).message}`);
+          break;
+        }
+        if (!next) break;
+        if (redirects >= maxRedirects) {
+          chunks.push(`\n[riftor] Redirect limit reached (${maxRedirects}); stopping.`);
+          break;
+        }
+        state = next;
+        redirects += 1;
+      }
+
+      const rawOutput = truncateText(chunks.join(""));
 
       if (params.saveEvidenceTitle && client.isConnected) {
         try {
@@ -689,7 +845,7 @@ export default function riftorExtension(pi: ExtensionApi) {
             title: params.saveEvidenceTitle,
             rawRequest: `${method} ${params.url}\n${(params.headers ?? []).join("\n")}${params.body ? `\n\n${params.body}` : ""}`,
             rawResponse: rawOutput,
-            curlCommand: cmd,
+            curlCommand: curlCommands.join("\n\n"),
           });
         } catch {
           // non-fatal
@@ -698,7 +854,7 @@ export default function riftorExtension(pi: ExtensionApi) {
 
       return {
         content: [{ type: "text", text: wrapUntrusted(rawOutput, nonce, `http:${method}:${params.url}`) }],
-        details: { url: params.url, method, exitCode: res.code },
+        details: { url: params.url, finalUrl: state.url, method, redirects, exitCode },
       };
     },
   });
