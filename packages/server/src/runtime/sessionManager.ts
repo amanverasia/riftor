@@ -2,7 +2,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+  isAddableHost,
   isMeaninglessAssistantFiller,
+  normalizeHost,
   type AgentRole,
   type AgentSession,
   type ApprovalKind,
@@ -439,7 +441,19 @@ export class SessionManager {
         ? `http://127.0.0.1:${remoteTunnelPort}`
         : `http://127.0.0.1:${this.actualServerPort}`;
 
+    const localEnv: Record<string, string> =
+      machine.kind === "local"
+        ? Object.fromEntries(
+            Object.entries(process.env).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string",
+            ),
+          )
+        : {};
+
     const injectedEnv: Record<string, string> = {
+      // Local sessions inherit this host's environment (provider keys, PATH).
+      // Remote sessions must not: their host/daemon owns HOME/PATH.
+      ...localEnv,
       RIFTOR_API_URL: apiUrl,
       RIFTOR_SESSION_TOKEN: sessionToken,
       RIFTOR_ENGAGEMENT_ID: engagement.id,
@@ -888,7 +902,10 @@ export class SessionManager {
     if (existing.status !== "pending") return existing;
 
     if (decision.approved && decision.allowHostForEngagement) {
-      const host = typeof existing.details?.host === "string" ? existing.details.host.trim() : "";
+      const rawHost = typeof existing.details?.host === "string" ? existing.details.host.trim() : "";
+      // The command parser can also yield code fragments; only real destinations
+      // are written into the engagement's scope.
+      const host = isAddableHost(rawHost) ? normalizeHost(rawHost) : "";
       if (host) {
         const eng = this.stores.getEngagement(existing.engagementId);
         if (eng) {

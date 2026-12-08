@@ -29,6 +29,39 @@ export function isIp(str: string): boolean {
   });
 }
 
+export function isIpv6(str: string): boolean {
+  if (!str || !str.includes(":")) return false;
+  if (str.includes(":::")) return false;
+  const doubleColonParts = str.split("::");
+  if (doubleColonParts.length > 2) return false;
+
+  const hasCompression = doubleColonParts.length === 2;
+  const leftRaw = doubleColonParts[0] ?? "";
+  const rightRaw = doubleColonParts[1] ?? "";
+
+  if (leftRaw.startsWith(":") || leftRaw.endsWith(":")) return false;
+  if (rightRaw.startsWith(":") || rightRaw.endsWith(":")) return false;
+
+  const leftGroups = leftRaw ? leftRaw.split(":") : [];
+  const rightGroups = rightRaw ? rightRaw.split(":") : [];
+
+  let ipv4Groups = 0;
+  const lastList = hasCompression ? rightGroups : leftGroups;
+  const lastToken = lastList[lastList.length - 1];
+  if (lastToken && lastToken.includes(".")) {
+    if (!isIp(lastToken)) return false;
+    lastList.pop();
+    ipv4Groups = 2;
+  }
+
+  const hexGroupRe = /^[0-9a-f]{1,4}$/i;
+  if (!leftGroups.every((g) => hexGroupRe.test(g))) return false;
+  if (!rightGroups.every((g) => hexGroupRe.test(g))) return false;
+
+  const totalGroups = leftGroups.length + rightGroups.length + ipv4Groups;
+  return hasCompression ? totalGroups < 8 : totalGroups === 8;
+}
+
 export function isCidr(str: string): boolean {
   const slash = str.indexOf("/");
   if (slash <= 0) return false;
@@ -74,10 +107,18 @@ export function normalizeHost(input: string): string {
     if (close > 0) {
       s = s.slice(1, close);
     }
+  } else if (
+    /^[0-9a-f:.]+$/i.test(s) &&
+    (s.includes("::") || (s.match(/:/g) ?? []).length >= 2) &&
+    (!s.includes(".") || s.indexOf(".") > s.lastIndexOf(":"))
+  ) {
+    // Keep bare IPv6 literals ("::1", "2001:db8::1", "::ffff:127.0.0.1") intact.
   } else {
-    s = s.replace(/:\d+$/, "");
+    // Take authority up to first colon: strips ":443", "--resolve host:port:ip", and ":$var".
+    s = s.split(":")[0] ?? "";
   }
   s = s.replace(/\.$/, "");
+  if (!s || s.includes("$") || s.includes("{") || s.includes("}")) return "";
   return s;
 }
 
@@ -192,6 +233,52 @@ export const INFRA_HOSTS = [
   "api.subdomain.center",
   "chaos.projectdiscovery.io",
 ] as const;
+
+/**
+ * Loopback is the worker itself, not a third party: local proxies, tunnels and the
+ * node's own services are addressed this way during a normal engagement. It is
+ * exempt from bash operator approval while every real host remains scope-checked.
+ */
+export function isLoopbackHost(host: string): boolean {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  return h === "localhost" || h === "::1" || h === "0.0.0.0" || (isIp(h) && /^127\./.test(h));
+}
+
+/**
+ * Known gTLDs and reserved/internal TLDs accepted alongside 2-letter alphabetic ccTLDs
+ * before writing an extracted host into an engagement's in-scope list.
+ */
+const KNOWN_TLDS = new Set([
+  "com", "net", "org", "io", "dev", "app", "ai", "co", "me", "info", "biz", "xyz",
+  "cloud", "site", "online", "tech", "shop", "store", "blog", "page", "link",
+  "gov", "edu", "mil", "int", "museum", "travel", "name", "pro", "mobi", "asia",
+  "agency", "bank", "build", "center", "company", "digital", "finance",
+  "foundation", "global", "health", "inc", "live", "network", "news", "one",
+  "plus", "security", "services", "solutions", "studio", "systems", "team",
+  "tools", "world", "zone",
+  "local", "internal", "test", "example", "invalid", "localhost",
+]);
+
+const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Whether a token normalizes to a real destination (valid IPv4/IPv6 or multi-label domain
+ * with a 2-letter ccTLD or known TLD) rather than a code or shell fragment.
+ */
+export function isAddableHost(host: string): boolean {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  if (isIp(h)) return h !== "0.0.0.0";
+  if (isIpv6(h)) return h !== "::";
+  if (h.includes(":") || h.length > 253) return false;
+  const labels = h.split(".");
+  if (labels.length < 2) return false;
+  if (!labels.every((label) => DOMAIN_LABEL_RE.test(label))) return false;
+  const tld = labels[labels.length - 1] ?? "";
+  if (/^[a-z]{2}$/.test(tld)) return true;
+  return KNOWN_TLDS.has(tld);
+}
 
 export function isInfraHost(host: string): boolean {
   const h = normalizeHost(host);

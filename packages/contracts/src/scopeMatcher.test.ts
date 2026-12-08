@@ -5,10 +5,13 @@ import {
   evaluateScopeHost,
   extractCaidoHosts,
   extractHostsFromCommand,
+  isAddableHost,
   isCidr,
   isInfraHost,
   isIp,
   isIpInCidr,
+  isIpv6,
+  isLoopbackHost,
   isTailscaleOrLoopbackIp,
   matchesScopeEntry,
   normalizeHost,
@@ -151,5 +154,143 @@ describe("scopeMatcher", () => {
       "curl -s https://evil.com/test && dig sub.target.com && timeout 20 nmap 10.10.1.5",
     );
     expect(activeHosts).toEqual(["evil.com", "sub.target.com", "10.10.1.5"]);
+  });
+});
+
+describe("host normalization with ports, resolve triplets, IPv6, and shell variables", () => {
+  test("strips trailing colons, ports, --resolve triplets, and variable ports", () => {
+    expect(normalizeHost("api.example.test:")).toBe("api.example.test");
+    expect(normalizeHost("api.example.test:$port")).toBe("api.example.test");
+    expect(normalizeHost("api.example.test:443:10.0.0.1")).toBe("api.example.test");
+    expect(normalizeHost("cafe.de:443:10.0.0.1")).toBe("cafe.de");
+    expect(normalizeHost("10.0.0.1:443:10.0.0.2")).toBe("10.0.0.1");
+    expect(normalizeHost("https://api.example.test:443/x")).toBe("api.example.test");
+    expect(normalizeHost("api.example.test.")).toBe("api.example.test");
+  });
+
+  test("preserves bare and bracketed IPv6 literals", () => {
+    expect(normalizeHost("::1")).toBe("::1");
+    expect(normalizeHost("2001:db8::1")).toBe("2001:db8::1");
+    expect(normalizeHost("::ffff:127.0.0.1")).toBe("::ffff:127.0.0.1");
+    expect(normalizeHost("[::1]:8080")).toBe("::1");
+    expect(normalizeHost("[2001:db8::1]:8443")).toBe("2001:db8::1");
+  });
+
+  test("rejects empty inputs and tokens containing shell syntax", () => {
+    expect(normalizeHost("")).toBe("");
+    expect(normalizeHost("   ")).toBe("");
+    expect(normalizeHost("${HOST}:443")).toBe("");
+    expect(normalizeHost("$TARGET")).toBe("");
+    expect(normalizeHost("a{b}.example.test")).toBe("");
+    expect(normalizeHost("a}.example.test")).toBe("");
+  });
+
+  test("wildcard scope matches host recovered from a resolve triplet", () => {
+    const scope = {
+      target: "app.example.test",
+      inScope: ["example.test", "*.example.test"],
+      outOfScope: [],
+      mode: "strict" as const,
+    };
+    expect(evaluateScopeHost(normalizeHost("api.example.test:443:10.0.0.1"), scope).verdict).toBe("in_scope");
+  });
+});
+
+describe("loopback exemption", () => {
+  test("recognizes loopback and local bind addresses", () => {
+    for (const h of [
+      "127.0.0.1",
+      "127.0.0.0",
+      "127.1.2.3",
+      "127.0.0.1:8080",
+      "localhost",
+      "http://localhost:3000/api",
+      "::1",
+      "[::1]:8080",
+      "0.0.0.0",
+    ]) {
+      expect(isLoopbackHost(h)).toBe(true);
+    }
+  });
+
+  test("does not treat third-party or non-loopback hosts as loopback", () => {
+    for (const h of ["api.example.test", "example.test", "10.0.0.5", "127.example.test", ""]) {
+      expect(isLoopbackHost(h)).toBe(false);
+    }
+  });
+});
+
+describe("isIpv6 and isAddableHost destination validation", () => {
+  test("validates IPv6 syntax strictly", () => {
+    expect(isIpv6("::1")).toBe(true);
+    expect(isIpv6("2001:db8::1")).toBe(true);
+    expect(isIpv6("::ffff:127.0.0.1")).toBe(true);
+    expect(isIpv6("2001:0db8:85a3:0000:0000:8a2e:0370:7334")).toBe(true);
+
+    expect(isIpv6(":::")).toBe(false);
+    expect(isIpv6("foo:bar")).toBe(false);
+    expect(isIpv6("2001::db8::1")).toBe(false);
+    expect(isIpv6("1:2:3:4:5:6:7")).toBe(false);
+    expect(isIpv6("2001:db800::1")).toBe(false);
+    expect(isIpv6("::ffff:256.0.0.1")).toBe(false);
+  });
+
+  test("accepts real domains, ccTLDs, valid IPv4, and valid IPv6 literals", () => {
+    for (const h of [
+      "app.example.test",
+      "api.example.com",
+      "sub.example.co.uk",
+      "svc.example.systems",
+      "evil.example",
+      "app.localhost",
+      "10.0.0.5",
+      "192.0.2.10",
+      "::1",
+      "2001:db8::1",
+      "[2001:db8::1]:8443",
+      "::ffff:10.0.0.5",
+      "https://api.example.test:8443/v1",
+      "api.example.test:443:10.0.0.1",
+    ]) {
+      expect(isAddableHost(h)).toBe(true);
+    }
+  });
+
+  test("rejects out-of-range IPv4, malformed IPv6/colon strings, code fragments, and non-destinations", () => {
+    for (const h of [
+      "0.0.0.0",
+      "256.1.1.1",
+      "999.0.0.1",
+      "10.0.0.256",
+      ":::",
+      "::",
+      "foo:bar",
+      "[foo:bar]",
+      "2001::db8::1",
+      "1:2:3:4:5:6:7",
+      "2001:db800::1",
+      "::ffff:256.0.0.1",
+      "json.load",
+      "m.group",
+      "ta.hdr",
+      "d.items",
+      "glob.glob",
+      "re.finditer",
+      "routes.add",
+      "sess.jar",
+      "tb.hdr",
+      "m.run",
+      "",
+      "localhost",
+      "singlelabel",
+      "1.00",
+      "v1.2a",
+      "a..example.test",
+      "-bad.example.test",
+      "bad_label.example.test",
+      "${HOST}.example.test",
+    ]) {
+      expect(isAddableHost(h)).toBe(false);
+    }
   });
 });
