@@ -48,6 +48,8 @@ import { classifySessionError } from "../runtime/errorClassifier.ts";
 import { ReportRedactor } from "../security/redact.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
+import { buildTelemetryPreview } from "../telemetry/sender.ts";
+import { resolveTelemetryStatus, updateTelemetrySettings } from "../telemetry/settings.ts";
 import type { WsHub } from "./wsHub.ts";
 
 export interface RouteDeps {
@@ -225,6 +227,7 @@ export function createHttpHandler(deps: RouteDeps) {
         path === "/api/secrets" ||
         path === "/api/notifications/test" ||
         path === "/api/caido/config" ||
+        (path === "/api/settings/telemetry" && method === "PUT") ||
         (path === "/api/machines" && method === "POST") ||
         (/^\/api\/machines\/[^/]+$/.test(path) && method === "DELETE") ||
         (path === "/api/engagements" && method === "POST" && Boolean(principal.engagementId));
@@ -1526,6 +1529,29 @@ export function createHttpHandler(deps: RouteDeps) {
           wsHub.broadcast({ type: "evidence.created", evidence });
           return json({ evidence }, 201);
         }
+      }
+
+      // ── Usage telemetry settings (issue #59) ──
+      if (path === "/api/settings/telemetry" && method === "GET") {
+        return json({ status: resolveTelemetryStatus({ dataDir: config.dataDir }).status });
+      }
+      if (path === "/api/settings/telemetry" && method === "PUT") {
+        // Install-wide setting: engagement-scoped admin tokens may not change it.
+        if (principal?.engagementId) {
+          return errJson("Forbidden: install-wide setting requires an unscoped admin token", 403);
+        }
+        const body = await readJsonBody<{ enabled?: unknown; acknowledgeNotice?: unknown }>(req);
+        if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+          return errJson("enabled must be a boolean", 400);
+        }
+        updateTelemetrySettings(config.dataDir, {
+          ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+          acknowledgeNotice: body.acknowledgeNotice === true,
+        });
+        return json({ status: resolveTelemetryStatus({ dataDir: config.dataDir }).status });
+      }
+      if (path === "/api/settings/telemetry/preview" && method === "GET") {
+        return json(buildTelemetryPreview({ dataDir: config.dataDir, stores }));
       }
 
       // ── Secrets metadata (never returns raw values) ──
