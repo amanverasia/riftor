@@ -431,6 +431,12 @@ export function importEngagementArchive(
       prevHash = sha256;
     }
 
+    // Rebuild the external chain anchor for the imported engagement (issue #70).
+    // Archives carry the receipts, not the anchor, so anchor the final tip and
+    // row count here, inside the import transaction. Remapped imports re-hashed
+    // every receipt as v2 above, so `prevHash` is the rebuilt tip either way.
+    stores.setEvidenceAnchor(targetEngId, prevHash, archive.evidence.length);
+
     const insertMeth = stores.db.query(
       `INSERT INTO methodology_items (id, engagement_id, category, name, checked, notes, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,

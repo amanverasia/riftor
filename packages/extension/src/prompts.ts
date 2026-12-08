@@ -204,7 +204,7 @@ ${ROLE_INSTRUCTIONS[role] ?? ROLE_INSTRUCTIONS.operator}
     }
   } else {
     sections.push(
-      `## Scope Warning\nNo active Riftor engagement snapshot is attached yet. Set scope with \`riftor_scope\` before probing any target.`,
+      `## Scope Warning\nNo active Riftor engagement snapshot is attached yet. Ask an operator to configure engagement scope in Mission Control or via the Riftor CLI before probing any target.`,
     );
   }
 

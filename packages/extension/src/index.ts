@@ -285,7 +285,7 @@ export default function riftorExtension(pi: ExtensionApi) {
   });
 
   // Fallback local state when run standalone without a Riftor server.
-  let localScope: Scope | null = null;
+  const localScope: Scope | null = null;
   let cachedSnapshot: EngagementSnapshot | null = null;
   const localFindings: Array<Record<string, unknown>> = [];
   const localNotes: string[] = [];
@@ -484,22 +484,16 @@ export default function riftorExtension(pi: ExtensionApi) {
     },
   });
 
-  // 1. Scope tool
+  // 1. Scope tool (read-only for agents)
   pi.registerTool({
     name: "riftor_scope",
     label: "Scope",
-    description: "Manage authorized engagement scope: view, set, add_inscope, add_outofscope, check.",
+    description:
+      "Inspect authorized engagement scope (read-only): view or check a host. Scope updates must be made by an operator in Mission Control or via the Riftor CLI.",
     promptGuidelines: ["Always verify scope with riftor_scope before testing any new host."],
     parameters: objSchema({
-      action: enumSchema(["view", "set", "add_inscope", "add_outofscope", "check"]),
-      target: strSchema("Primary target name or domain", true),
-      platform: strSchema("Program platform (HackerOne, Bugcrowd, Private)", true),
-      bountyRange: strSchema("Bounty range", true),
-      inScope: arrSchema(strSchema(), "In-scope hosts, wildcards, or CIDRs", true),
-      outOfScope: arrSchema(strSchema(), "Out-of-scope exclusions", true),
-      mode: enumSchema(["strict", "flexible"], "Scope enforcement mode", true),
-      host: strSchema("Host to check or add", true),
-      notes: strSchema("Rules of engagement notes", true),
+      action: enumSchema(["view", "check"]),
+      host: strSchema("Host to check against engagement scope", true),
     }),
     async execute(_id, params) {
       await refreshSnapshot();
@@ -512,45 +506,9 @@ export default function riftorExtension(pi: ExtensionApi) {
         const res = evaluateScopeHost(params.host, currentScope());
         return { content: [{ type: "text", text: res.message }], details: res };
       }
-      if (params.action === "set") {
-        const next: Scope = {
-          target: params.target || currentScope()?.target || "unknown",
-          platform: params.platform,
-          bountyRange: params.bountyRange,
-          inScope: params.inScope ?? (params.target ? [params.target] : []),
-          outOfScope: params.outOfScope ?? [],
-          mode: params.mode ?? currentScope()?.mode ?? "strict",
-          notes: params.notes,
-        };
-        if (client.isConnected) {
-          const updated = await client.updateScope(next);
-          await refreshSnapshot();
-          return { content: [{ type: "text", text: `Scope updated:\n${JSON.stringify(updated, null, 2)}` }] };
-        }
-        localScope = next;
-        return { content: [{ type: "text", text: `Local scope set:\n${JSON.stringify(next, null, 2)}` }] };
-      }
-      if ((params.action === "add_inscope" || params.action === "add_outofscope") && params.host) {
-        const existing = currentScope() ?? {
-          target: params.host,
-          inScope: [],
-          outOfScope: [],
-          mode: "strict",
-        };
-        const updatedScope: Scope = {
-          ...existing,
-          inScope: params.action === "add_inscope" ? [...new Set([...existing.inScope, params.host])] : existing.inScope,
-          outOfScope: params.action === "add_outofscope" ? [...new Set([...existing.outOfScope, params.host])] : existing.outOfScope,
-        };
-        if (client.isConnected) {
-          await client.updateScope(updatedScope);
-          await refreshSnapshot();
-        } else {
-          localScope = updatedScope;
-        }
-        return { content: [{ type: "text", text: `Added "${params.host}" (${params.action}).` }] };
-      }
-      throw new Error(`Invalid riftor_scope call for action=${params.action}`);
+      throw new Error(
+        `Engagement scope is read-only for agents (action=${params.action}). Ask an operator to update scope in Mission Control or via the Riftor CLI.`,
+      );
     },
   });
 

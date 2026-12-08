@@ -18,6 +18,34 @@ interface McpToolDef {
   inputSchema: Record<string, unknown>;
 }
 
+export interface McpCallContext {
+  /**
+   * Set when the caller is engagement-scoped: every tool is bound to this
+   * engagement and a foreign `engagementId` argument is rejected.
+   */
+  engagementId?: string;
+}
+
+function requestedEngagementId(args: Record<string, unknown>): string {
+  return typeof args.engagementId === "string" ? args.engagementId.trim() : "";
+}
+
+/**
+ * Resolve the engagement a tool may act on. A bound (engagement-scoped) caller
+ * can never reach another engagement, even by passing its id in the arguments.
+ */
+function resolveEngagementId(args: Record<string, unknown>, boundEngagementId?: string): string {
+  const requested = requestedEngagementId(args);
+  if (boundEngagementId) {
+    if (requested && requested !== boundEngagementId) {
+      throw new Error("Forbidden: token restricted to another engagement");
+    }
+    return boundEngagementId;
+  }
+  if (!requested) throw new Error("engagementId is required");
+  return requested;
+}
+
 const MCP_TOOLS: McpToolDef[] = [
   {
     name: "riftor_list_engagements",
@@ -184,7 +212,10 @@ export class RiftorMcpServer {
     private readonly wsHub: WsHub,
   ) {}
 
-  async handleJsonRpc(body: unknown): Promise<Record<string, unknown> | null> {
+  async handleJsonRpc(
+    body: unknown,
+    context: McpCallContext = {},
+  ): Promise<Record<string, unknown> | null> {
     if (!body || typeof body !== "object") {
       return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } };
     }
@@ -219,7 +250,7 @@ export class RiftorMcpServer {
       const name = String(req.params?.name || "");
       const args = (req.params?.arguments as Record<string, unknown>) ?? {};
       try {
-        const text = await this.executeTool(name, args);
+        const text = await this.executeTool(name, args, context);
         return {
           jsonrpc: "2.0",
           id,
@@ -244,20 +275,31 @@ export class RiftorMcpServer {
     };
   }
 
-  private async executeTool(name: string, args: Record<string, unknown>): Promise<string> {
+  private async executeTool(
+    name: string,
+    args: Record<string, unknown>,
+    context: McpCallContext,
+  ): Promise<string> {
+    const boundEngagementId = context.engagementId;
+
     if (name === "riftor_list_engagements") {
-      return JSON.stringify(this.stores.listEngagements(), null, 2);
+      const engagements = this.stores.listEngagements();
+      return JSON.stringify(
+        boundEngagementId ? engagements.filter((e) => e.id === boundEngagementId) : engagements,
+        null,
+        2,
+      );
     }
 
     if (name === "riftor_scope_check") {
-      const eng = this.stores.getEngagement(String(args.engagementId));
+      const eng = this.stores.getEngagement(resolveEngagementId(args, boundEngagementId));
       if (!eng) throw new Error("Engagement not found");
       const res = evaluateScopeHost(String(args.host || ""), eng.scope as Scope);
       return JSON.stringify(res);
     }
 
     if (name === "riftor_asset_bulk_add") {
-      const engId = String(args.engagementId);
+      const engId = resolveEngagementId(args, boundEngagementId);
       const items = (Array.isArray(args.items) ? args.items : []) as Array<{
         kind: AssetKind;
         value: string;
@@ -271,7 +313,7 @@ export class RiftorMcpServer {
     }
 
     if (name === "riftor_finding_add") {
-      const engId = String(args.engagementId);
+      const engId = resolveEngagementId(args, boundEngagementId);
       if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
       const res = this.stores.addFinding(engId, {
         title: String(args.title || "Untitled Finding"),
@@ -287,7 +329,7 @@ export class RiftorMcpServer {
     }
 
     if (name === "riftor_finding_list") {
-      const engId = String(args.engagementId);
+      const engId = resolveEngagementId(args, boundEngagementId);
       if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
       let list = this.stores.listFindings(engId);
       if (args.reviewState) {
@@ -302,7 +344,7 @@ export class RiftorMcpServer {
     }
 
     if (name === "riftor_evidence_list") {
-      const engId = String(args.engagementId);
+      const engId = resolveEngagementId(args, boundEngagementId);
       if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
       const check = this.stores.verifyEvidenceChain(engId);
       const evidence = this.stores.listEvidence(engId, args.findingId ? String(args.findingId) : undefined);
@@ -319,7 +361,7 @@ export class RiftorMcpServer {
     }
 
     if (name === "riftor_evidence_add") {
-      const engId = String(args.engagementId);
+      const engId = resolveEngagementId(args, boundEngagementId);
       if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
       const allowedKinds = new Set<EvidenceKind>([
         "http_exchange",
@@ -345,7 +387,7 @@ export class RiftorMcpServer {
     }
 
     if (name === "riftor_sessions_list") {
-      const engId = String(args.engagementId);
+      const engId = resolveEngagementId(args, boundEngagementId);
       if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
       let sessions = this.stores.listSessions(engId);
       if (args.status) {
@@ -357,7 +399,11 @@ export class RiftorMcpServer {
 
     if (name === "riftor_session_messages") {
       const sessionId = String(args.sessionId);
-      if (!this.stores.getSession(sessionId)) throw new Error("Session not found");
+      const session = this.stores.getSession(sessionId);
+      if (!session) throw new Error("Session not found");
+      if (boundEngagementId && session.engagementId !== boundEngagementId) {
+        throw new Error("Forbidden: session belongs to another engagement");
+      }
       const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 40;
       const limit = Math.min(Math.max(Math.trunc(rawLimit), 1), 200);
       const msgs = this.stores.listSessionMessages(sessionId);
@@ -365,7 +411,7 @@ export class RiftorMcpServer {
     }
 
     if (name === "riftor_report_export") {
-      const engId = String(args.engagementId);
+      const engId = resolveEngagementId(args, boundEngagementId);
       const eng = this.stores.getEngagement(engId);
       if (!eng) throw new Error("Engagement not found");
       const format = (args.format ? String(args.format).toLowerCase() : "markdown") as ReportFormat;
@@ -404,7 +450,7 @@ export class RiftorMcpServer {
 
     if (name === "riftor_delegate") {
       const session = await this.sessionManager.createSession({
-        engagementId: String(args.engagementId),
+        engagementId: resolveEngagementId(args, boundEngagementId),
         role: (args.role as "operator" | "planner" | "recon" | "tester" | "analyst") ?? "recon",
         machineId: args.machineId ? String(args.machineId) : undefined,
         title: args.title ? String(args.title) : undefined,
