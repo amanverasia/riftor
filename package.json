@@ -1,6 +1,6 @@
 {
   "name": "riftor",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "private": true,
   "description": "Multi-machine red-team agent harness and mission control",
   "type": "module",
