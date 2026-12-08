@@ -4,6 +4,7 @@ import { Activity, Archive, Bell, ChevronDown, ChevronRight, Download, Key, Moni
 import { apiFetch } from "../api.ts";
 import { applyTheme, getSavedTheme, type ThemeMode } from "../theme.ts";
 import { CaidoView } from "./CaidoView.tsx";
+import { TelemetrySettingsSection } from "./TelemetrySettings.tsx";
 
 interface Props {
   engagement: Engagement | null;
@@ -412,6 +413,8 @@ export function SettingsView({
           </button>
         </div>
       </section>
+
+      <TelemetrySettingsSection canEdit={isAdmin && !readOnly} />
 
       {/* OSINT API Keys */}
       {isAdmin && (
