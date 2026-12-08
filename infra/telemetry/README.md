@@ -11,8 +11,8 @@ dashboard, no CORS, no public read endpoint, and no `*.workers.dev` URL.
 | Route | Access | Purpose |
 | --- | --- | --- |
 | `POST /v1/heartbeat` | anyone | Heartbeat from a release control plane. Replies `{ "intervalSec": N }`. |
-| `POST /v1/rollup` | anyone | Daily rollup. One per install per finished UTC day; repeats are ignored. |
-| `GET /v1/stats` | `Authorization: Bearer $STATS_TOKEN` | Private aggregate stats (live, DAU/WAU/MAU, mixes, 30-day model and report totals). |
+| `POST /v1/rollup` | anyone | Daily rollup (accepts both v1 from v1.6.0 installs and v2). One per install per finished UTC day; repeats are ignored. |
+| `GET /v1/stats` | `Authorization: Bearer $STATS_TOKEN` | Private aggregate stats (live, DAU/WAU/MAU, mixes, 30-day model/token, report, and probe totals). |
 | `GET /healthz` | anyone | Liveness. |
 
 Payloads must pass the same strict validators the client uses
