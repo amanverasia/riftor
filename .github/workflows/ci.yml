@@ -17,7 +17,7 @@ jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -25,10 +25,22 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.2
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Lint (Biome)
+        # Report-only initially: the existing tree still has findings in files
+        # owned by other workstreams. Flip to blocking once they are cleared.
+        continue-on-error: true
+        run: bun run lint
+
+      - name: ShellCheck install.sh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck install.sh
 
       - name: Typecheck workspace
         run: bun run typecheck
@@ -36,8 +48,72 @@ jobs:
       - name: Build packages
         run: bun run build
 
-      - name: Run tests
-        run: bun test
+      - name: Run tests with coverage
+        run: |
+          set -o pipefail
+          bun run test:coverage 2>&1 | tee coverage.txt
+
+      - name: Write coverage summary
+        if: ${{ always() }}
+        run: |
+          if [ -f coverage.txt ]; then
+            {
+              echo "## Test coverage"
+              echo '```'
+              awk '/^---+.*\|/ { sep++; if (sep == 3) { print; exit } } sep >= 1 { print }' coverage.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload coverage report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: dist/coverage/lcov.info
+          if-no-files-found: warn
+
+      - name: Audit dependencies
+        # Report-only: existing advisories in the dependency tree must not block PRs.
+        continue-on-error: true
+        run: bun audit
+
+  package:
+    name: Package Binary
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build standalone bundle
+        run: bun run build:binary --target bun-linux-x64 --out dist/release/riftor-linux-x64
+
+      - name: Verify bundle contents
+        run: |
+          test -f dist/release/riftor-linux-x64/riftor-extension.mjs
+          test -f dist/release/riftor-linux-x64/web-dist/index.html
+
+      - name: Smoke test packaged binary
+        run: dist/release/riftor-linux-x64/riftor --help
+
+      - name: Package tarball
+        run: tar -C dist/release -czf riftor-linux-x64.tar.gz riftor-linux-x64
+
+      - name: Upload packaged artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: riftor-linux-x64
+          path: riftor-linux-x64.tar.gz
+          if-no-files-found: error
 
   e2e:
     name: E2E Smoke
@@ -50,7 +126,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.2
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

@@ -169,15 +169,6 @@ download_file() {
   fi
 }
 
-download_stdout() {
-  src_url="$1"
-  if [ "${DOWNLOADER}" = "curl" ]; then
-    curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: riftor-installer" "$src_url"
-  else
-    wget -qO- --header="Accept: application/vnd.github+json" --header="User-Agent: riftor-installer" "$src_url"
-  fi
-}
-
 compute_sha256() {
   target_file="$1"
   if [ "${HASH_TOOL}" = "sha256sum" ]; then
@@ -195,30 +186,24 @@ if [ -n "${BASE_URL}" ]; then
   RELEASE_BASE_URL="${BASE_URL%/}"
 else
   if [ -z "${VERSION}" ]; then
-    API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-    RELEASE_JSON=$(download_stdout "${API_URL}") || fail "Failed to query latest release from ${API_URL}"
-    VERSION=$(printf '%s' "${RELEASE_JSON}" | tr '\r\n' '  ' | awk -F'"' '{
-      for (i = 2; i < NF; i++) {
-        if ($i == "tag_name" && $(i + 1) ~ /^[[:space:]]*:[[:space:]]*$/) {
-          print $(i + 2)
-          exit
-        }
-      }
-    }')
-    [ -n "${VERSION}" ] || fail "Could not determine latest release tag from ${API_URL}"
+    # GitHub redirects releases/latest/download/<asset> to the newest release's asset.
+    # This avoids api.github.com, whose unauthenticated limit (60 requests/hour per IP)
+    # made installs fail with HTTP 403. If a release lands between the two downloads,
+    # the checksum check below fails closed.
+    RELEASE_BASE_URL="https://github.com/${REPO}/releases/latest/download"
+  else
+    case "${VERSION}" in
+      *[!A-Za-z0-9._+-]*)
+        fail "Invalid release version tag: ${VERSION}"
+        ;;
+    esac
+
+    case "${VERSION}" in
+      v*) TAG="${VERSION}" ;;
+      *)  TAG="v${VERSION}" ;;
+    esac
+    RELEASE_BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
   fi
-
-  case "${VERSION}" in
-    *[!A-Za-z0-9._+-]*)
-      fail "Invalid release version tag: ${VERSION}"
-      ;;
-  esac
-
-  case "${VERSION}" in
-    v*) TAG="${VERSION}" ;;
-    *)  TAG="v${VERSION}" ;;
-  esac
-  RELEASE_BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 fi
 
 ARCHIVE_STEM="riftor-${OS}-${ARCH}"
@@ -336,10 +321,10 @@ printf '  Wrapper: %s\n' "${WRAPPER_PATH}"
 
 case ":${PATH:-}:" in
   *":${BIN_DIR}:"*)
-    printf '\nRun `riftor --help` to get started.\n'
+    printf '\nRun riftor --help to get started.\n'
     ;;
   *)
     printf '\nNote: %s is not in your PATH.\n' "${BIN_DIR}"
-    printf 'Add it to your shell profile:\n  export PATH="%s:$PATH"\n' "${BIN_DIR}"
+    printf 'Add it to your shell profile:\n  export PATH="%s:%s"\n' "${BIN_DIR}" "\$PATH"
     ;;
 esac
