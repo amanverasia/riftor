@@ -1,13 +1,19 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TelemetryHeartbeat, TelemetryRollup } from "../../../packages/contracts/src/telemetry.ts";
 import { migrateSchema } from "../../../packages/server/src/db/database.ts";
 import { TelemetrySender, type TelemetryStores } from "../../../packages/server/src/telemetry/sender.ts";
 import type { D1Database, D1PreparedStatement, D1Result, Env } from "./env";
-import { DEFAULT_HEARTBEAT_INTERVAL_SEC, handle, MAX_HEARTBEAT_INTERVAL_SEC, RETENTION_DAYS } from "./index.ts";
+import {
+  DEFAULT_HEARTBEAT_INTERVAL_SEC,
+  handle,
+  MAX_HEARTBEAT_INTERVAL_SEC,
+  MIN_HEARTBEAT_GAP_MS,
+  RETENTION_DAYS,
+} from "./index.ts";
 
 // ── D1 stand-in on bun:sqlite (D1 is SQLite; batch() is one transaction) ─────
 
@@ -37,7 +43,10 @@ class FakeStatement implements D1PreparedStatement {
 
 function makeEnv(extra: Partial<Env> = {}): { env: Env; db: Database } {
   const db = new Database(":memory:");
-  db.exec(readFileSync(join(import.meta.dir, "../migrations/0001_init.sql"), "utf8"));
+  const dir = join(import.meta.dir, "../migrations");
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) {
+    db.exec(readFileSync(join(dir, f), "utf8"));
+  }
   const d1: D1Database = {
     prepare: (sql) => new FakeStatement(db, sql),
     batch: async (stmts) => db.transaction(() => stmts.map((s) => (s as FakeStatement).runSync()))(),
@@ -120,9 +129,10 @@ describe("telemetry ingest worker", () => {
     const res = await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ intervalSec: DEFAULT_HEARTBEAT_INTERVAL_SEC });
-    await handle(post("/v1/heartbeat", heartbeat(ID_A, { version: "1.5.1" })), env, { ...noPrune, now: NOW + 60_000 });
+    const later = NOW + MIN_HEARTBEAT_GAP_MS + 60_000;
+    await handle(post("/v1/heartbeat", heartbeat(ID_A, { version: "1.5.1" })), env, { ...noPrune, now: later });
     expect(db.query("SELECT COUNT(*) AS n FROM install_days").get()).toEqual({ n: 1 });
-    expect(db.query("SELECT version, last_seen FROM installs_live").get()).toEqual({ version: "1.5.1", last_seen: NOW + 60_000 });
+    expect(db.query("SELECT version, last_seen FROM installs_live").get()).toEqual({ version: "1.5.1", last_seen: later });
     // CORS is deliberately absent: only control planes call this, never browsers.
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
   });
@@ -220,6 +230,70 @@ describe("telemetry ingest worker", () => {
       (db.query(`PRAGMA table_info(${name})`).all() as { name: string }[]).map((c) => c.name),
     );
     for (const c of columns) expect(c).not.toMatch(/ip|agent|host|url|name|title|path/i);
+  });
+});
+
+describe("abuse limits (account-wide free tier)", () => {
+  const randomId = (i: number) => i.toString(16).padStart(32, "0");
+  const realWrites = (db: Database) => (db.query("SELECT total_changes() AS n").get() as { n: number }).n;
+
+  test("a flood of forged installs can never write more rows than the daily budget", async () => {
+    const { env, db } = makeEnv({ WRITE_BUDGET_PER_DAY: "100" });
+    const before = realWrites(db);
+    let lastInterval = 0;
+    for (let i = 1; i <= 200; i++) {
+      const res = await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, noPrune);
+      expect(res.status).toBe(200);
+      lastInterval = ((await res.json()) as { intervalSec: number }).intervalSec;
+    }
+    // Every row SQLite changed (budget row included) stays within the cap.
+    expect(realWrites(db) - before).toBeLessThanOrEqual(100);
+    const stored = (db.query("SELECT COUNT(*) AS n FROM installs_live").get() as { n: number }).n;
+    expect(stored).toBe(33); // 3 rows each for a new install: 33 * 3 = 99
+    // Over budget, clients are told to back off.
+    expect(lastInterval).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC * 4);
+
+    // Rollups over budget get 503 so real clients keep the day and retry; nothing is counted.
+    const r = await handle(post("/v1/rollup", rollup(ID_A)), env, noPrune);
+    expect(r.status).toBe(503);
+    expect(db.query("SELECT COUNT(*) AS n FROM model_daily").get()).toEqual({ n: 0 });
+
+    // The budget resets at midnight UTC.
+    const tomorrow = NOW + DAY;
+    const ok = await handle(post("/v1/rollup", rollup(ID_A, "2026-12-08")), env, { ...noPrune, now: tomorrow });
+    expect(await ok.json()).toEqual({ result: "accepted" });
+  });
+
+  test("replaying a known install within 10 minutes costs no writes", async () => {
+    const { env, db } = makeEnv();
+    await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
+    const before = realWrites(db);
+    for (let i = 0; i < 50; i++) await handle(post("/v1/heartbeat", heartbeat()), env, { ...noPrune, now: NOW + i * 1000 });
+    expect(realWrites(db)).toBe(before);
+  });
+
+  test("duplicate rollups are answered without spending budget", async () => {
+    const { env, db } = makeEnv();
+    await handle(post("/v1/rollup", rollup()), env, noPrune);
+    const before = realWrites(db);
+    for (let i = 0; i < 20; i++) {
+      expect(await (await handle(post("/v1/rollup", rollup()), env, noPrune)).json()).toEqual({ result: "duplicate" });
+    }
+    expect(realWrites(db)).toBe(before);
+  });
+
+  test("clients are slowed down as the budget fills, and stats report usage", async () => {
+    const { env } = makeEnv({ WRITE_BUDGET_PER_DAY: "100", STATS_TOKEN: TOKEN });
+    const intervals: number[] = [];
+    for (let i = 1; i <= 30; i++) {
+      const res = await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, noPrune);
+      intervals.push(((await res.json()) as { intervalSec: number }).intervalSec);
+    }
+    expect(intervals[0]).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC); // 3/100 used
+    expect(intervals[19]).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC * 2); // 60/100
+    expect(intervals[29]).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC * 4); // 90/100
+    const stats = (await (await handle(getStats(TOKEN), env, noPrune)).json()) as any;
+    expect(stats.writeBudget).toEqual({ limit: 100, usedToday: 90 });
   });
 });
 

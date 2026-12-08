@@ -28,6 +28,8 @@ export interface Env {
   HEARTBEAT_INTERVAL_SEC?: string;
   /** "1" acknowledges all ingest without writing to D1 and tells clients to back off to daily. */
   INGEST_PAUSED?: string;
+  /** Max D1 rows this Worker writes per UTC day (default 20000, i.e. 20% of the free account limit). */
+  WRITE_BUDGET_PER_DAY?: string;
 }
 
 export interface ExecutionContext {
