@@ -7,5 +7,6 @@ export * from "./protocol.ts";
 export * from "./nodeProtocol.ts";
 export * from "./scopeMatcher.ts";
 export * from "./methodologyDefault.ts";
+export * from "./probeRules.ts";
 export * from "./activity.ts";
 export * from "./browser.ts";

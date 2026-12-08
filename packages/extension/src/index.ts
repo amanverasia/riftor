@@ -4,8 +4,15 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   assertSafeTarget,
+  classifyProbeResult,
   DEFAULT_METHODOLOGY_ITEMS,
   evaluateScopeHost,
+  PROBE_CLASS_CHECKS,
+  PROBE_CLASSES,
+  PROBE_LOCATIONS,
+  planProbe,
+  probeBaseValue,
+  probeControlValue,
   extractCaidoHosts,
   extractHostsFromCommand,
   isInfraHost,
@@ -16,12 +23,15 @@ import {
   type AssetKind,
   type EngagementSnapshot,
   type NoiseProfile,
+  type ProbeClass,
+  type ProbeLocation,
+  type ProbeObservation,
   type Scope,
 } from "@riftor/contracts";
 import { RiftorApiClient } from "./apiClient.ts";
 import { registerBrowserTool } from "./browserTool.ts";
 import { registerBurpTool } from "./burpTool.ts";
-import { getPayloads, PAYLOAD_CATEGORIES } from "./payloads.ts";
+import { getPayloads, PAYLOAD_CATEGORIES, payloadsFor } from "./payloads.ts";
 import { isSubagentPollingCommand } from "./pollingGuard.ts";
 import { buildRiftorSystemPrompt } from "./prompts.ts";
 import {
@@ -131,6 +141,10 @@ const FINDING_TEMPLATES: Record<string, Record<string, unknown>> = {
   idor: { title: "Insecure Direct Object Reference (IDOR)", severity: "medium", cwe: "CWE-639", description: "Direct object identifiers can be manipulated to read or mutate another principal's resource.", impact: "Unauthorized horizontal or vertical data access.", remediation: "Verify object-level ownership and role authorization on every request." },
   rce: { title: "Remote Code Execution (RCE)", severity: "critical", cwe: "CWE-94", description: "Attacker-controlled input reaches code/command execution sinks.", impact: "Complete host compromise and lateral movement.", remediation: "Eliminate shell/eval execution of user input and validate strictly." },
   auth_bypass: { title: "Authentication Bypass", severity: "critical", cwe: "CWE-287", description: "Authentication checks can be bypassed or spoofed.", impact: "Unauthorized administrative or account access.", remediation: "Fail closed on auth middleware and validate tokens server-side." },
+  nosql_injection: { title: "NoSQL Injection", severity: "high", cwe: "CWE-943", description: "Application input reaches a NoSQL query as an operator object or unescaped fragment, allowing query semantics to be changed.", impact: "Authentication bypass, unauthorised data access, and blind extraction of stored values.", remediation: "Reject non-scalar input for query fields, cast types explicitly, and never pass request objects into query operators." },
+  lfi: { title: "Local File Inclusion / Path Traversal", severity: "high", cwe: "CWE-22", description: "User-controlled path input reaches a filesystem read without canonicalisation, allowing traversal outside the intended directory.", impact: "Disclosure of configuration, credentials and source code; code execution through log poisoning or PHP wrappers.", remediation: "Resolve and canonicalise paths, allowlist accessible files, and never concatenate user input into filesystem paths." },
+  cmd_injection: { title: "OS Command Injection", severity: "critical", cwe: "CWE-78", description: "User input reaches a shell invocation, allowing additional commands to be executed.", impact: "Remote code execution as the application user, full host compromise.", remediation: "Avoid shells; use argument arrays with a fixed executable and validate allowlisted input." },
+  ssti: { title: "Server-Side Template Injection", severity: "critical", cwe: "CWE-1336", description: "User input is rendered as a template expression rather than data.", impact: "Code execution in the template engine, often escalating to host compromise.", remediation: "Render user data as data, use sandboxed logic-less templates, and never build template source from input." },
 };
 
 export default function riftorExtension(pi: ExtensionApi) {
@@ -233,6 +247,28 @@ export default function riftorExtension(pi: ExtensionApi) {
       }
     }
 
+    const browserTargets = event.toolName === "riftor_probe" ? [input.url] : [];
+    for (const raw of browserTargets) {
+      if (typeof raw !== "string" || !raw.trim()) continue;
+      let host: string;
+      try {
+        host = new URL(raw).hostname;
+      } catch {
+        return { block: true, reason: `Blocked ${event.toolName}: "${raw}" is not a valid http(s) URL.` };
+      }
+      if (!scope) continue;
+      if (isInfraHost(host)) continue;
+      const verdict = evaluateScopeHost(host, scope);
+      if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+        const reason = `Blocked ${event.toolName}: ${verdict.message}`;
+        if (!ctx.hasUI) return { block: true, reason };
+        const ok = await ctx.ui.confirm(
+          verdict.verdict === "out_of_scope" ? "Out-of-Scope Browser Target" : "Unlisted Browser Target",
+          `${event.toolName} will load "${host}" in a browser.\n${verdict.message}\n\nAllow anyway?`,
+        );
+        if (!ok) return { block: true, reason };
+      }
+    }
     if (event.toolName === "bash" && typeof input.command === "string") {
       const cmd = input.command;
       if (isSubagentPollingCommand(cmd)) {
@@ -296,6 +332,9 @@ export default function riftorExtension(pi: ExtensionApi) {
       }
     } else if (event.toolName === "riftor_http") {
       toTick.push("Security headers review");
+    } else if (event.toolName === "riftor_probe") {
+      const cls = input.vulnClass as ProbeClass | undefined;
+      if (cls) for (const item of PROBE_CLASS_CHECKS[cls] ?? []) toTick.push(item);
     }
 
     for (const itemName of new Set(toTick)) {
@@ -685,6 +724,196 @@ export default function riftorExtension(pi: ExtensionApi) {
     assertScopeForHost,
     wrapUntrusted,
     truncateText,
+  });
+
+  // 4d. Injection probe — SQL, NoSQL, LFI, SSRF, command, SSTI, CRLF
+  pi.registerTool({
+    name: "riftor_probe",
+    label: "Probe",
+    description: "Test one parameter for SQL injection, NoSQL injection, LFI/path traversal, SSRF, command injection, SSTI or CRLF injection. Each class is confirmed by its own oracle (database error, known file content, metadata keys, command output) with a negative control, never by response length alone.",
+    promptGuidelines: [
+      "A confirmed verdict means the class-specific oracle fired on the payload and stayed silent on the control value; report only those.",
+      "verdict=likely is a differential, not a vulnerability: inspect the response before claiming impact.",
+      "Safe by default: GET only and read-only payloads. intrusive=true adds boolean OR-1=1 and time-based payloads and permits POST/PUT/PATCH/DELETE, any of which can change or hold the target; ask the operator before enabling it.",
+      "NoSQL probing is JSON-only (location=json) and therefore needs intrusive=true.",
+    ],
+    parameters: objSchema({
+      url: strSchema("In-scope URL accepting the parameter"),
+      vulnClass: enumSchema(["sqli", "nosql", "lfi", "ssrf", "cmd", "ssti", "crlf"], "Injection class to test"),
+      param: strSchema("Parameter/header/cookie name to inject into"),
+      location: enumSchema(["query", "body", "json", "header", "cookie"], "Where the parameter lives (default query)", true),
+      method: enumSchema(["GET", "POST"], "HTTP method (defaults to POST for body/json, GET otherwise)", true),
+      value: strSchema("Benign baseline value (class-dependent default)", true),
+      payloads: arrSchema(strSchema(), "Custom payloads; defaults come from the class pack", true),
+      intrusive: boolSchema("Operator-approved: allow state-changing methods, boolean OR-1=1 and time-based payloads (default false)", true),
+      maxPayloads: numSchema("Cap payloads per run (default 12, max 40); stops at the first confirmed hit", true),
+      saveEvidenceTitle: strSchema("If set, store the confirmed exchange in the evidence vault", true),
+      findingId: strSchema("Optional finding ID to link saved evidence", true),
+    }),
+    async execute(_id, params, signal) {
+      await refreshSnapshot();
+      let host: string;
+      try {
+        host = new URL(params.url).hostname;
+      } catch {
+        throw new Error(`Invalid URL: ${params.url}`);
+      }
+      assertScopeForHost(host);
+
+      const probeClass = params.vulnClass as ProbeClass;
+      if (!PROBE_CLASSES.includes(probeClass)) throw new Error(`Unsupported vulnClass: ${params.vulnClass}`);
+      const location = ((params.location as ProbeLocation) ?? "query") satisfies ProbeLocation;
+      if (!PROBE_LOCATIONS.includes(location)) throw new Error(`Unsupported location: ${params.location}`);
+      const param = String(params.param || "").trim();
+      if (!param) throw new Error("param is required");
+      const method = (params.method as "GET" | "POST") ?? (location === "body" || location === "json" ? "POST" : "GET");
+      const limit = Math.min(40, Math.max(1, Number(params.maxPayloads ?? 12) || 12));
+      const intrusive = Boolean(params.intrusive);
+      const plan = planProbe({ probeClass, location, method, intrusive });
+      if (plan.error) throw new Error(plan.error);
+      const supplied = Array.isArray(params.payloads) && params.payloads.length > 0 ? params.payloads : plan.packs.flatMap((pack) => payloadsFor(pack));
+      const chosenPayloads = supplied.slice(0, limit);
+      if (chosenPayloads.length === 0) throw new Error(`No payloads available for ${probeClass} (${plan.packs.join(", ")}).`);
+      const delayMs = (cachedSnapshot?.engagement.noiseProfile ?? noiseProfile) === "quiet" ? 1000 : (cachedSnapshot?.engagement.noiseProfile ?? noiseProfile) === "aggressive" ? 0 : 250;
+
+      // Only NoSQL payloads are meant to be JSON structures; for every other class the payload stays a string.
+      const jsonValue = (raw: string) => (probeClass === "nosql" && (raw.trim().startsWith("{") || raw.trim().startsWith("[")) ? raw : JSON.stringify(raw));
+
+      function buildCurl(value: string, captureHeaders: boolean): string {
+        const parts = ["curl -s"];
+        if (captureHeaders) parts.push("-D -");
+        if (location === "query" && probeClass === "crlf") {
+          // CRLF payloads must reach the query string verbatim; --data-urlencode would
+          // re-encode the %0d%0a sequence that the sink is supposed to decode.
+          const sep = params.url.includes("?") ? "&" : "?";
+          // Keep %0d%0a literal for the sink to decode, but a raw space would break the URL.
+          const rawValue = value.replace(/ /g, "%20");
+          parts.push(`'${shq(`${params.url}${sep}${param}=${rawValue}`)}'`);
+          parts.push("-w", "'\\n---RIFTOR_META---\\n%{http_code}\\n%{time_total}'");
+          return parts.join(" ");
+        }
+        if (location === "query") {
+          parts.push("-G", `--data-urlencode '${shq(`${param}=${value}`)}'`);
+        } else if (location === "body") {
+          parts.push("-X", method, `--data-urlencode '${shq(`${param}=${value}`)}'`);
+        } else if (location === "json") {
+          parts.push("-X", method, "-H", "'Content-Type: application/json'", `--data '${shq(`{${JSON.stringify(param)}:${jsonValue(value)}}`)}'`);
+        } else if (location === "header") {
+          parts.push("-H", `'${shq(`${param}: ${value}`)}'`);
+        } else {
+          parts.push("-b", `'${shq(`${param}=${value}`)}'`);
+        }
+        if (method === "GET" && location !== "query") parts.push("-X", "GET");
+        parts.push("-w", "'\\n---RIFTOR_META---\\n%{http_code}\\n%{time_total}'", `'${shq(params.url)}'`);
+        return parts.join(" ");
+      }
+
+      interface ProbeRun {
+        status: number;
+        body: string;
+        headers: string;
+        elapsedMs: number;
+      }
+
+      async function run(value: string, captureHeaders: boolean): Promise<ProbeRun> {
+        const res = await pi.exec("bash", ["-lc", buildCurl(value, captureHeaders)], { signal, timeout: 30_000 });
+        const raw = res.stdout || "";
+        const metaAt = raw.lastIndexOf("---RIFTOR_META---");
+        const head = metaAt >= 0 ? raw.slice(0, metaAt) : raw;
+        const meta = metaAt >= 0 ? raw.slice(metaAt + "---RIFTOR_META---".length).trim().split("\n") : [];
+        const status = Number(meta[0] ?? 0) || 0;
+        const elapsedMs = Math.round((Number(meta[1] ?? 0) || 0) * 1000);
+        const headerEnd = head.indexOf("\r\n\r\n");
+        const headers = captureHeaders && headerEnd > 0 ? head.slice(0, headerEnd) : "";
+        const body = captureHeaders && headerEnd > 0 ? head.slice(headerEnd + 4) : head;
+        return { status, body, headers, elapsedMs };
+      }
+
+      const asObservation = (r: ProbeRun): ProbeObservation => ({
+        status: r.status,
+        body: r.body,
+        bodyLength: r.body.length,
+        elapsedMs: r.elapsedMs,
+        headers: r.headers,
+      });
+
+      const baselineValue = params.value || probeBaseValue(probeClass);
+      const baseline = await run(baselineValue, false);
+      if (baseline.status === 0) throw new Error(`No HTTP response from ${host}; the target is unreachable, so nothing was probed.`);
+      const control = await run(probeControlValue(probeClass, randomBytes(4).toString("hex")), probeClass === "crlf");
+
+      const baselineObs = { status: baseline.status, bodyLength: baseline.body.length, elapsedMs: baseline.elapsedMs, body: baseline.body };
+      const controlObs = asObservation(control);
+
+      const results: Array<{ payload: string; verdict: string; reason: string; signal?: string; status: number; length: number; elapsedMs: number; body: string }> = [];
+      for (const payload of chosenPayloads) {
+        if (delayMs > 0 && results.length > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        let res = await run(payload, probeClass === "crlf");
+        let obs = asObservation(res);
+        const classify = () => classifyProbeResult(probeClass, obs, baselineObs, controlObs, { requestedPath: payload, payload, intrusive });
+        let verdict = classify();
+        if (verdict.verdict === "confirmed" && verdict.basis === "timing") {
+          // One slow response is not proof: the delay has to reproduce.
+          res = await run(payload, false);
+          obs = asObservation(res);
+          if (classify().verdict !== "confirmed") {
+            verdict = { verdict: "likely", reason: `${verdict.reason} It did not reproduce on retry.`, signal: verdict.signal, basis: "timing" };
+          }
+        }
+        results.push({
+          payload,
+          verdict: verdict.verdict,
+          reason: verdict.reason,
+          signal: verdict.signal,
+          status: obs.status,
+          length: obs.bodyLength,
+          elapsedMs: obs.elapsedMs,
+          body: obs.body,
+        });
+        if (verdict.verdict === "confirmed") {
+          if (params.saveEvidenceTitle && client.isConnected) {
+            try {
+              await client.addEvidence({
+                findingId: params.findingId,
+                kind: "http_exchange",
+                title: params.saveEvidenceTitle,
+                rawRequest: `${method} ${params.url}\n${location} ${param}=${payload}`,
+                rawResponse: `status: ${obs.status}\ntime: ${obs.elapsedMs}ms\nsignal: ${verdict.signal ?? ""}\n\n${truncateText(obs.body, 4000)}`,
+                curlCommand: buildCurl(payload, probeClass === "crlf"),
+              });
+            } catch {
+              // non-fatal
+            }
+          }
+          break;
+        }
+      }
+
+      const confirmed = results.filter((r) => r.verdict === "confirmed");
+      const likely = results.filter((r) => r.verdict === "likely");
+      const summary = [
+        `${probeClass.toUpperCase()} probe on ${host} (${location}:${param}) — ${confirmed.length} confirmed, ${likely.length} likely, ${results.length - confirmed.length - likely.length} no-signal`,
+        `baseline: status ${baseline.status}, ${baseline.body.length} bytes, ${baseline.elapsedMs}ms`,
+        `negative control: status ${control.status}, ${control.body.length} bytes`,
+        "",
+        ...results.map((r) => `[${r.verdict}] ${r.payload.slice(0, 80)}\n    ${r.reason}`),
+        confirmed.length > 0 ? `\nNext: log a finding with riftor_finding (template ${probeClass === "lfi" ? "lfi" : probeClass === "cmd" ? "cmd_injection" : probeClass === "nosql" ? "nosql_injection" : probeClass === "ssti" ? "ssti" : probeClass}), then attach the saved evidence.` : "",
+      ].filter(Boolean).join("\n");
+
+      return {
+        content: [{ type: "text", text: wrapUntrusted(summary, nonce, `probe:${probeClass}:${host}`) }],
+        details: {
+          probeClass,
+          location,
+          param,
+          baseline: { status: baseline.status, bodyLength: baseline.body.length, elapsedMs: baseline.elapsedMs },
+          control: { status: control.status, bodyLength: control.body.length },
+          confirmed: confirmed.map((r) => ({ payload: r.payload, signal: r.signal })),
+          likely: likely.map((r) => ({ payload: r.payload, reason: r.reason })),
+          results: results.map((r) => ({ payload: r.payload, verdict: r.verdict, reason: r.reason, status: r.status, length: r.length, elapsedMs: r.elapsedMs })),
+        },
+      };
+    },
   });
 
   // 5. Findings tool
