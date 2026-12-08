@@ -1,5 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { BindMode } from "@riftor/contracts";
@@ -35,10 +44,6 @@ export interface RiftorConfig {
   webDistPath: string;
 }
 
-interface PersistedConfigFile {
-  authToken: string;
-}
-
 function ensurePrivateFile(path: string, content: string) {
   writeFileSync(path, content, { encoding: "utf8", mode: 0o600 });
   try {
@@ -46,6 +51,78 @@ function ensurePrivateFile(path: string, content: string) {
   } catch {
     // ignore on platforms without POSIX chmod
   }
+}
+
+/** Tightens an existing config/secrets file to 0600 when it is group/world accessible. */
+function tightenPrivatePermissions(path: string): void {
+  try {
+    const mode = statSync(path).mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      chmodSync(path, 0o600);
+    }
+  } catch {
+    // Best effort: some platforms/filesystems have no POSIX permissions.
+  }
+}
+
+interface CorruptBackup {
+  backupPath: string;
+}
+
+const corruptBackups = new Map<string, CorruptBackup>();
+
+/**
+ * Copies an unreadable config/secrets file next to itself (never destroying the
+ * original) and returns the backup path. Repeated reads of the same corrupt file
+ * reuse the first backup instead of piling up copies.
+ */
+function preserveCorruptFile(path: string): { backupPath: string; created: boolean } {
+  const existing = corruptBackups.get(path);
+  if (existing && existsSync(existing.backupPath)) {
+    try {
+      const current = readFileSync(path);
+      const previous = readFileSync(existing.backupPath);
+      if (current.equals(previous)) {
+        return { backupPath: existing.backupPath, created: false };
+      }
+    } catch {
+      // Fall through and make a fresh backup.
+    }
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  let backupPath = `${path}.corrupt-${stamp}`;
+  let suffix = 1;
+  while (existsSync(backupPath)) {
+    backupPath = `${path}.corrupt-${stamp}-${suffix++}`;
+  }
+  copyFileSync(path, backupPath);
+  try {
+    chmodSync(backupPath, 0o600);
+  } catch {
+    // ignore on platforms without POSIX chmod
+  }
+  corruptBackups.set(path, { backupPath });
+  return { backupPath, created: true };
+}
+
+function readJsonObject(path: string): { value?: Record<string, unknown>; error?: string } {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { error: "expected a JSON object" };
+    }
+    return { value: parsed as Record<string, unknown> };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function warnCorruptSecrets(path: string, reason: string, backupPath: string): void {
+  console.error(
+    `[riftor] WARNING: ${path} is corrupt (${reason}). It was preserved at ${backupPath}; ` +
+      `the stored credentials were NOT loaded and will not be silently discarded. ` +
+      `Restore the backup (or fix the JSON) to recover them.`,
+  );
 }
 
 export interface ResolveBundledAssetPathsOptions {
@@ -132,15 +209,27 @@ export function loadConfig(
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
   const configPath = join(dataDir, "config.json");
+  const hasConfigFile = existsSync(configPath);
+  if (hasConfigFile) {
+    tightenPrivatePermissions(configPath);
+  }
   let token = overrides.authToken || process.env.RIFTOR_AUTH_TOKEN || "";
 
   if (!token) {
-    if (existsSync(configPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<PersistedConfigFile>;
-        if (parsed.authToken) token = parsed.authToken;
-      } catch {
-        // regenerate below
+    if (hasConfigFile) {
+      const read = readJsonObject(configPath);
+      const persistedToken = read.value?.authToken;
+      if (!read.error && typeof persistedToken === "string" && persistedToken.trim().length > 0) {
+        token = persistedToken;
+      } else {
+        const reason = read.error ?? 'missing a non-empty "authToken"';
+        const { backupPath } = preserveCorruptFile(configPath);
+        throw new Error(
+          `Riftor cannot read ${configPath}: ${reason}.\n` +
+            `The file was preserved at ${backupPath} and NO new auth token was generated.\n` +
+            `Fix the JSON in ${configPath} to restore access, or deliberately delete it to mint a new token ` +
+            `(existing Mission Control links and access tokens will stop working).`,
+        );
       }
     }
     if (!token) {
@@ -204,10 +293,13 @@ export function loadSecrets(dataDir: string): RiftorSecrets {
   const path = join(dataDir, "secrets.json");
   let fromFile: RiftorSecrets = {};
   if (existsSync(path)) {
-    try {
-      fromFile = JSON.parse(readFileSync(path, "utf8")) as RiftorSecrets;
-    } catch {
-      fromFile = {};
+    tightenPrivatePermissions(path);
+    const read = readJsonObject(path);
+    if (read.error) {
+      const { backupPath, created } = preserveCorruptFile(path);
+      if (created) warnCorruptSecrets(path, read.error, backupPath);
+    } else {
+      fromFile = read.value as RiftorSecrets;
     }
   }
   const webhookCooldownSec =
@@ -235,10 +327,13 @@ export function saveSecrets(dataDir: string, update: Partial<RiftorSecrets>): Ri
   const path = join(dataDir, "secrets.json");
   let existing: RiftorSecrets = {};
   if (existsSync(path)) {
-    try {
-      existing = JSON.parse(readFileSync(path, "utf8")) as RiftorSecrets;
-    } catch {
-      existing = {};
+    tightenPrivatePermissions(path);
+    const read = readJsonObject(path);
+    if (read.error) {
+      const { backupPath, created } = preserveCorruptFile(path);
+      if (created) warnCorruptSecrets(path, read.error, backupPath);
+    } else {
+      existing = read.value as RiftorSecrets;
     }
   }
   const merged: RiftorSecrets = {
