@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   Cpu,
   KeyRound,
+  Loader2,
   OctagonX,
   Play,
   Plus,
@@ -32,6 +33,7 @@ import {
   type TranscriptFilter,
 } from "../../lib/transcriptGrouping.ts";
 import { MarkdownContent } from "../MarkdownContent.tsx";
+import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { OpsToolGroupCard } from "./OpsToolGroupCard.tsx";
 import {
   STATUS_DOT,
@@ -47,6 +49,9 @@ interface OpsTranscriptPaneProps {
   sessionModels: AvailableModel[];
   sending: boolean;
   errorMsg: string | null;
+  messagesLoading?: boolean;
+  messagesError?: string | null;
+  onRetryMessages?: () => void;
   readOnly: boolean;
   onSendPrompt: (message: string, steer: boolean) => Promise<boolean>;
   onSwitchModel: (slug: string) => Promise<void>;
@@ -72,6 +77,9 @@ export function OpsTranscriptPane({
   sessionModels,
   sending,
   errorMsg,
+  messagesLoading = false,
+  messagesError = null,
+  onRetryMessages,
   readOnly,
   onSendPrompt,
   onSwitchModel,
@@ -92,6 +100,8 @@ export function OpsTranscriptPane({
   const [transcriptFilter, setTranscriptFilter] = useState<TranscriptFilter>("all");
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [hasNewOutput, setHasNewOutput] = useState(false);
+  const [pendingLifecycle, setPendingLifecycle] = useState<"abort" | "stop" | "archive" | null>(null);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
 
   const feedContainerRef = useRef<HTMLDivElement>(null);
   const feedEndRef = useRef<HTMLDivElement>(null);
@@ -102,7 +112,12 @@ export function OpsTranscriptPane({
   const visibleDeltaText =
     activeDelta?.text && !isMeaninglessAssistantFiller(activeDelta.text) ? activeDelta.text : "";
 
-  const groupedEntries = useMemo(() => groupTranscriptMessages(messages), [messages]);
+  const groupedEntries = useMemo(() => {
+    // Only ever show the active session's messages; the parent may still hold the
+    // previous session's transcript for a render while it loads the next one.
+    const scoped = activeSession ? messages.filter((m) => m.sessionId === activeSession.id) : messages;
+    return groupTranscriptMessages(scoped);
+  }, [messages, activeSession]);
   const filteredEntries = useMemo(
     () =>
       filterTranscriptEntries(groupedEntries, {
@@ -171,6 +186,19 @@ export function OpsTranscriptPane({
     const ok = await onSendPrompt(trimmed, steer);
     if (ok) {
       setPromptInput("");
+    }
+  }
+
+  async function confirmLifecycle() {
+    if (!pendingLifecycle) return;
+    setLifecycleBusy(true);
+    try {
+      if (pendingLifecycle === "abort") await onAbort();
+      else if (pendingLifecycle === "stop") await onStop();
+      else await onArchive();
+      setPendingLifecycle(null);
+    } finally {
+      setLifecycleBusy(false);
     }
   }
 
@@ -263,7 +291,7 @@ export function OpsTranscriptPane({
               {!readOnly && activeSession.status === "working" && (
                 <button
                   type="button"
-                  onClick={() => void onAbort()}
+                  onClick={() => setPendingLifecycle("abort")}
                   className="inline-flex items-center gap-1 rounded-lg border border-warn/35 bg-warn-surface px-2.5 py-1 text-xs font-semibold text-warn hover:opacity-85"
                 >
                   <OctagonX className="h-3.5 w-3.5" />
@@ -277,7 +305,7 @@ export function OpsTranscriptPane({
                 activeSession.status !== "archived" && (
                   <button
                     type="button"
-                    onClick={() => void onStop()}
+                    onClick={() => setPendingLifecycle("stop")}
                     className="inline-flex items-center gap-1 rounded-lg border border-danger/35 bg-danger-surface px-2.5 py-1 text-xs font-semibold text-danger hover:opacity-85"
                   >
                     <Square className="h-3 w-3" />
@@ -302,7 +330,7 @@ export function OpsTranscriptPane({
                 <button
                   type="button"
                   disabled={sending}
-                  onClick={() => void onArchive()}
+                  onClick={() => setPendingLifecycle("archive")}
                   title="Archive session"
                   className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink-muted hover:bg-surface-hover hover:text-ink disabled:opacity-50"
                 >
@@ -436,20 +464,49 @@ export function OpsTranscriptPane({
               onScroll={handleFeedScroll}
               className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-4"
             >
-              {filteredEntries.length === 0 && hasActiveTranscriptFilter ? (
-                <div className="rounded-xl border border-dashed border-border bg-surface/60 p-6 text-center text-xs text-ink-muted">
-                  <p>No transcript entries match the current search or filter.</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTranscriptQuery("");
-                      setTranscriptFilter("all");
-                    }}
-                    className="mt-2 rounded-lg border border-border bg-canvas px-3 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
-                  >
-                    Reset filters
-                  </button>
+              {messagesLoading ? (
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface/60 p-6 text-xs text-ink-muted">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Loading transcript...
                 </div>
+              ) : messagesError ? (
+                <div
+                  role="alert"
+                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface p-3 text-xs text-danger"
+                >
+                  <p className="min-w-0 flex-1 break-words">
+                    Could not load this session's transcript: {messagesError}
+                  </p>
+                  {onRetryMessages && (
+                    <button
+                      type="button"
+                      onClick={onRetryMessages}
+                      className="shrink-0 rounded-lg border border-danger/40 bg-surface px-3 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              ) : filteredEntries.length === 0 ? (
+                hasActiveTranscriptFilter ? (
+                  <div className="rounded-xl border border-dashed border-border bg-surface/60 p-6 text-center text-xs text-ink-muted">
+                    <p>No transcript entries match the current search or filter.</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTranscriptQuery("");
+                        setTranscriptFilter("all");
+                      }}
+                      className="mt-2 rounded-lg border border-border bg-canvas px-3 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+                    >
+                      Reset filters
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-border bg-surface/60 p-6 text-center text-xs text-ink-muted">
+                    No transcript messages yet. Send a prompt to get started.
+                  </div>
+                )
               ) : (
                 filteredEntries.map((entry) => {
                   if (entry.kind === "tool_group") {
@@ -665,6 +722,42 @@ export function OpsTranscriptPane({
             </div>
           )}
         </div>
+      )}
+
+      {activeSession && (
+        <ConfirmDialog
+          open={pendingLifecycle !== null}
+          title={
+            pendingLifecycle === "abort"
+              ? `Abort the current turn in "${activeSession.title}"?`
+              : pendingLifecycle === "stop"
+                ? `Stop "${activeSession.title}"?`
+                : pendingLifecycle === "archive"
+                  ? `Archive "${activeSession.title}"?`
+                  : "Confirm session action?"
+          }
+          message={
+            pendingLifecycle === "abort"
+              ? "The agent's current turn is interrupted. The session stays open, so you can send another prompt or steer it afterwards."
+              : pendingLifecycle === "stop"
+                ? "The running agent process is terminated. Unsent work is lost; you can resume the session later from the transcript."
+                : pendingLifecycle === "archive"
+                  ? "The session is removed from the active Ops list. Its transcript, findings, and evidence are kept and it can be resumed from history."
+                  : ""
+          }
+          confirmLabel={
+            pendingLifecycle === "abort"
+              ? "Abort turn"
+              : pendingLifecycle === "stop"
+                ? "Stop session"
+                : "Archive session"
+          }
+          busy={lifecycleBusy}
+          onCancel={() => {
+            if (!lifecycleBusy) setPendingLifecycle(null);
+          }}
+          onConfirm={() => void confirmLifecycle()}
+        />
       )}
     </div>
   );

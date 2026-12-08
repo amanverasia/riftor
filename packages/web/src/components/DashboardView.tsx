@@ -42,8 +42,12 @@ interface Props {
   orchestrationEvents: OrchestrationEvent[];
   liveDeltas: Record<string, { text: string; thinking: string }>;
   approvals: ApprovalRequest[];
-  chainValid: boolean;
+  /** null while the evidence-chain check is pending or could not be loaded. */
+  chainValid: boolean | null;
   brokenAtId?: string | null;
+  snapshotLoading?: boolean;
+  snapshotError?: string | null;
+  onRetrySnapshot?: () => void;
   readOnly?: boolean;
   onNavigateTab: (intent: NavIntent) => void;
   onOpenSession: (sessionId: string) => void;
@@ -75,6 +79,9 @@ export function DashboardView({
   approvals,
   chainValid,
   brokenAtId,
+  snapshotLoading = false,
+  snapshotError = null,
+  onRetrySnapshot,
   readOnly,
   onNavigateTab,
   onOpenSession,
@@ -87,6 +94,11 @@ export function DashboardView({
   const findings = snapshot?.findings ?? [];
   const methodology = snapshot?.methodology ?? [];
   const exploration = snapshot?.exploration ?? [];
+
+  const snapshotPending = !snapshot && snapshotLoading;
+  const snapshotFailed = !snapshot && !snapshotLoading && Boolean(snapshotError);
+  const chainLabel =
+    chainValid === null ? "Checking" : chainValid ? "Verified" : "Integrity alert";
 
   const engSessions = sessions.filter((s) => s.engagementId === engagement.id);
   const workingSessions = engSessions.filter((s) => s.status === "working" || s.status === "starting");
@@ -182,8 +194,52 @@ export function DashboardView({
         </div>
       </div>
 
+      {snapshotError && snapshot && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface px-4 py-2.5 text-xs text-danger"
+        >
+          <span className="min-w-0 break-words">Could not refresh engagement data: {snapshotError}</span>
+          {onRetrySnapshot && (
+            <button
+              type="button"
+              onClick={onRetrySnapshot}
+              className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Attention Queue (first on both desktop and mobile) */}
-      {attentionItems.length === 0 ? (
+      {snapshotPending ? (
+        <section
+          aria-label="Attention Queue"
+          aria-busy="true"
+          className="flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs text-ink-muted shadow-xs"
+        >
+          <Clock className="h-4 w-4 shrink-0 animate-pulse" />
+          Loading engagement state…
+        </section>
+      ) : snapshotFailed ? (
+        <section
+          aria-label="Attention Queue"
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface px-4 py-2.5 text-xs text-danger shadow-xs"
+        >
+          <span className="min-w-0 break-words">Could not load engagement data: {snapshotError}</span>
+          {onRetrySnapshot && (
+            <button
+              type="button"
+              onClick={onRetrySnapshot}
+              className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+            >
+              Retry
+            </button>
+          )}
+        </section>
+      ) : attentionItems.length === 0 ? (
         <section
           aria-label="Attention Queue"
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs shadow-xs"
@@ -191,12 +247,22 @@ export function DashboardView({
           <div className="flex items-center gap-2 text-ink-2">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-accent" />
             <span>
-              <strong className="font-semibold text-ink">All clear</strong> — no pending approvals, blocked sessions,
-              offline-node impacts, or integrity alerts.
+              <strong className="font-semibold text-ink">
+                {chainValid === null ? "No pending actions detected yet" : "All clear"}
+              </strong>{" "}
+              {chainValid === null
+                ? "— still checking the stored evidence chain for integrity alerts."
+                : "— no pending approvals, blocked sessions, offline-node impacts, or integrity alerts."}
             </span>
           </div>
-          <span className="rounded-full border border-accent/25 bg-accent-surface px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-accent-ink">
-            Stored SHA-256 chain verified
+          <span
+            className={`rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold ${
+              chainValid === null
+                ? "border-border bg-canvas text-ink-muted"
+                : "border-accent/25 bg-accent-surface text-accent-ink"
+            }`}
+          >
+            {chainValid === null ? "Stored SHA-256 chain: checking…" : "Stored SHA-256 chain verified"}
           </span>
         </section>
       ) : (
@@ -267,7 +333,26 @@ export function DashboardView({
       )}
 
       {/* Actionable Overview Cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {snapshotFailed ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface px-4 py-3 text-xs text-danger"
+        >
+          <span className="min-w-0 break-words">
+            Summary counts are unavailable because engagement data failed to load: {snapshotError}
+          </span>
+          {onRetrySnapshot && (
+            <button
+              type="button"
+              onClick={onRetrySnapshot}
+              className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      ) : (
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-busy={snapshotPending}>
         <button
           type="button"
           onClick={() =>
@@ -282,9 +367,11 @@ export function DashboardView({
             <span>Attack Surface</span>
             <ArrowUpRight className="h-3.5 w-3.5" />
           </div>
-          <div className="mt-2 font-mono text-2xl font-bold text-ink">{assets.length}</div>
+          <div className="mt-2 font-mono text-2xl font-bold text-ink">{snapshotPending ? "…" : assets.length}</div>
           <div className="mt-1 text-[11px] text-ink-muted">
-            {testedAssets}/{assets.length} tested · {untestedAssets} untested · {liveApps} apps
+            {snapshotPending
+              ? "Loading engagement state…"
+              : `${testedAssets}/${assets.length} tested · ${untestedAssets} untested · ${liveApps} apps`}
           </div>
         </button>
 
@@ -334,18 +421,19 @@ export function DashboardView({
             <ShieldAlert className="h-3.5 w-3.5" />
           </div>
           <div className={`mt-2 font-mono text-2xl font-bold ${findings.length > 0 ? "text-danger" : "text-ink"}`}>
-            {findings.length}
+            {snapshotPending ? "…" : findings.length}
           </div>
           <div className="mt-1 text-[11px] text-ink-muted">
-            {needsReviewCount > 0 ? `${needsReviewCount} needs review · ` : ""}
-            {highCrit} High/Crit · {medCount} Med · {lowCount} Low
+            {snapshotPending
+              ? "Loading engagement state…"
+              : `${needsReviewCount > 0 ? `${needsReviewCount} needs review · ` : ""}${highCrit} High/Crit · ${medCount} Med · ${lowCount} Low`}
           </div>
         </button>
 
         <button
           type="button"
           onClick={() => {
-            if (pendingApprovals.length === 0 && !chainValid) {
+            if (pendingApprovals.length === 0 && chainValid === false) {
               onNavigateTab({ tab: "findings" });
             } else {
               onOpenApprovals();
@@ -359,16 +447,23 @@ export function DashboardView({
           </div>
           <div
             className={`mt-2 font-mono text-2xl font-bold ${
-              !chainValid ? "text-danger" : pendingApprovals.length > 0 ? "text-warn" : "text-accent"
+              chainValid === false
+                ? "text-danger"
+                : pendingApprovals.length > 0
+                  ? "text-warn"
+                  : chainValid === null
+                    ? "text-ink-muted"
+                    : "text-accent"
             }`}
           >
-            {pendingApprovals.length}
+            {snapshotPending ? "…" : pendingApprovals.length}
           </div>
           <div className="mt-1 text-[11px] text-ink-muted">
-            pending · Stored chain: {chainValid ? "Verified" : "Integrity alert"}
+            pending · Stored chain: {snapshotPending ? "Loading…" : chainLabel}
           </div>
         </button>
       </div>
+      )}
 
       {/* Animated Agent Command Structure Showcase */}
       <Suspense
@@ -538,6 +633,27 @@ export function DashboardView({
             </button>
           </div>
 
+          {snapshotPending ? (
+            <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-ink-muted">
+              Loading assessment progress…
+            </p>
+          ) : snapshotFailed ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/35 bg-danger-surface p-3 text-xs text-danger"
+            >
+              <span className="min-w-0 break-words">Could not load assessment progress: {snapshotError}</span>
+              {onRetrySnapshot && (
+                <button
+                  type="button"
+                  onClick={onRetrySnapshot}
+                  className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          ) : (
           <div className="space-y-3">
             <div>
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -621,6 +737,7 @@ export function DashboardView({
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
     </div>

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Engagement, Finding } from "@riftor/contracts";
 import { Activity, Archive, Bell, ChevronDown, ChevronRight, Download, Key, Monitor, Moon, Sun, Upload } from "lucide-react";
 import { apiFetch } from "../api.ts";
-import { applyTheme, getSavedTheme, type ThemeMode } from "../theme.ts";
+import type { ThemeMode } from "../theme.ts";
 import { CaidoView } from "./CaidoView.tsx";
 import { TelemetrySettingsSection } from "./TelemetrySettings.tsx";
 
@@ -13,6 +13,9 @@ interface Props {
   canImport?: boolean;
   /** Viewer tokens: hide controls that change integration settings or evidence. */
   readOnly?: boolean;
+  /** Appearance is owned by App so the sidebar toggle and this view never disagree. */
+  themeMode: ThemeMode;
+  onThemeChange: (mode: ThemeMode) => void;
   onEngagementImported?: (engagement: Engagement) => void;
 }
 
@@ -46,9 +49,10 @@ export function SettingsView({
   isAdmin,
   canImport = false,
   readOnly = false,
+  themeMode,
+  onThemeChange,
   onEngagementImported,
 }: Props) {
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedTheme());
   const [shodanKey, setShodanKey] = useState("");
   const [githubToken, setGithubToken] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
@@ -103,11 +107,6 @@ export function SettingsView({
     );
     setEngWebhookCooldown(override?.cooldownSec !== undefined ? String(override.cooldownSec) : "");
   }, [engagement?.id, secretsMeta]);
-
-  function selectTheme(next: ThemeMode) {
-    setThemeMode(next);
-    applyTheme(next);
-  }
 
   async function saveOsintSecrets(e: React.FormEvent) {
     e.preventDefault();
@@ -352,11 +351,11 @@ export function SettingsView({
         <div className="grid gap-3 md:grid-cols-3">
           <button
             type="button"
-            onClick={() => selectTheme("light")}
-            className={`flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
+            onClick={() => onThemeChange("light")}
+            className={`theme-light flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
               themeMode === "light"
-                ? "border-accent ring-1 ring-accent bg-[#F6F3EC] text-[#1C1A17]"
-                : "border-border bg-[#F6F3EC] text-[#1C1A17] opacity-85 hover:opacity-100"
+                ? "border-accent ring-1 ring-accent bg-canvas text-ink"
+                : "border-border bg-canvas text-ink opacity-85 hover:opacity-100"
             }`}
           >
             <div>
@@ -367,18 +366,18 @@ export function SettingsView({
               <div className="mt-0.5 text-[11px] opacity-75">Cotton paper · Deep sage ink</div>
             </div>
             <div className="flex gap-1">
-              <span className="h-4 w-4 rounded border border-black/15 bg-[#F6F3EC]" />
-              <span className="h-4 w-4 rounded border border-black/15 bg-[#2B5946]" />
+              <span className="h-4 w-4 rounded border border-ink/20 bg-canvas" />
+              <span className="h-4 w-4 rounded border border-ink/20 bg-accent" />
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => selectTheme("dark")}
-            className={`flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
+            onClick={() => onThemeChange("dark")}
+            className={`theme-dark flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
               themeMode === "dark"
-                ? "border-accent ring-1 ring-accent bg-[#141311] text-[#ECE7DD]"
-                : "border-border bg-[#141311] text-[#ECE7DD] opacity-85 hover:opacity-100"
+                ? "border-accent ring-1 ring-accent bg-canvas text-ink"
+                : "border-border bg-canvas text-ink opacity-85 hover:opacity-100"
             }`}
           >
             <div>
@@ -389,14 +388,14 @@ export function SettingsView({
               <div className="mt-0.5 text-[11px] opacity-75">Matte charcoal · Soft sage</div>
             </div>
             <div className="flex gap-1">
-              <span className="h-4 w-4 rounded border border-white/15 bg-[#141311]" />
-              <span className="h-4 w-4 rounded border border-white/15 bg-[#72AD92]" />
+              <span className="h-4 w-4 rounded border border-ink/20 bg-canvas" />
+              <span className="h-4 w-4 rounded border border-ink/20 bg-accent" />
             </div>
           </button>
 
           <button
             type="button"
-            onClick={() => selectTheme("system")}
+            onClick={() => onThemeChange("system")}
             className={`flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
               themeMode === "system"
                 ? "border-accent bg-accent-surface text-accent-ink ring-1 ring-accent"

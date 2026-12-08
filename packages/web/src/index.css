@@ -24,8 +24,9 @@
   --color-code-bg: var(--code-bg);
 }
 
-/* Paper Light (Default) */
-:root {
+/* Paper Light (Default). `.theme-light` re-applies it to a subtree (e.g. theme previews). */
+:root,
+.theme-light {
   color-scheme: light;
   --canvas: #f6f3ec;
   --sidebar: #efeae0;
@@ -50,8 +51,9 @@
   --code-bg: #f1ece2;
 }
 
-/* Warm Ink Dark */
-:root.dark {
+/* Warm Ink Dark. `.theme-dark` re-applies it to a subtree (e.g. theme previews). */
+:root.dark,
+.theme-dark {
   color-scheme: dark;
   --canvas: #141311;
   --sidebar: #1a1815;

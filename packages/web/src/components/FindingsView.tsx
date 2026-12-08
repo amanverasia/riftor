@@ -3,6 +3,7 @@ import type { AgentSession, Asset, AuthPrincipal, Engagement, Evidence, Finding,
 import { Download, FileCheck2, GitMerge, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import type { FindingsFilter } from "../lib/attentionQueue.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { EvidenceComparePanel } from "./EvidenceComparePanel.tsx";
 import { FINDING_STATUSES, FindingReviewPanel, REVIEW_LABELS } from "./FindingReviewPanel.tsx";
 import { ReportPreviewModal } from "./ReportPreviewModal.tsx";
@@ -12,7 +13,8 @@ interface Props {
   engagement: Engagement;
   findings: Finding[];
   evidence: Evidence[];
-  chainValid: boolean;
+  /** null while the SHA-256 chain check is still pending or could not be loaded. */
+  chainValid: boolean | null;
   readOnly?: boolean;
   initialFindingId?: string | null;
   initialFilter?: FindingsFilter;
@@ -86,6 +88,9 @@ export function FindingsView({
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
   const [mergeBusyId, setMergeBusyId] = useState<string | null>(null);
   const [mergeFeedback, setMergeFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<Finding | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const findingsSignature = findings
     .map((f) => `${f.id}:${f.updatedAt}:${f.status}:${f.reviewState ?? ""}`)
@@ -192,9 +197,18 @@ export function FindingsView({
   }
 
   async function deleteFinding(id: string) {
-    await apiFetch(`/api/engagements/${engagement.id}/findings/${id}`, { method: "DELETE" });
-    onFindingDeleted(id);
-    if (selected?.id === id) setSelectedFindingId(null);
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await apiFetch(`/api/engagements/${engagement.id}/findings/${id}`, { method: "DELETE" });
+      onFindingDeleted(id);
+      if (selected?.id === id) setSelectedFindingId(null);
+      setPendingDelete(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeleteBusy(false);
+    }
   }
 
   async function saveFinding(id: string, change: Partial<Pick<Finding, "reviewState" | "reviewRationale" | "status">>) {
@@ -278,13 +292,20 @@ export function FindingsView({
           <span
             title="SHA-256 checks the integrity of evidence records stored in Riftor’s database."
             className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] ${
-              chainValid
-                ? "border-accent/35 bg-accent-surface text-accent-ink"
-                : "border-danger/35 bg-danger-surface text-danger"
+              chainValid === null
+                ? "border-border bg-canvas text-ink-muted"
+                : chainValid
+                  ? "border-accent/35 bg-accent-surface text-accent-ink"
+                  : "border-danger/35 bg-danger-surface text-danger"
             }`}
           >
             <FileCheck2 className="h-3 w-3" />
-            Stored evidence chain: {chainValid ? `Verified (${evidence.length} records)` : "Integrity alert"}
+            Stored evidence chain:{" "}
+            {chainValid === null
+              ? "Checking…"
+              : chainValid
+                ? `Verified (${evidence.length} records)`
+                : "Integrity alert"}
           </span>
         </div>
 
@@ -379,7 +400,10 @@ export function FindingsView({
                 {!readOnly && <button
                   type="button"
                   aria-label="Delete finding"
-                  onClick={() => deleteFinding(selected.id)}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setPendingDelete(selected);
+                  }}
                   className="shrink-0 rounded-lg border border-danger/35 p-1.5 text-danger hover:bg-danger-surface"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -575,6 +599,26 @@ export function FindingsView({
       </div>
 
       {showReport && <ReportPreviewModal engagement={engagement} readOnly={readOnly} close={() => setShowReport(false)} />}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={pendingDelete ? `Delete finding #${pendingDelete.number}?` : "Delete finding?"}
+        message={
+          pendingDelete
+            ? `"${pendingDelete.title}" will be permanently removed from this engagement, including its evidence links. Stored evidence records are not modified.`
+            : ""
+        }
+        confirmLabel="Delete finding"
+        busy={deleteBusy}
+        error={deleteError}
+        onCancel={() => {
+          if (deleteBusy) return;
+          setPendingDelete(null);
+          setDeleteError(null);
+        }}
+        onConfirm={() => {
+          if (pendingDelete) void deleteFinding(pendingDelete.id);
+        }}
+      />
       {showAdd && !readOnly && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
           <form

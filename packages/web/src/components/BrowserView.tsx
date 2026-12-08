@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import { formatElapsed } from "../lib/attentionQueue.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 interface Props {
   engagement: Engagement;
@@ -124,6 +125,10 @@ export function BrowserView({
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [confirmCloseContext, setConfirmCloseContext] = useState(false);
+  const [confirmDeleteProfile, setConfirmDeleteProfile] = useState<string | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const viewportCanvasRef = useRef<HTMLDivElement>(null);
 
@@ -370,8 +375,8 @@ export function BrowserView({
     }
   }
 
-  async function closeActiveContext() {
-    if (readOnly || !activeContext) return;
+  async function closeActiveContext(): Promise<string | null> {
+    if (readOnly || !activeContext) return null;
     setErrorMsg(null);
     try {
       await apiFetch(
@@ -380,8 +385,11 @@ export function BrowserView({
       );
       onContextClosed(activeContext.contextId);
       setFrame(null);
+      return null;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      return msg;
     }
   }
 
@@ -431,8 +439,8 @@ export function BrowserView({
     }
   }
 
-  async function deleteProfile(name: string) {
-    if (readOnly) return;
+  async function deleteProfile(name: string): Promise<string | null> {
+    if (readOnly) return null;
     setProfileBusy(true);
     setErrorMsg(null);
     try {
@@ -441,10 +449,38 @@ export function BrowserView({
         { method: "DELETE" },
       );
       setProfiles((prev) => prev.filter((p) => p.name !== name));
+      return null;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(msg);
+      return msg;
     } finally {
       setProfileBusy(false);
+    }
+  }
+
+  async function handleConfirmCloseContext() {
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      const error = await closeActiveContext();
+      if (error) setConfirmError(error);
+      else setConfirmCloseContext(false);
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  async function handleConfirmDeleteProfile() {
+    if (!confirmDeleteProfile) return;
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      const error = await deleteProfile(confirmDeleteProfile);
+      if (error) setConfirmError(error);
+      else setConfirmDeleteProfile(null);
+    } finally {
+      setConfirmBusy(false);
     }
   }
 
@@ -776,7 +812,10 @@ export function BrowserView({
                         <button
                           type="button"
                           disabled={profileBusy}
-                          onClick={() => void deleteProfile(p.name)}
+                          onClick={() => {
+                            setConfirmError(null);
+                            setConfirmDeleteProfile(p.name);
+                          }}
                           className="inline-flex items-center gap-1 rounded border border-danger/30 bg-danger-surface px-2 py-1 text-[11px] font-medium text-danger hover:opacity-90 disabled:opacity-50"
                         >
                           <Trash2 className="h-3 w-3" />
@@ -844,7 +883,10 @@ export function BrowserView({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void closeActiveContext()}
+                        onClick={() => {
+                          setConfirmError(null);
+                          setConfirmCloseContext(true);
+                        }}
                         className="inline-flex items-center gap-1 rounded-lg border border-danger/30 bg-danger-surface px-2.5 py-1.5 text-xs font-semibold text-danger hover:opacity-90"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -1004,6 +1046,39 @@ export function BrowserView({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmCloseContext}
+        title={activeContext ? `Close browser context "${activeContext.label}"?` : "Close browser context?"}
+        message={
+          activeContext
+            ? `The live browser for "${activeContext.label}" is terminated and its viewport is removed. Saved auth profiles and captured evidence are kept.`
+            : ""
+        }
+        confirmLabel="Close context"
+        busy={confirmBusy}
+        error={confirmError}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmCloseContext(false);
+        }}
+        onConfirm={() => void handleConfirmCloseContext()}
+      />
+      <ConfirmDialog
+        open={confirmDeleteProfile !== null}
+        title={confirmDeleteProfile ? `Delete auth profile "${confirmDeleteProfile}"?` : "Delete auth profile?"}
+        message={
+          confirmDeleteProfile
+            ? `Stored cookies and storage state for "${confirmDeleteProfile}" are permanently removed. Open browser contexts are unaffected.`
+            : ""
+        }
+        confirmLabel="Delete profile"
+        busy={confirmBusy}
+        error={confirmError}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmDeleteProfile(null);
+        }}
+        onConfirm={() => void handleConfirmDeleteProfile()}
+      />
     </div>
   );
 }
