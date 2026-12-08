@@ -311,13 +311,34 @@ export async function buildStats(env: Env, now: number) {
 }
 
 export async function prune(env: Env, now: number): Promise<void> {
-  const cutoffDay = utcDay(now - RETENTION_DAYS * DAY_MS);
-  await env.DB.batch([
-    env.DB.prepare(`DELETE FROM installs_live WHERE last_seen < ?1`).bind(now - RETENTION_DAYS * DAY_MS),
-    env.DB.prepare(`DELETE FROM install_days WHERE day < ?1`).bind(cutoffDay),
-    env.DB.prepare(`DELETE FROM rollup_receipts WHERE day < ?1`).bind(cutoffDay),
-    env.DB.prepare(`DELETE FROM ingest_budget WHERE day < ?1`).bind(utcDay(now - 7 * DAY_MS)),
-  ]);
+  const rowsPerTable = 20;
+  const cutoffMs = now - RETENTION_DAYS * DAY_MS;
+  const cutoffDay = utcDay(cutoffMs);
+  const statements = [
+    env.DB.prepare(
+      `DELETE FROM installs_live WHERE install_id IN (
+         SELECT install_id FROM installs_live WHERE last_seen < ?1 LIMIT ?2
+       )`,
+    ).bind(cutoffMs, rowsPerTable),
+    env.DB.prepare(
+      `DELETE FROM install_days WHERE (day, install_id) IN (
+         SELECT day, install_id FROM install_days WHERE day < ?1 LIMIT ?2
+       )`,
+    ).bind(cutoffDay, rowsPerTable),
+    env.DB.prepare(
+      `DELETE FROM rollup_receipts WHERE (install_id, day) IN (
+         SELECT install_id, day FROM rollup_receipts WHERE day < ?1 LIMIT ?2
+       )`,
+    ).bind(cutoffDay, rowsPerTable),
+    env.DB.prepare(
+      `DELETE FROM ingest_budget WHERE day IN (
+         SELECT day FROM ingest_budget WHERE day < ?1 LIMIT ?2
+       )`,
+    ).bind(utcDay(now - 7 * DAY_MS), rowsPerTable),
+  ];
+  // Reserve the maximum batch size before deleting, including the reservation write.
+  const used = await spendWriteBudget(env, now, statements.length * rowsPerTable + 1);
+  if (used !== null) await env.DB.batch(statements);
 }
 
 export interface HandleOptions {

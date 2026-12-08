@@ -27,10 +27,12 @@ triggers per account).
 
 - **Heartbeat every 15 minutes** (client default). An install running all day sends
   96; a typical 8-hour day about 32.
-- **~1 D1 row written per heartbeat.** Tables are `WITHOUT ROWID` with no secondary
-  indexes, and the daily-active row uses `INSERT OR IGNORE`, so only the first
-  heartbeat of the day writes it.
-- **No cron trigger.** About 1 heartbeat in 2000 prunes rows older than 90 days.
+- **2 D1 rows written per stored heartbeat, or 3 for the first of the day.**
+  This includes the budget reservation. Tables use `WITHOUT ROWID` and have
+  no secondary indexes.
+- **No cron trigger.** About 1 stored heartbeat in 2000 attempts a bounded
+  cleanup of expired rows. Cleanup reserves its maximum write cost first and
+  waits for a later attempt when the budget is too low.
 - **Remote throttle without a release.** Raise `HEARTBEAT_INTERVAL_SEC` (900 to
   86400) in `wrangler.jsonc` and redeploy. Clients follow it, but never send faster
   than their own 15-minute default.
@@ -60,13 +62,14 @@ private and treat them as approximate. To protect the rest of the account:
 
 1. **Write budget** (above): forged traffic can never use more than
    `WRITE_BUDGET_PER_DAY` D1 rows a day.
-2. **Rate-limiting rule** (Cloudflare dashboard, free plan includes one): blocks
-   floods from a single IP before they reach the Worker, so they don't count
-   against the 100k requests/day. Security → WAF → Rate limiting rules:
-   - If incoming requests match: `Hostname` equals `telemetry.riftor.dev`
-   - Characteristics: IP; more than **10 requests per 10 seconds**
-   - Action: Block, for 10 seconds
-   A real install sends one request every 15 minutes, so it never gets close.
+2. **Rate-limiting rule** in the `riftor.dev` zone. Cloudflare Free matches
+   request paths across the zone. The rule covers both ingest paths and blocks
+   bursts before they reach the Worker. In Security → WAF → Rate limiting rules,
+   use these settings:
+   - Expression: `http.request.uri.path in {"/v1/heartbeat" "/v1/rollup"}`
+   - Characteristics: IP, counted per Cloudflare location
+   - Threshold: 10 requests per 10 seconds
+   - Action: Block for 10 seconds
 
 A flood spread across many IPs can still use up the account's Worker request
 quota for the day. Only a separate Cloudflare account fully isolates that.

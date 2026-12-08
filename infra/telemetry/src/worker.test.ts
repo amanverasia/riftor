@@ -12,6 +12,7 @@ import {
   handle,
   MAX_HEARTBEAT_INTERVAL_SEC,
   MIN_HEARTBEAT_GAP_MS,
+  prune,
   RETENTION_DAYS,
 } from "./index.ts";
 
@@ -236,6 +237,26 @@ describe("telemetry ingest worker", () => {
 describe("abuse limits (account-wide free tier)", () => {
   const randomId = (i: number) => i.toString(16).padStart(32, "0");
   const realWrites = (db: Database) => (db.query("SELECT total_changes() AS n").get() as { n: number }).n;
+
+  test("pruning a backlog stays within today's write budget", async () => {
+    const { env, db } = makeEnv({ WRITE_BUDGET_PER_DAY: "100" });
+    const old = NOW - (RETENTION_DAYS + 5) * DAY;
+    for (let i = 0; i < 40; i++) {
+      await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, {
+        ...noPrune,
+        now: old - i * DAY,
+      });
+    }
+    const before = realWrites(db);
+    await prune(env, NOW);
+    expect(db.query("SELECT COUNT(*) AS n FROM installs_live").get()).toEqual({ n: 20 });
+    expect(db.query("SELECT COUNT(*) AS n FROM install_days").get()).toEqual({ n: 20 });
+    expect(realWrites(db) - before).toBeLessThanOrEqual(100);
+
+    const after = realWrites(db);
+    await prune(env, NOW);
+    expect(realWrites(db)).toBe(after);
+  });
 
   test("a flood of forged installs can never write more rows than the daily budget", async () => {
     const { env, db } = makeEnv({ WRITE_BUDGET_PER_DAY: "100" });
