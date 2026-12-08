@@ -82,7 +82,7 @@ function dashboard(snapshot: DashboardSnapshot, now: number): string {
     </section>`;
 }
 
-export function dashboardResponse(snapshot: DashboardSnapshot | null, now: number, status = 200): Response {
+export function dashboardResponse(snapshot: DashboardSnapshot | null, now: number): Response {
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "private, no-store",
@@ -91,12 +91,9 @@ export function dashboardResponse(snapshot: DashboardSnapshot | null, now: numbe
     "X-Content-Type-Options": "nosniff",
     "X-Robots-Tag": "noindex, nofollow",
   });
-  if (status === 401) headers.set("WWW-Authenticate", 'Basic realm="Riftor telemetry", charset="UTF-8"');
-  const content = status === 401
-    ? '<p>Sign in as <code>riftor</code> using the collector stats token as the password.</p>'
-    : snapshot
-      ? dashboard(snapshot, now)
-      : '<p role="status">The first hourly snapshot is pending.</p>';
+  const content = snapshot
+    ? dashboard(snapshot, now)
+    : '<p role="status">The first hourly snapshot is pending.</p>';
   return new Response(`<!doctype html>
 <html lang="en">
 <head>
@@ -141,5 +138,5 @@ export function dashboardResponse(snapshot: DashboardSnapshot | null, now: numbe
   <header><p class="wrap"><strong class="brand">RIFTOR</strong> Private dashboard</p></header>
   <main class="wrap"><h1>Usage telemetry</h1>${content}</main>
 </body>
-</html>`, { headers, status });
+</html>`, { headers });
 }

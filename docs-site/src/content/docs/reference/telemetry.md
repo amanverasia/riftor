@@ -29,10 +29,9 @@ In **Settings → Usage data**, choose **Show exactly what's sent** to view the 
 ## Private usage dashboard
 
 Collector maintainers can open `/v1/stats/dashboard` on the telemetry Worker
-and sign in as `riftor` with the collector stats token as the password. The
-dashboard shows an hourly snapshot of install activity, version adoption,
-runtime usage, and reported model costs. Aggregate usage data is private
-during this rollout stage.
+and sign in through Cloudflare Access. The dashboard shows an hourly snapshot
+of install activity, version adoption, runtime usage, and reported model costs.
+Aggregate usage data is private during this rollout stage.
 
 ## Turn it off
 

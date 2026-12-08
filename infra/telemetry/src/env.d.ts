@@ -22,8 +22,10 @@ export interface D1Database {
 
 export interface Env {
   DB: D1Database;
-  /** Read credential for the private stats API and dashboard. */
+  /** Bearer token for the private JSON stats API. */
   STATS_TOKEN?: string;
+  /** Audience tag of the path-scoped Cloudflare Access application. */
+  DASHBOARD_ACCESS_AUD?: string;
   /** Seconds between client heartbeats (min 900, max 86400). Raise to stay under the free tier. */
   HEARTBEAT_INTERVAL_SEC?: string;
   /** "1" acknowledges all ingest without writing to D1 and tells clients to back off to daily. */
@@ -33,5 +35,7 @@ export interface Env {
 }
 
 export interface ExecutionContext {
+  /** Set by Workers only after Cloudflare Access authenticates this invocation. */
+  access?: { aud: string };
   waitUntil(promise: Promise<unknown>): void;
 }

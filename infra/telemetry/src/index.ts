@@ -7,7 +7,7 @@
  *   GET  /healthz        liveness
  * Private:
  *   GET  /v1/stats       aggregate stats; requires `Authorization: Bearer $STATS_TOKEN`
- *   GET  /v1/stats/dashboard  private HTML dashboard from a scheduled snapshot
+ *   GET  /v1/stats/dashboard  Cloudflare Access dashboard from a scheduled snapshot
  *
  * There is no CORS or public stats endpoint. Payloads must pass
  * the same strict allowlist validators the client uses. The request IP, headers
@@ -266,20 +266,12 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-function isAuthorized(req: Request, env: Env, allowBasic = false): boolean {
+function isAuthorized(req: Request, env: Env): boolean {
   const token = env.STATS_TOKEN;
   if (!token || token.length < 24) return false; // fail closed until a strong token is configured
   const header = req.headers.get("authorization") ?? "";
   const m = header.match(/^Bearer\s+(.+)$/);
-  if (m) return timingSafeEqual(m[1]!.trim(), token);
-  const basic = allowBasic && /^Basic\s+(\S+)$/i.exec(header);
-  if (!basic) return false;
-  try {
-    const credentials = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(basic[1]!), (char) => char.charCodeAt(0)));
-    return timingSafeEqual(credentials, `riftor:${token}`);
-  } catch {
-    return false;
-  }
+  return !!m && timingSafeEqual(m[1]!.trim(), token);
 }
 
 export async function buildStats(env: Env, now: number, versionLimit = -1) {
@@ -369,7 +361,7 @@ export async function buildStats(env: Env, now: number, versionLimit = -1) {
 const DASHBOARD_SNAPSHOT_VERSION = 1;
 
 export async function refreshDashboardSnapshot(env: Env, now = Date.now()): Promise<void> {
-  if (env.INGEST_PAUSED === "1" || (env.STATS_TOKEN?.length ?? 0) < 24) return;
+  if (env.INGEST_PAUSED === "1" || !env.DASHBOARD_ACCESS_AUD) return;
   // One row for the budget reservation and one for the snapshot upsert.
   if ((await spendWriteBudget(env, now, 2)) === null) return;
   const stats = await buildStats(env, now, 8);
@@ -424,6 +416,7 @@ export interface HandleOptions {
   now?: number;
   random?: () => number;
   waitUntil?: (p: Promise<unknown>) => void;
+  accessAudience?: string;
 }
 
 export async function handle(req: Request, env: Env, opts: HandleOptions = {}): Promise<Response> {
@@ -462,7 +455,9 @@ export async function handle(req: Request, env: Env, opts: HandleOptions = {}): 
         if (!isAuthorized(req, env)) return json({ error: "unauthorized" }, 401);
         return json(await buildStats(env, now));
       case "GET /v1/stats/dashboard": {
-        if (!isAuthorized(req, env, true)) return dashboardResponse(null, now, 401);
+        if (!env.DASHBOARD_ACCESS_AUD || opts.accessAudience !== env.DASHBOARD_ACCESS_AUD) {
+          return json({ error: "Cloudflare Access required" }, 403);
+        }
         const row = await env.DB.prepare("SELECT snapshot FROM dashboard_snapshots WHERE schema_version = ?1")
           .bind(DASHBOARD_SNAPSHOT_VERSION)
           .first<{ snapshot: string }>();

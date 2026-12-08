@@ -20,6 +20,7 @@ import {
   refreshDashboardSnapshot,
   RETENTION_DAYS,
 } from "./index.ts";
+import worker from "./worker.ts";
 
 // ── D1 stand-in on bun:sqlite (D1 is SQLite; batch() is one transaction) ─────
 
@@ -169,28 +170,32 @@ const noPrune = { now: NOW, random: () => 0.99 };
 
 describe("private telemetry dashboard", () => {
   const url = "https://telemetry.riftor.dev/v1/stats/dashboard";
+  const audience = "test-dashboard-audience";
   const basic = `Basic ${btoa(`riftor:${TOKEN}`)}`;
-  const request = (authorization = basic) => new Request(url, { headers: { authorization } });
+  const access = { aud: audience };
+  const waitUntil = () => {};
+  const request = () => new Request(url);
 
-  test("challenges unauthorized visitors before querying D1", async () => {
-    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN });
+  test("requires the dashboard Access audience from the runtime before querying D1", async () => {
+    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN, DASHBOARD_ACCESS_AUD: audience });
     db.close();
-    for (const authorization of ["", "Basic !!!", `Basic ${btoa(`other:${TOKEN}`)}`, "Bearer wrong"]) {
-      const response = await handle(request(authorization), env, noPrune);
-      expect(response.status).toBe(401);
-      expect(response.headers.get("www-authenticate")).toContain("Basic");
-      expect(response.headers.get("cache-control")).toBe("private, no-store");
-      expect(await response.text()).not.toContain("Active this week");
+    for (const headers of [{}, { authorization: basic }, { authorization: `Bearer ${TOKEN}` }, { "cf-access-jwt-assertion": audience }]) {
+      const response = await worker.fetch(new Request(url, { headers }), env, { waitUntil });
+      expect(response.status).toBe(403);
+      expect(response.headers.has("www-authenticate")).toBe(false);
+      expect(response.headers.get("cache-control")).toBe("no-store");
     }
-    expect((await handle(request(), { ...env, STATS_TOKEN: undefined }, noPrune)).status).toBe(401);
-    expect((await handle(new Request(`${url}?token=${TOKEN}`), env, noPrune)).status).toBe(401);
-    expect((await handle(new Request(getStats(), { headers: { authorization: basic } }), env, noPrune)).status).toBe(401);
+    expect((await worker.fetch(request(), env, { waitUntil, access: { aud: "different-app" } })).status).toBe(403);
+    expect((await worker.fetch(request(), { ...env, DASHBOARD_ACCESS_AUD: undefined }, { waitUntil, access })).status).toBe(403);
+    expect((await worker.fetch(getStats(), env, { waitUntil, access })).status).toBe(401);
   });
 
   test("serves precomputed metrics through one snapshot read and marks old data", async () => {
-    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN });
+    const { env, db } = makeEnv({ DASHBOARD_ACCESS_AUD: audience });
     try {
-      const pending = await handle(request(), env, noPrune);
+      const pending = await worker.fetch(request(), env, { waitUntil, access });
+      expect(pending.status).toBe(200);
+      expect(pending.headers.has("www-authenticate")).toBe(false);
       expect(await pending.text()).toContain("first hourly snapshot is pending");
 
       await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
@@ -211,7 +216,10 @@ describe("private telemetry dashboard", () => {
           },
         },
       };
-      const response = await handle(request(`Bearer ${TOKEN}`), readEnv, { now: NOW + 2 * 60 * 60 * 1000 });
+      const response = await handle(request(), readEnv, {
+        now: NOW + 2 * 60 * 60 * 1000,
+        accessAudience: audience,
+      });
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("text/html");
       expect(response.headers.get("cache-control")).toBe("private, no-store");
@@ -232,7 +240,7 @@ describe("private telemetry dashboard", () => {
   });
 
   test("charges the refresh to the existing write budget and preserves the last good snapshot", async () => {
-    const { env, db } = makeEnv({ STATS_TOKEN: TOKEN, WRITE_BUDGET_PER_DAY: "100" });
+    const { env, db } = makeEnv({ DASHBOARD_ACCESS_AUD: audience, WRITE_BUDGET_PER_DAY: "100" });
     try {
       await refreshDashboardSnapshot(env, NOW);
       const writes = db.query("SELECT writes FROM ingest_budget").get();
