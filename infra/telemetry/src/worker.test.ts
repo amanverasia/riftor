@@ -179,7 +179,13 @@ describe("private telemetry dashboard", () => {
   test("requires the dashboard Access audience from the runtime before querying D1", async () => {
     const { env, db } = makeEnv({ STATS_TOKEN: TOKEN, DASHBOARD_ACCESS_AUD: audience });
     db.close();
-    for (const headers of [{}, { authorization: basic }, { authorization: `Bearer ${TOKEN}` }, { "cf-access-jwt-assertion": audience }]) {
+    const untrustedHeaders: HeadersInit[] = [
+      {},
+      { authorization: basic },
+      { authorization: `Bearer ${TOKEN}` },
+      { "cf-access-jwt-assertion": audience },
+    ];
+    for (const headers of untrustedHeaders) {
       const response = await worker.fetch(new Request(url, { headers }), env, { waitUntil });
       expect(response.status).toBe(403);
       expect(response.headers.has("www-authenticate")).toBe(false);
