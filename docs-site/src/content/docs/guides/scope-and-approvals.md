@@ -1,0 +1,81 @@
+---
+title: Scope and approvals
+description: How engagement scope is matched, which actions pause for approval, and how to resolve them.
+---
+
+Every engagement has a scope. Before an agent runs a network command or sends a request, the Riftor extension checks the target host against that scope. Depending on the tool, a target outside scope either pauses for a human or is refused outright, and dangerous commands pause for a human.
+
+## Defining scope
+
+A scope has a `target`, an `inScope` list, an `outOfScope` list and a `mode`. Set it when you create the engagement in Mission Control or with the CLI:
+
+```sh
+riftor engagements create "Acme" --target acme.example --in-scope acme.example,203.0.113.0/24 --out-of-scope admin.acme.example --mode strict
+```
+
+Entries can be domains, IP addresses or CIDR ranges. A domain entry matches the domain and its subdomains. You can edit scope later in Mission Control (**Attack Surface**), and paste a program's scope text into the scope parser to split it into in-scope and out-of-scope lines.
+
+## How matching works
+
+The matcher (`scopeMatcher.ts` in `@riftor/contracts`) is anchored on label boundaries, so `evil-acme.example` does not match `acme.example`.
+
+- It strips the scheme, user info, path, query, fragment, port and trailing dot from a host, and a leading `*.` from wildcard entries.
+- It validates IPv4 octets (0 to 255) and CIDR prefix lengths (0 to 32).
+- It checks `outOfScope` before `inScope`, so an exclusion always wins.
+- Ambiguous numeric IP spellings (octal, hex, 32-bit integer) are treated as out of scope rather than guessed at.
+- Well-known OSINT infrastructure such as `crt.sh`, `api.shodan.io` and `web.archive.org` is exempt.
+- Riftor's own metadata tools (`riftor_scope`, `riftor_asset`, `riftor_exploration` and similar), local file utilities and shell variables are not treated as network targets, and heredocs are skipped.
+
+Each host gets one of three verdicts: `in_scope`, `out_of_scope` or `unlisted` (matches nothing).
+
+## Strict and flexible mode
+
+| Verdict | `strict` | `flexible` |
+| --- | --- | --- |
+| `in_scope` | allowed | allowed |
+| `unlisted` | stopped | allowed |
+| `out_of_scope` | stopped | stopped |
+
+`strict` is the default. "Stopped" means one of two things, depending on the tool.
+
+## Where checks run
+
+**Operator prompt.** Before the agent runs a `bash` command, a Caido sender tool (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`) or `riftor_probe`, the extension checks the target host. If the verdict is "stopped", the session pauses and asks you, as described [below](#the-approval-flow). In bash commands, loopback addresses and the OSINT infrastructure hosts are skipped. If no operator interface is available to ask, the call is blocked.
+
+**Hard block.** The tools `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp` and `riftor_browser` check the host again inside the tool and refuse with a `BLOCKED` error. There is no prompt here. To let the agent continue, add the host to the engagement's in-scope list (for example from an earlier **Allow Host for Engagement**, or in **Attack Surface**). `riftor_burp` scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks every non-OSINT host.
+
+The [Riftor Browser](/guides/browser/) is additionally guarded on the control plane: it blocks out-of-scope requests, blocks private, loopback and metadata addresses unless they are explicitly in scope, and in strict mode blocks top-level navigation to unlisted hosts.
+
+## Dangerous commands
+
+Separately from scope, the extension asks for approval before running a `bash` command that matches one of these rules:
+
+- destructive `rm -rf` at the filesystem root, `*` or the home directory
+- filesystem format or wipe (`mkfs`, or `dd` writing to a device)
+- a fork bomb
+- a network flood or DoS utility (`--flood`, `hping3`, `slowloris`)
+- `masscan` at a rate above 5000 packets per second
+
+## The approval flow
+
+When a prompt-path check fails, the session moves to `blocked`, an approval is stored and broadcast, and it shows up in the Attention Queue and the approval drawer. Approvals have a kind: `out_of_scope`, `dangerous_command`, `budget_limit`, `browser_install`, or an agent-initiated `agent_confirm`, `agent_select` or `agent_input`.
+
+For scope approvals you choose:
+
+- **Allow Once** for this command only.
+- **Allow Host for Engagement**, which adds the host to `inScope`.
+- **Deny**.
+
+Riftor records which operator resolved each approval. From a terminal:
+
+```sh
+riftor approvals                   # list pending approvals
+riftor approvals approve <id>
+riftor approvals deny <id>
+```
+
+Viewers cannot resolve approvals. See [Access and RBAC](/reference/access-rbac/). To get pinged when an approval is waiting, set up a [webhook](/guides/webhooks/).
+
+## Noise profiles
+
+An engagement also has a noise profile, `quiet`, `balanced` or `aggressive`, which tunes the rate and timing flags agents use for tools such as nmap, ffuf, nuclei and feroxbuster.

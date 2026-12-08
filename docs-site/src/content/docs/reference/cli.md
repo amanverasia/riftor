@@ -1,0 +1,156 @@
+---
+title: CLI reference
+description: Every riftor command and flag.
+---
+
+The `riftor` command starts the control plane and talks to a running one. Run `riftor --help` for the built-in summary and `riftor --version` for the version.
+
+Unknown flags are rejected with a usage message instead of being ignored.
+
+## Connection flags
+
+Every command except `start`, `doctor` and `node join` talks to a running control plane. They accept these flags:
+
+| Flag | Meaning | Default |
+| --- | --- | --- |
+| `--url <url>` | Control plane base URL, for example `http://127.0.0.1:4777`. A missing scheme becomes `http://`. | built from host and port |
+| `--host <host>` | Control plane host. | `RIFTOR_HOST` or `127.0.0.1` |
+| `--port <port>` | Control plane port. | `RIFTOR_PORT` or `4777` |
+| `--token <token>` | Auth token. | `RIFTOR_AUTH_TOKEN`, else `authToken` in `<data-dir>/config.json` |
+| `--data-dir <dir>` | Directory that holds `config.json`. | `RIFTOR_DATA_DIR` or `~/.riftor` |
+| `--timeout <seconds>` | Request timeout. | 15 |
+
+Read-only commands never create `~/.riftor/config.json`. Only `riftor start` does. Add `--json` to any command that lists it below for machine-readable output.
+
+## `riftor start`
+
+```text
+riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
+```
+
+Starts the control plane and prints the Mission Control URL with your token.
+
+| Flag | Meaning |
+| --- | --- |
+| `--port <port>` | Listen port. Default `4777`. |
+| `--host <host>` | Bind host. Default `127.0.0.1`, or `0.0.0.0` with `--tailscale`. |
+| `--tailscale` | Bind for your Tailnet and accept only loopback and Tailscale source addresses. |
+| `--serve` | Also publish HTTPS with `tailscale serve`. Implies `--tailscale`. |
+| `--data-dir <dir>` | Data directory. Default `~/.riftor`. |
+| `--no-open` | Do not open a browser. |
+
+It warns if Tailscale is requested but not installed or not running, and still starts.
+
+## `riftor doctor`
+
+```text
+riftor doctor [--json]
+```
+
+Runs local checks (config file and permissions, Web UI bundle, port, Tailscale, evidence chain, SQLite) and reports `PASS`, `WARN` or `FAIL` for each. Exits `1` if any check fails. Accepts `--data-dir`, `--host`, `--port` and `--url` to point it at a setup.
+
+## `riftor status`
+
+```text
+riftor status [--json]
+```
+
+Prints counts of engagements, machines (and how many are online), sessions (and how many are working or blocked) and pending approvals.
+
+## `riftor tailscale`
+
+```text
+riftor tailscale [--json]
+```
+
+Shows Tailscale state, bind mode, your reachable URLs and your peers.
+
+## `riftor sessions`
+
+```text
+riftor sessions list [--json]
+```
+
+Lists sessions.
+
+## `riftor attach`
+
+```text
+riftor attach <sessionId>
+```
+
+Prints the transcript, then streams live output. Type a line to send a prompt. `/abort` aborts the current turn. `/quit` or `/exit` detaches.
+
+## `riftor approvals`
+
+```text
+riftor approvals [--json]
+riftor approvals approve <approvalId>
+riftor approvals deny <approvalId>
+```
+
+With no subcommand, lists pending approvals.
+
+## `riftor engagements`
+
+```text
+riftor engagements list [--json]
+riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
+riftor engagements seed-sample
+riftor engagements export <engagementId> [--out <file.json>]
+riftor engagements import <file.json>
+```
+
+| Flag | Applies to | Meaning |
+| --- | --- | --- |
+| `--target <host>` | `create` | Required. Primary target. |
+| `--in-scope <a,b>` | `create` | Comma-separated in-scope entries. Defaults to the target. |
+| `--out-of-scope <c>` | `create` | Comma-separated exclusions. |
+| `--mode <mode>` | `create` | `strict` (default) or `flexible`. |
+| `--out <file>` | `export` | Output path. Default `<slug>-archive.json`. |
+
+`seed-sample` creates a synthetic engagement made of invented `.test` fixtures. See [Archives](/guides/archives/) for export and import.
+
+## `riftor machines`
+
+```text
+riftor machines list [--json]
+riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
+riftor machines probe <machineId> [--no-auth] [--refresh] [--json]
+```
+
+| Flag | Applies to | Meaning |
+| --- | --- | --- |
+| `--ssh <user@host>` | `add` | Required. SSH target. |
+| `--port <port>` | `add` | SSH port. Default 22. |
+| `--identity <file>` | `add` | SSH identity file. |
+| `--workdir <dir>` | `add` | Remote working directory. |
+| `--no-auth` | `add`, `probe` | Skip the provider sign-in check. |
+| `--refresh` | `probe` | Ignore cached results. |
+
+`probe` exits `1` when the machine is `BLOCKED`. See [Remote nodes](/guides/remote-nodes/).
+
+## `riftor share`
+
+```text
+riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
+riftor share list [--json]
+riftor share revoke <tokenId>
+```
+
+Manages [access tokens](/reference/access-rbac/). `create` prints the raw token once, plus ready-to-open URLs. The default role is `operator`. `--engagement` pins the token to one engagement. `--expires-hours` takes a positive integer.
+
+## `riftor node`
+
+```text
+riftor node join <url> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node] [--machine-id <id>]
+riftor node token create <label> [--expires-hours 168]
+riftor node token list [--json]
+riftor node token revoke <tokenId>
+```
+
+`join` runs the node daemon in the foreground until you press Ctrl+C. The URL can also be passed as `--url`. See [Remote nodes](/guides/remote-nodes/).
+
+## Exit status
+
+Commands print `Error: ...` and exit `1` on failure. `doctor` and `machines probe` also exit `1` when they find a blocking problem.

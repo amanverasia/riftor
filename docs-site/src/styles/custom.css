@@ -1,0 +1,45 @@
+/* Riftor docs: reuse the riftor.dev palette (site/src/styles/global.css) and fonts. */
+:root {
+  --sl-font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Light: Paper */
+:root,
+:root[data-theme='light'] {
+  --sl-color-accent-low: #f3e3c6;
+  --sl-color-accent: #a9680a;
+  --sl-color-accent-high: #6f4306;
+  --sl-color-white: #1a1822;
+  --sl-color-gray-1: #2a2832;
+  --sl-color-gray-2: #3f3d48;
+  --sl-color-gray-3: #55525f;
+  --sl-color-gray-4: #7b7886;
+  --sl-color-gray-5: #cfcbbd;
+  --sl-color-gray-6: #f0eee6;
+  --sl-color-gray-7: #f6f4ee;
+  --sl-color-black: #fbfaf6;
+}
+
+/* Dark: Ink */
+:root[data-theme='dark'] {
+  --sl-color-accent-low: #3d2c0a;
+  --sl-color-accent: #f5b942;
+  --sl-color-accent-high: #ffd98a;
+  --sl-color-white: #e8e6f0;
+  --sl-color-gray-1: #d3d1de;
+  --sl-color-gray-2: #b9b7c8;
+  --sl-color-gray-3: #8f8da3;
+  --sl-color-gray-4: #5d5b73;
+  --sl-color-gray-5: #2a2838;
+  --sl-color-gray-6: #14141d;
+  --sl-color-gray-7: #101018;
+  --sl-color-black: #0c0c12;
+}
+
+.site-title {
+  font-family: 'Silkscreen', var(--sl-font-mono);
+  color: var(--sl-color-accent); font-size: 1.15rem; }
+h1#_top { font-family: 'Silkscreen', var(--sl-font-mono); font-weight: 400; letter-spacing: 0; }
+:focus-visible { outline: 3px solid var(--sl-color-accent); outline-offset: 2px; }
+.sl-markdown-content pre, .sl-markdown-content table { max-width: 100%; }

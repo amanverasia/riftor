@@ -1,0 +1,34 @@
+---
+title: Archives
+description: Export an engagement to a portable JSON archive and import it elsewhere.
+---
+
+An archive is a single JSON file that holds a whole engagement. Use it to back up an engagement, hand it to a colleague, or move it between control planes.
+
+## Export
+
+```sh
+riftor engagements export <engagementId> [--out <file.json>]
+```
+
+Without `--out`, the file is named `<engagement-slug>-archive.json` in the current directory. The command prints the evidence count and whether the chain verified.
+
+The archive (format `riftor.engagement.archive`, version `1`) contains the engagement and its scope, assets, exploration graph, findings, evidence, methodology, notes, sessions and session messages, orchestration events and activity events. It also records `chainValid` for the evidence chain at export time.
+
+Archives hold real engagement data, including raw requests and responses, and are not redacted. Store and share them like the engagement itself.
+
+## Import
+
+```sh
+riftor engagements import <file.json>
+```
+
+Before writing anything, Riftor recomputes the archive's [evidence chain](/concepts/evidence-chain/). If any link fails, the import is rejected and nothing is written. The import runs in a single transaction.
+
+If an engagement with the same id already exists on the target, Riftor imports the archive as a new engagement and gives the engagement and its records new ids (`remapped=true`). The command prints the new engagement id, the remap flag, the chain result and the imported finding and evidence counts.
+
+Both commands act on the control plane at `--url` (or `--host` and `--port`) with your token. See the [CLI reference](/reference/cli/#connection-flags).
+
+## Related
+
+To give someone a sample to explore without real data, use `riftor engagements seed-sample`.

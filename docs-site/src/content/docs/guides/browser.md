@@ -1,0 +1,45 @@
+---
+title: Riftor Browser
+description: A scope-checked headless Chromium for agents, with live mirroring and saved login profiles.
+---
+
+The Riftor Browser gives agents a real browser for single-page apps and authenticated flows. The agent uses it through the `riftor_browser` tool, and you watch and take over from the **Browser** view in Mission Control.
+
+## What it does
+
+- Runs headless Chromium on the machine where the session runs, in browser contexts that belong to an engagement.
+- Checks **every** navigation and subresource request against engagement scope on the control plane. Out-of-scope requests and private, loopback or metadata addresses that are not explicitly in scope are blocked.
+- Mirrors the page live in Mission Control so you can watch, and lets you click and type to log in yourself.
+- Saves and reuses **auth profiles** (cookies and storage) per engagement, so an agent can start already signed in.
+- Captures screenshots as evidence in the [SHA-256 chain](/concepts/evidence-chain/), optionally linked to a finding.
+
+## Runtime provisioning
+
+Chromium is provisioned lazily. Riftor looks for a Chromium-based browser already on the machine (Chrome, Chromium, Brave, Edge or a headless shell), and otherwise downloads a managed Chromium the first time it is needed. That install pauses behind a `browser_install` [approval](/guides/scope-and-approvals/), so nothing downloads until an operator says yes.
+
+The browser process starts with a scrubbed environment. Control-plane tokens, Caido and Burp secrets, OSINT keys and provider API keys are never passed to Chromium. Idle browser contexts close after 10 minutes.
+
+## The agent tool
+
+`riftor_browser` takes an `action`:
+
+| Action | Purpose |
+| --- | --- |
+| `status` | Is a runtime available and a context open? |
+| `navigate` | Go to an HTTP or HTTPS `url`. |
+| `snapshot` | Read the current page. |
+| `click` | Click a `selector` or `x`/`y` coordinates. |
+| `type` | Enter `text` into a `selector`, with optional `clear` and `submit`. |
+| `screenshot` | Save a screenshot as evidence, with `title`, optional `findingId` and `format` (`jpeg` default, or `png`). |
+| `profiles` | List saved auth profiles. |
+| `use_profile` | Load a saved profile by `profileName`. |
+| `save_profile` | Save the current session as a profile. |
+| `close` | Close the context. |
+
+Page content that comes back to the agent is wrapped in untrusted nonce delimiters.
+
+## Auth profiles
+
+Profile names are lowercase letters, digits, `.`, `_` and `-`, up to 64 characters, starting with a letter or digit. They are stored per engagement under `<dataDir>/browser-profiles`. Treat them as secrets, since they hold live session cookies.
+
+A typical flow: open the Browser view, log in by hand, save the profile, then tell the agent to `use_profile` that name.
