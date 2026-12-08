@@ -23,6 +23,7 @@ import { AcpClient, type AcpServerRequest } from "./acpClient.ts";
 import { classifySessionError } from "./errorClassifier.ts";
 import type { NodeHub, NodeSessionReconciliation } from "./nodeHub.ts";
 import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
+import { parseSessionStats } from "./sessionStats.ts";
 import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
 
 export interface SessionTokenContext {
@@ -964,11 +965,10 @@ export class SessionManager {
         void rt.piClient
           .request({ type: "get_session_stats" }, 2_000)
           .then((res) => {
-            const cost = res.data?.cost as { total?: number } | undefined;
-            if (typeof cost?.total === "number") {
-              const costUpd = this.stores.updateSessionState(sessionId, { costUsd: cost.total });
-              if (costUpd) this.wsHub.broadcast({ type: "session.updated", session: costUpd });
-            }
+            if (!res.success) return;
+            const currentRt = this.runtimes.get(sessionId);
+            if (currentRt && currentRt !== rt) return;
+            this.applySessionStats(sessionId, res.data);
           })
           .catch(() => {});
       }
@@ -1088,6 +1088,14 @@ export class SessionManager {
       const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
       for (const fn of listeners) fn(result);
     }
+  }
+
+  /** Records cumulative usage reported by the runtime's `get_session_stats`. */
+  private applySessionStats(sessionId: string, data: unknown): void {
+    const stats = parseSessionStats(data);
+    if (stats.costUsd === undefined) return;
+    const updated = this.stores.updateSessionState(sessionId, { costUsd: stats.costUsd });
+    if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
   }
 
   private handleAcpNotification(
