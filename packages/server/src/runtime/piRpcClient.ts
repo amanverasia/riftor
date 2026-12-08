@@ -62,6 +62,11 @@ export class PiRpcClient {
 
   constructor(private readonly opts: PiRpcSpawnOptions) {}
 
+  /** True once the process exited or `stop()` was called; stdin is no longer writable. */
+  get isClosed(): boolean {
+    return this.closed || !this.proc;
+  }
+
   start(): void {
     if (this.proc) return;
     const proc = Bun.spawn([this.opts.command, ...this.opts.args], {
