@@ -82,13 +82,13 @@ Online Tailscale peers also appear inside the **Machines** tab with one-click `+
 On your control plane machine (e.g., started with `--tailscale`), mint a node join token from **Node Fleet** or CLI:
 
 ```bash
-bun run riftor node token create office-kali
+riftor node token create office-kali   # or: bun run riftor node token create office-kali
 ```
 
-Then run the printed join command on your Kali / Linux / VPS box:
+Then run the printed join command on your Kali / Linux / VPS box (the `riftor` binary from `install.sh` or Homebrew — Bun is not required there):
 
 ```bash
-bun run riftor node join http://macbook-old.goblin-ruffe.ts.net:4777 --token <rfn_token> --name office-kali
+riftor node join http://macbook-old.goblin-ruffe.ts.net:4777 --token <rfn_token> --name office-kali
 ```
 
 The node daemon holds an outbound auto-reconnecting WebSocket to `/ws/node`, automatically receives the latest `riftor-extension.mjs`, reports verified local tools, keeps running agent sessions alive across brief network drops, and lets planners dispatch workers there automatically. Agentless SSH (`riftor machines add <name> --ssh <user@host>`) remains available as an optional fallback.
