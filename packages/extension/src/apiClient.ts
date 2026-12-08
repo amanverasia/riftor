@@ -265,6 +265,31 @@ export class RiftorApiClient {
     );
   }
 
+  async burpStatus() {
+    return await this.request<{
+      configured: boolean;
+      reachable: boolean;
+      transport: string;
+      toolCount: number;
+      detail?: string;
+    }>("GET", "/api/agent/burp/status");
+  }
+
+  async burpTools() {
+    return await this.request<{ tools: Array<{ name: string; description?: string }> }>(
+      "GET",
+      "/api/agent/burp/tools",
+    );
+  }
+
+  async burpCall(name: string, args: Record<string, unknown>) {
+    return await this.request<{ result: unknown }>("POST", "/api/agent/burp/call", {
+      name,
+      arguments: args,
+      engagementId: this.engagementId,
+    });
+  }
+
   async delegateTask(input: {
     role: AgentRole;
     task: string;

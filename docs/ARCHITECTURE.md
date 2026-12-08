@@ -14,9 +14,9 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 
 | Package | Path | Responsibility |
 | --- | --- | --- |
-| `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types, WebSocket event protocol, default 67-item OWASP checklist, and boundary-anchored scope engine (`scopeMatcher.ts`). |
-| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 14 `riftor_*` tools (including `riftor_machines` and `riftor_sessions`), role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
-| `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, `NodeHub` + `startRiftorNodeDaemon` (`/ws/node` relay), SSH fallback transport, `SessionManager`, `EngagementOrchestrator`, optional `CaidoClient`, and `/mcp` JSON-RPC 2.0 server. |
+| `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types, WebSocket event protocol, expanded 140-item OWASP & business-logic checklist, and boundary-anchored scope engine (`scopeMatcher.ts`). |
+| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 15 `riftor_*` tools (including `riftor_burp`, `riftor_machines`, and `riftor_sessions`), role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
+| `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, `NodeHub` + `startRiftorNodeDaemon` (`/ws/node` relay), SSH fallback transport, `SessionManager`, `EngagementOrchestrator`, optional `CaidoClient` & `BurpMcpClient`, and `/mcp` JSON-RPC 2.0 server. |
 | `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `tailscale`, `share`, `node`, `engagements`, `machines`, `attach`, `approvals`). |
 | `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA with T3-Code-style Paper Light (default) / Warm Ink Dark theme tokens. |
 
@@ -46,7 +46,7 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 ```
 
 1. **Durable Extension Injection & Session Resume:** Every `omp` or `pi` session launches with `--mode rpc --session-dir <sessionDir> --no-extensions -e <riftor-extension.mjs>` (and appends `--continue` when resumed via `resumeSession`). User-global extensions never interfere, zero external npm dependencies are required in the bundle, and live sessions support dynamic model & thinking switching (`set_model` / `set_thinking_level`). Provider errors (`stopReason === "error"` / `errorMessage`) are persisted as `error` session messages and transition the session to `status: "error"`.
-2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/*` (`delegate`, `machines`, `sessions`) verify engagement ownership; operator-level mutations require an operator/admin token.
+2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/*` (`delegate`, `machines`, `sessions`, `burp`) verify engagement ownership; operator-level mutations require an operator/admin token.
 3. **Outbound WebSocket Node Relay (`/ws/node`) + Optional SSH Tunnel (`-R`):** Remote workers connect outbound via `riftor node join <url> --token <rfn_...>` (`NodeDaemon` ↔ `NodeHub`) over Tailscale or NAT — authenticating with SHA-256-hashed `node_tokens`, auto-downloading `riftor-extension.mjs`, verifying local binaries (`brokenTools`), and keeping local `omp`/`pi` RPC sessions alive across brief network drops. SSH `-R` reverse tunneling remains available for agentless hosts.
 
 ---
@@ -74,7 +74,7 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
    - When a `bash` command or `caido_*` sender hits an out-of-scope host, an unlisted host under `strict` scope, or matches dangerous command rules (`rm -rf`, `mkfs`/`dd`, `--flood`, `hping3`, high-rate `masscan`), the extension invokes `ctx.ui.confirm(...)`.
    - `SessionManager` intercepts the RPC `extension_ui_request`, transitions the session to `blocked`, persists an `ApprovalRequest` (including parsed target `host`), and broadcasts `approval.created` over WebSocket. Resolving the approval supports **Allow Once**, **Allow Host for Engagement** (updating `scope.inScope`), or **Deny**.
 3. **Untrusted Output Nonce Framing:**
-   - Responses from `riftor_http` and `riftor_recon` are wrapped in `<<<RIFTOR_UNTRUSTED_<nonce> source="...">>> ... <<<END_RIFTOR_UNTRUSTED_<nonce>>>>` delimiters (with collision sanitization), instructing the model to treat target output strictly as data.
+   - Responses from `riftor_http`, `riftor_recon`, and `riftor_burp` are wrapped in `<<<RIFTOR_UNTRUSTED_<nonce> source="...">>> ... <<<END_RIFTOR_UNTRUSTED_<nonce>>>>` delimiters (with collision sanitization), instructing the model to treat target output strictly as data.
 4. **Tamper-Evident Evidence Chain:**
    - Every record inserted into `evidence` computes `sha256(JSON([prev_hash, id, engagementId, ..., createdAt]))` starting from `GENESIS`. `verifyEvidenceChain` recomputes every link to detect post-hoc edits.
 5. **Secret Isolation:**
@@ -82,3 +82,14 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
 6. **Tailscale Access Guard & Scoped RBAC:**
    - `--tailscale` sets `bindMode: "tailscale"` (`0.0.0.0`), enforcing `isTailscaleOrLoopbackIp` (`127.0.0.0/8`, `::1`, Tailscale CGNAT `100.64.0.0/10`, and ULA `fd7a:115c:a1e0::/48`) on every HTTP and WebSocket request, with optional `tailscale serve` HTTPS termination (`--serve` / `/api/tailscale/serve`).
    - Multi-user `access_tokens` store only SHA-256 token digests (`token_hash`) with `role` (`admin` / `operator` / `viewer`), optional `engagement_id` pinning, `expires_at`, and `revoked_at`. REST routes, WebSocket snapshots, and WS broadcasts filter by `principal.engagementId`, viewers are restricted to read-only requests, engagement-scoped tokens cannot call global `/mcp`, and token/machine/secret management requires `admin`.
+
+---
+
+## Burp Suite MCP Bridge
+
+`riftor_burp` exposes the operator's Burp Suite project to agents through PortSwigger's "Burp MCP Server" extension. `BurpMcpClient` (`packages/server/src/burp/burpMcpClient.ts`) tries Streamable HTTP (`POST /mcp`) first and falls back to HTTP+SSE (`GET /sse` with a bounded `10s` endpoint discovery timeout, then `POST /message?sessionId=...`).
+
+- **Configuration:** Set `BURP_MCP_URL` / `BURP_MCP_TOKEN` or persist them in `<dataDir>/secrets.json` via admin-only `PUT /api/secrets` (which updates `BurpMcpClient` live). `GET /api/secrets` exposes `burpMcpUrl` and `burpMcpTokenConfigured: boolean` without ever returning the raw token.
+- **Local vs. Remote Burp:** For local Burp, use `BURP_MCP_URL=http://127.0.0.1:9876`. For Burp running on a remote worker, forward its MCP port to the control plane (`ssh -N -L 9876:127.0.0.1:9876 kali`) and point `BURP_MCP_URL` at the tunnel.
+- **RBAC & Route Split:** Operator/UI clients call `/api/burp/status`, `/api/burp/tools`, and `POST /api/burp/call`; agent `RIFTOR_SESSION_TOKEN` callbacks are restricted to `/api/agent/burp/status`, `/api/agent/burp/tools`, and `POST /api/agent/burp/call`. `viewer` tokens receive `403` on tool execution, and engagement-pinned principals or session tokens cannot override `engagementId` (`403`).
+- **Global Scope Enforcement & Nonce Framing:** Both the extension pre-check (`extractBurpTargets`) and control-plane enforcement (`burpCallTargets`) scan tool argument trees globally for all `http(s)://...` URLs, `Host:` headers, and IPv4 literals, evaluating every non-OSINT host against engagement scope via `evaluateScopeHost` without exempting loopback (`127.0.0.1` / `localhost` / `::1`). Tool call outputs returned to the agent are truncated and wrapped in `wrapUntrusted` nonce delimiters.

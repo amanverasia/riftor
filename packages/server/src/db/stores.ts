@@ -867,6 +867,25 @@ export class RiftorStores {
 
   // ─── Methodology & Notes ──────────────────────────────────────────────────
 
+  /**
+   * Add checklist items introduced since this engagement was created.
+   * Idempotent: existing items keep their checked state and notes.
+   */
+  syncMethodologyDefaults(engagementId: string): number {
+    const existing = new Set(this.listMethodology(engagementId).map((item) => item.name));
+    const missing = DEFAULT_METHODOLOGY_ITEMS.filter((item) => !existing.has(item.name));
+    if (missing.length === 0) return 0;
+    const ts = nowIso();
+    const insert = this.db.query(
+      `INSERT INTO methodology_items (id, engagement_id, category, name, checked, notes, updated_at)
+       VALUES (?, ?, ?, ?, 0, '', ?)`,
+    );
+    for (const item of missing) {
+      insert.run(`meth_${randomUUID().slice(0, 8)}`, engagementId, item.category, item.name, ts);
+    }
+    return missing.length;
+  }
+
   listMethodology(engagementId: string): MethodologyItem[] {
     const rows = this.db
       .query("SELECT * FROM methodology_items WHERE engagement_id = ? ORDER BY rowid ASC")
