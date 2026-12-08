@@ -19,47 +19,118 @@ export function assertSafeTarget(target: string): void {
   }
 }
 
-export function isIp(str: string): boolean {
+const IPV4_PART_RE = /^(?:0|[1-9]\d{0,2})$/;
+
+/**
+ * Strict dotted-quad IPv4. Leading-zero octets are rejected on purpose: URL
+ * resolvers disagree on whether "010" is decimal 10 or octal 8, so an
+ * ambiguous literal must never be treated as a specific address.
+ */
+function parseIpv4(str: string): number[] | null {
   const parts = str.split(".");
-  if (parts.length !== 4) return false;
-  return parts.every((part) => {
-    if (!/^\d{1,3}$/.test(part)) return false;
+  if (parts.length !== 4) return null;
+  const out: number[] = [];
+  for (const part of parts) {
+    if (!IPV4_PART_RE.test(part)) return null;
     const num = Number(part);
-    return num >= 0 && num <= 255;
-  });
+    if (num > 255) return null;
+    out.push(num);
+  }
+  return out;
+}
+
+export function isIp(str: string): boolean {
+  return parseIpv4(str) !== null;
+}
+
+function parseHexGroup(part: string): number | null {
+  if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+  return parseInt(part, 16);
+}
+
+/**
+ * Parse an IPv6 literal into eight 16-bit groups, or null when invalid.
+ * A zone identifier ("fe80::1%en0") is ignored.
+ */
+function parseIpv6(str: string): number[] | null {
+  let s = (str || "").trim().toLowerCase();
+  const zoneIdx = s.indexOf("%");
+  if (zoneIdx >= 0) s = s.slice(0, zoneIdx);
+  if (!s || !s.includes(":") || s.includes(":::")) return null;
+
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const hasCompression = halves.length === 2;
+
+  const parseSide = (side: string): number[] | null => {
+    if (!side) return [];
+    const parts = side.split(":");
+    const groups: number[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (i === parts.length - 1 && part.includes(".")) {
+        const v4 = parseIpv4(part);
+        if (!v4) return null;
+        groups.push((v4[0]! << 8) | v4[1]!, (v4[2]! << 8) | v4[3]!);
+        continue;
+      }
+      const group = parseHexGroup(part);
+      if (group === null) return null;
+      groups.push(group);
+    }
+    return groups;
+  };
+
+  const left = parseSide(halves[0] ?? "");
+  const right = parseSide(halves[1] ?? "");
+  if (!left || !right) return null;
+  const total = left.length + right.length;
+
+  if (hasCompression) {
+    if (total > 7) return null;
+    return [...left, ...new Array<number>(8 - total).fill(0), ...right];
+  }
+  return total === 8 ? [...left, ...right] : null;
 }
 
 export function isIpv6(str: string): boolean {
-  if (!str || !str.includes(":")) return false;
-  if (str.includes(":::")) return false;
-  const doubleColonParts = str.split("::");
-  if (doubleColonParts.length > 2) return false;
+  return parseIpv6(str) !== null;
+}
 
-  const hasCompression = doubleColonParts.length === 2;
-  const leftRaw = doubleColonParts[0] ?? "";
-  const rightRaw = doubleColonParts[1] ?? "";
-
-  if (leftRaw.startsWith(":") || leftRaw.endsWith(":")) return false;
-  if (rightRaw.startsWith(":") || rightRaw.endsWith(":")) return false;
-
-  const leftGroups = leftRaw ? leftRaw.split(":") : [];
-  const rightGroups = rightRaw ? rightRaw.split(":") : [];
-
-  let ipv4Groups = 0;
-  const lastList = hasCompression ? rightGroups : leftGroups;
-  const lastToken = lastList[lastList.length - 1];
-  if (lastToken && lastToken.includes(".")) {
-    if (!isIp(lastToken)) return false;
-    lastList.pop();
-    ipv4Groups = 2;
+/** RFC 5952 canonical text form: lowercase, longest zero run compressed. */
+function formatIpv6(groups: number[]): string {
+  if (
+    groups.length === 8 &&
+    groups.slice(0, 5).every((g) => g === 0) &&
+    groups[5] === 0xffff
+  ) {
+    const v4 = [groups[6]! >> 8, groups[6]! & 0xff, groups[7]! >> 8, groups[7]! & 0xff];
+    return `::ffff:${v4.join(".")}`;
   }
 
-  const hexGroupRe = /^[0-9a-f]{1,4}$/i;
-  if (!leftGroups.every((g) => hexGroupRe.test(g))) return false;
-  if (!rightGroups.every((g) => hexGroupRe.test(g))) return false;
+  let bestStart = -1;
+  let bestLen = 0;
+  for (let i = 0; i < groups.length; ) {
+    if (groups[i] !== 0) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < groups.length && groups[j] === 0) j++;
+    if (j - i > bestLen) {
+      bestStart = i;
+      bestLen = j - i;
+    }
+    i = j;
+  }
 
-  const totalGroups = leftGroups.length + rightGroups.length + ipv4Groups;
-  return hasCompression ? totalGroups < 8 : totalGroups === 8;
+  const hex = groups.map((g) => g.toString(16));
+  if (bestLen >= 2) {
+    const left = hex.slice(0, bestStart).join(":");
+    const right = hex.slice(bestStart + bestLen).join(":");
+    return `${left}::${right}`;
+  }
+  return hex.join(":");
 }
 
 export function isCidr(str: string): boolean {
@@ -67,59 +138,261 @@ export function isCidr(str: string): boolean {
   if (slash <= 0) return false;
   const network = str.slice(0, slash);
   const bitsRaw = str.slice(slash + 1);
-  if (!/^\d{1,2}$/.test(bitsRaw)) return false;
+  if (!/^\d{1,3}$/.test(bitsRaw)) return false;
   const bits = Number(bitsRaw);
-  return isIp(network) && bits >= 0 && bits <= 32;
+  if (parseIpv4(network)) return bits >= 0 && bits <= 32;
+  if (parseIpv6(network)) return bits >= 0 && bits <= 128;
+  return false;
 }
 
 function ipToLong(ip: string): number {
-  const parts = ip.split(".").map(Number);
+  const parts = parseIpv4(ip) ?? [0, 0, 0, 0];
   return (
-    (((parts[0] ?? 0) << 24) |
-      ((parts[1] ?? 0) << 16) |
-      ((parts[2] ?? 0) << 8) |
-      (parts[3] ?? 0)) >>>
+    ((parts[0]! << 24) |
+      (parts[1]! << 16) |
+      (parts[2]! << 8) |
+      parts[3]!) >>>
     0
   );
 }
 
 export function isIpInCidr(ip: string, cidr: string): boolean {
-  if (!isIp(ip) || !isCidr(cidr)) return false;
-  const [network = "", bitsStr = ""] = cidr.split("/");
-  const bits = Number(bitsStr);
-  // Avoid JS 32-bit shift modulo wrap when bits === 0.
-  const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-  return (ipToLong(ip) & mask) === (ipToLong(network) & mask);
+  if (!isCidr(cidr)) return false;
+  const slash = cidr.indexOf("/");
+  const network = cidr.slice(0, slash);
+  const bits = Number(cidr.slice(slash + 1));
+
+  const v4Ip = parseIpv4(ip);
+  const v4Net = parseIpv4(network);
+  if (v4Ip && v4Net) {
+    // Avoid JS 32-bit shift modulo wrap when bits === 0.
+    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+    return (ipToLong(ip) & mask) === (ipToLong(network) & mask);
+  }
+
+  const v6Ip = parseIpv6(ip);
+  const v6Net = parseIpv6(network);
+  if (!v6Ip || !v6Net) return false;
+
+  const fullGroups = Math.floor(bits / 16);
+  for (let i = 0; i < fullGroups; i++) {
+    if (v6Ip[i] !== v6Net[i]) return false;
+  }
+  const remainder = bits % 16;
+  if (remainder) {
+    const mask = (0xffff << (16 - remainder)) & 0xffff;
+    if ((v6Ip[fullGroups]! & mask) !== (v6Net[fullGroups]! & mask)) return false;
+  }
+  return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* IDNA / punycode (RFC 3492) without a runtime dependency             */
+/* ------------------------------------------------------------------ */
+
+const PUNYCODE_BASE = 36;
+const PUNYCODE_TMIN = 1;
+const PUNYCODE_TMAX = 26;
+const PUNYCODE_SKEW = 38;
+const PUNYCODE_DAMP = 700;
+const PUNYCODE_INITIAL_BIAS = 72;
+const PUNYCODE_INITIAL_N = 128;
+
+function punycodeAdapt(delta: number, numPoints: number, firstTime: boolean): number {
+  let d = firstTime ? Math.floor(delta / PUNYCODE_DAMP) : delta >> 1;
+  d += Math.floor(d / numPoints);
+  let k = 0;
+  while (d > ((PUNYCODE_BASE - PUNYCODE_TMIN) * PUNYCODE_TMAX) >> 1) {
+    d = Math.floor(d / (PUNYCODE_BASE - PUNYCODE_TMIN));
+    k += PUNYCODE_BASE;
+  }
+  return k + Math.floor(((PUNYCODE_BASE - PUNYCODE_TMIN + 1) * d) / (d + PUNYCODE_SKEW));
+}
+
+function punycodeDigitToChar(digit: number): string {
+  return String.fromCharCode(digit < 26 ? 97 + digit : 22 + digit);
+}
+
+function punycodeCharToDigit(code: number): number {
+  if (code >= 48 && code <= 57) return code - 22;
+  if (code >= 65 && code <= 90) return code - 65;
+  if (code >= 97 && code <= 122) return code - 97;
+  return PUNYCODE_BASE;
+}
+
+function punycodeEncode(input: string): string {
+  const codePoints = Array.from(input, (ch) => ch.codePointAt(0)!);
+  const output: string[] = [];
+  for (const cp of codePoints) if (cp < 0x80) output.push(String.fromCharCode(cp));
+
+  const basicLength = output.length;
+  let handled = basicLength;
+  if (basicLength > 0) output.push("-");
+
+  let n = PUNYCODE_INITIAL_N;
+  let delta = 0;
+  let bias = PUNYCODE_INITIAL_BIAS;
+
+  while (handled < codePoints.length) {
+    let next = Infinity;
+    for (const cp of codePoints) if (cp >= n && cp < next) next = cp;
+
+    delta += (next - n) * (handled + 1);
+    n = next;
+
+    for (const cp of codePoints) {
+      if (cp < n) {
+        delta++;
+      } else if (cp === n) {
+        let q = delta;
+        for (let k = PUNYCODE_BASE; ; k += PUNYCODE_BASE) {
+          const t =
+            k <= bias ? PUNYCODE_TMIN : k >= bias + PUNYCODE_TMAX ? PUNYCODE_TMAX : k - bias;
+          if (q < t) break;
+          const qMinusT = q - t;
+          const baseMinusT = PUNYCODE_BASE - t;
+          output.push(punycodeDigitToChar(t + (qMinusT % baseMinusT)));
+          q = Math.floor(qMinusT / baseMinusT);
+        }
+        output.push(punycodeDigitToChar(q));
+        bias = punycodeAdapt(delta, handled + 1, handled === basicLength);
+        delta = 0;
+        handled++;
+      }
+    }
+    delta++;
+    n++;
+  }
+  return output.join("");
+}
+
+function punycodeDecode(input: string): string {
+  const output: number[] = [];
+  const delimiter = input.lastIndexOf("-");
+  let pos = 0;
+  if (delimiter > 0) {
+    for (let i = 0; i < delimiter; i++) output.push(input.charCodeAt(i));
+    pos = delimiter + 1;
+  }
+
+  let n = PUNYCODE_INITIAL_N;
+  let i = 0;
+  let bias = PUNYCODE_INITIAL_BIAS;
+
+  while (pos < input.length) {
+    const oldI = i;
+    let weight = 1;
+    for (let k = PUNYCODE_BASE; ; k += PUNYCODE_BASE) {
+      if (pos >= input.length) throw new Error("invalid punycode");
+      const digit = punycodeCharToDigit(input.charCodeAt(pos++));
+      if (digit >= PUNYCODE_BASE) throw new Error("invalid punycode");
+      i += digit * weight;
+      const t =
+        k <= bias ? PUNYCODE_TMIN : k >= bias + PUNYCODE_TMAX ? PUNYCODE_TMAX : k - bias;
+      if (digit < t) break;
+      weight *= PUNYCODE_BASE - t;
+      if (!Number.isSafeInteger(weight)) throw new Error("punycode overflow");
+    }
+    const outLength = output.length + 1;
+    bias = punycodeAdapt(i - oldI, outLength, oldI === 0);
+    n += Math.floor(i / outLength);
+    i %= outLength;
+    if (n > 0x10ffff) throw new Error("invalid punycode");
+    output.splice(i, 0, n);
+    i++;
+  }
+  return String.fromCodePoint(...output);
 }
 
 /**
- * Strip scheme, userinfo, path, query, fragment, port, and trailing dot down to a bare host or IP.
+ * Map one host label to its canonical ASCII form using the same
+ * compatibility-normalization + punycode scheme URL parsers use.
+ */
+function toAsciiLabel(label: string): string {
+  if (!label) return label;
+  const mapped = label.normalize("NFKC").toLowerCase().normalize("NFC");
+  if (/^[\x00-\x7f]*$/.test(mapped)) {
+    if (!mapped.startsWith("xn--")) return mapped;
+    try {
+      const decoded = punycodeDecode(mapped.slice(4));
+      if (decoded) return `xn--${punycodeEncode(decoded.normalize("NFC"))}`;
+    } catch {
+      // Not a decodable punycode label; keep it verbatim.
+    }
+    return mapped;
+  }
+  const encoded = punycodeEncode(mapped);
+  return encoded ? `xn--${encoded}` : mapped;
+}
+
+function toAsciiHost(host: string): string {
+  return host.split(".").map(toAsciiLabel).join(".");
+}
+
+function percentDecode(input: string): string {
+  return input.replace(/(?:%[0-9a-f]{2})+/gi, (seq) => {
+    try {
+      return decodeURIComponent(seq);
+    } catch {
+      return seq;
+    }
+  });
+}
+
+/**
+ * Strip scheme, userinfo, path, query, fragment, port, and trailing dot down to a
+ * bare host or IP. IPv6 literals are returned in RFC 5952 canonical form and
+ * internationalized labels in punycode, so equivalent spellings compare equal.
  */
 export function normalizeHost(input: string): string {
   let s = (input || "").trim().toLowerCase();
   if (!s) return "";
+  const hadScheme = /^[a-z][a-z0-9+.-]*:\/\//.test(s);
   s = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "");
-  s = s.split("#")[0]?.split("?")[0]?.split("/")[0] ?? "";
+  s = s.split("#")[0]?.split("?")[0] ?? "";
+  // WHATWG URL parsers treat "\" as "/" for special schemes, so a backslash
+  // ends the authority just like a slash does.
+  s = (hadScheme ? s.split(/[/\\]/)[0] : s.split("/")[0]) ?? "";
   const atIdx = s.lastIndexOf("@");
   if (atIdx >= 0) s = s.slice(atIdx + 1);
+
   if (s.startsWith("[")) {
     const close = s.indexOf("]");
-    if (close > 0) {
-      s = s.slice(1, close);
-    }
-  } else if (
-    /^[0-9a-f:.]+$/i.test(s) &&
-    (s.includes("::") || (s.match(/:/g) ?? []).length >= 2) &&
-    (!s.includes(".") || s.indexOf(".") > s.lastIndexOf(":"))
-  ) {
-    // Keep bare IPv6 literals ("::1", "2001:db8::1", "::ffff:127.0.0.1") intact.
-  } else {
+    if (close > 0) s = s.slice(1, close);
+  } else if (s.includes(":")) {
+    const v6 = parseIpv6(s);
+    if (v6) return formatIpv6(v6);
     // Take authority up to first colon: strips ":443", "--resolve host:port:ip", and ":$var".
     s = s.split(":")[0] ?? "";
   }
+
   s = s.replace(/\.$/, "");
-  if (!s || s.includes("$") || s.includes("{") || s.includes("}")) return "";
-  return s;
+  if (!s) return "";
+
+  if (s.includes(":")) {
+    const v6 = parseIpv6(s);
+    if (v6) return formatIpv6(v6);
+  }
+
+  s = percentDecode(s);
+  s = s.replace(/[\u3002\uff0e\uff61]/g, ".");
+  if (!s || /[$%{}]/.test(s)) return "";
+  if (/[\u0000-\u0020\u007f]/.test(s) || /[/@?#\\]/.test(s)) return "";
+  return toAsciiHost(s).replace(/\.$/, "");
+}
+
+/**
+ * Numeric host spellings that resolvers disagree on: leading-zero octal
+ * ("010.0.0.1"), single-integer ("2130706433"), hex ("0x7f.1"), and inet_aton
+ * shorthand ("127.1"). They are never treated as a specific IP and never match
+ * CIDR, domain, or wildcard scope rules.
+ */
+export function isAmbiguousIpLiteral(host: string): boolean {
+  const h = normalizeHost(host);
+  if (!h) return false;
+  if (isIp(h) || isIpv6(h)) return false;
+  const labels = h.split(".");
+  return labels.every((label) => /^(?:0x[0-9a-f]+|\d+)$/.test(label));
 }
 
 export function matchesWildcard(host: string, pattern: string): boolean {
@@ -136,8 +409,12 @@ export function matchesScopeEntry(host: string, entry: string): boolean {
   if (!h || !rawEntry) return false;
 
   if (isCidr(rawEntry)) {
-    return isIp(h) && isIpInCidr(h, rawEntry);
+    return (isIp(h) || isIpv6(h)) && isIpInCidr(h, rawEntry);
   }
+
+  // Ambiguous numeric spellings must not inherit a domain or wildcard match.
+  if (isAmbiguousIpLiteral(h)) return false;
+
   if (rawEntry.startsWith("*.")) {
     return matchesWildcard(h, rawEntry);
   }
@@ -146,7 +423,9 @@ export function matchesScopeEntry(host: string, entry: string): boolean {
   if (!normalizedEntry) return false;
 
   if (h === normalizedEntry) return true;
-  if (!isIp(normalizedEntry) && h.endsWith(`.${normalizedEntry}`)) return true;
+  if (!isIp(normalizedEntry) && !isIpv6(normalizedEntry) && h.endsWith(`.${normalizedEntry}`)) {
+    return true;
+  }
   return false;
 }
 
@@ -160,6 +439,17 @@ export function evaluateScopeHost(
       verdict: "unlisted",
       host: normalized,
       message: `No scope defined for ${normalized || host}`,
+    };
+  }
+
+  // Never guess what an ambiguous numeric spelling resolves to (octal vs
+  // decimal, hex, 32-bit integer). Treat it as out of scope so the gate always
+  // prompts, even in flexible mode.
+  if (isAmbiguousIpLiteral(normalized)) {
+    return {
+      verdict: "out_of_scope",
+      host: normalized,
+      message: `OUT OF SCOPE: ${normalized} is an ambiguous IP literal (octal/hex/integer forms are not trusted)`,
     };
   }
 
@@ -541,6 +831,12 @@ function extractLeadingCommand(segment: string): string {
   return "";
 }
 
+function isNumericHostToken(host: string): boolean {
+  return host
+    .split(".")
+    .every((label) => /^(?:0x[0-9a-f]+|\d+)$/.test(label));
+}
+
 export function extractHostsFromCommand(cmd: string): string[] {
   if (typeof cmd !== "string" || !cmd.trim()) return [];
   const out = new Set<string>();
@@ -564,12 +860,33 @@ export function extractHostsFromCommand(cmd: string): string[] {
     while ((match = urlRe.exec(seg)) !== null) {
       const rawAuth = match[1] ?? "";
       const host = normalizeHost(rawAuth);
-      if (host && !host.startsWith("$") && (host.includes(".") || host === "localhost")) {
+      if (
+        host &&
+        !host.startsWith("$") &&
+        (host.includes(".") || host === "localhost" || isIpv6(host) || isNumericHostToken(host))
+      ) {
         out.add(host);
       }
     }
 
     if (LOCAL_FILE_CMDS.has(leadingCmd)) continue;
+
+    // Bare IPv6 addresses and IPv6 CIDRs (IPv6 URLs are handled above).
+    for (const token of seg.split(/\s+/)) {
+      if (!token.includes(":")) continue;
+      const cleaned = token.replace(/^[(\[{'"]+/, "").replace(/[)\]}'",;]+$/, "");
+      const slash = cleaned.indexOf("/");
+      const addr = slash >= 0 ? cleaned.slice(0, slash) : cleaned;
+      const bits = slash >= 0 ? cleaned.slice(slash + 1) : "";
+      // Skip short hex-colon fragments like "a::b" that are valid IPv6 but are
+      // far more likely to be code or shell syntax.
+      const hexGroups = addr.split(":").filter(Boolean);
+      if (!bits && hexGroups.length < 3 && !hexGroups.some((g) => g.length >= 2)) continue;
+      const host = normalizeHost(addr);
+      if (!host || host === "::" || !isIpv6(host)) continue;
+      if (bits && !(/^\d{1,3}$/.test(bits) && Number(bits) <= 128)) continue;
+      out.add(host);
+    }
 
     // Only match bare tokens not immediately preceded by '/' so local paths like /etc/hosts or poc/file.txt are skipped.
     bareRe.lastIndex = 0;
