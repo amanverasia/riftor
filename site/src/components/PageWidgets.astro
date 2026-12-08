@@ -1,11 +1,11 @@
 ---
 ---
 
-<!-- All widgets hidden on mobile, visible sm+ -->
-<div class="hidden sm:block pointer-events-none" id="page-widgets" style="position:fixed;inset:0;z-index:40;overflow:hidden;">
+<!-- Roaming critters around the page edges. Desktop only, decorative, still under reduced motion. -->
+<div id="page-widgets" aria-hidden="true">
 
   <!-- ═══ PIXEL MONKEY — right edge, clinging & swinging ═══ -->
-  <div class="pointer-events-auto" id="monkey-widget" style="position:absolute;right:0;top:180px;">
+  <div class="pe" id="monkey-widget" style="position:absolute;right:0;top:180px;">
     <svg width="48" height="64" viewBox="0 0 24 32" fill="none" style="image-rendering:pixelated;cursor:pointer;" id="monkey-svg">
       <!-- tail curling from top -->
       <rect x="4" y="0" width="2" height="2" fill="#8b6914"/>
@@ -67,7 +67,7 @@
   </div>
 
   <!-- ═══ PIXEL SPIDER — top-left, hanging from thread ═══ -->
-  <div class="pointer-events-auto spider-wrapper" style="position:absolute;left:32px;top:100px;cursor:pointer;">
+  <div class="pe spider-wrapper" style="position:absolute;left:32px;top:100px;cursor:pointer;">
     <!-- thread -->
     <div class="spider-thread" style="width:1px;height:60px;background:#52525b;margin:0 auto;"></div>
     <svg width="24" height="24" viewBox="0 0 12 12" fill="none" style="image-rendering:pixelated;" class="spider-dangle">
@@ -91,7 +91,7 @@
   </div>
 
   <!-- ═══ PIXEL GHOST — floating left side ═══ -->
-  <div class="ghost-float pointer-events-auto" style="position:absolute;left:16px;top:55%;cursor:pointer;">
+  <div class="ghost-float pe" style="position:absolute;left:16px;top:55%;cursor:pointer;">
     <svg width="32" height="36" viewBox="0 0 16 18" fill="none" style="image-rendering:pixelated;opacity:0.25;">
       <!-- body -->
       <rect x="4" y="0" width="8" height="2" fill="#a1a1aa"/>
@@ -114,7 +114,7 @@
   </div>
 
   <!-- ═══ PIXEL BAT — top right area ═══ -->
-  <div class="bat-flap pointer-events-auto" style="position:absolute;right:60px;top:35%;cursor:pointer;">
+  <div class="bat-flap pe" style="position:absolute;right:60px;top:35%;cursor:pointer;">
     <svg width="32" height="20" viewBox="0 0 16 10" fill="none" style="image-rendering:pixelated;opacity:0.2;">
       <!-- wing left -->
       <rect x="0" y="2" width="2" height="4" fill="#52525b"/>
@@ -139,9 +139,9 @@
   </div>
 
   <!-- ═══ WALKING HACKER — roams bottom of screen ═══ -->
-  <div class="pointer-events-auto" id="walker" style="position:absolute;bottom:4px;left:50%;cursor:pointer;">
+  <div class="pe" id="walker" style="position:absolute;bottom:4px;left:50%;cursor:pointer;">
     <!-- emote bubble -->
-    <div id="walker-emote" style="position:absolute;top:-28px;left:50%;transform:translateX(-50%);font-size:16px;opacity:0;transition:opacity 0.3s,transform 0.3s;pointer-events:none;"></div>
+    <div id="walker-emote"></div>
     <svg width="40" height="48" viewBox="0 0 20 24" fill="none" style="image-rendering:pixelated;" id="walker-svg">
       <!-- beanie -->
       <rect x="6" y="0" width="8" height="2" fill="#52525b"/>
@@ -180,7 +180,7 @@
   </div>
 
   <!-- ═══ COFFEE CUP — bottom left, steaming ═══ -->
-  <div class="pointer-events-auto coffee-widget" style="position:absolute;left:24px;bottom:16px;cursor:pointer;">
+  <div class="pe coffee-widget" style="position:absolute;left:24px;bottom:16px;cursor:pointer;">
     <div style="position:relative;">
       <!-- steam particles -->
       <div class="steam-rise" style="position:absolute;top:-12px;left:8px;">
@@ -211,6 +211,11 @@
 </div>
 
 <style>
+  #page-widgets { position: fixed; inset: 0; z-index: 40; overflow: hidden; pointer-events: none; display: none; }
+  @media (min-width: 1100px) { #page-widgets { display: block; } }
+  #page-widgets .pe { pointer-events: auto; }
+  #walker-emote { position: absolute; top: -30px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 11px 'Silkscreen', monospace; padding: 2px 6px; background: var(--bg); color: var(--ink); border: 2px solid var(--edge); opacity: 0; transition: opacity .3s, transform .3s; pointer-events: none; }
+
   /* Monkey swing */
   #monkey-widget {
     animation: monkey-swing 4s ease-in-out infinite;
@@ -375,11 +380,12 @@
     let targetX = posX;
     let facingLeft = false;
     let isWalking = false;
+    let waiting = false;
     let emoteTimeout: number | undefined;
 
     walker.style.left = posX + 'px';
 
-    const emotes = ['💻', '🔓', '☕', '🛡️', '⚡', '👀', '🔥', '💀', '🎯', '🐛', '😎', '🚀', '💤', '🤔', '🔑'];
+    const emotes = ['in scope?', 'sha ok', 'coffee', 'needs review', 'deny', 'pwned?', 'zzz', 'nmap…', 'redacted', 'gg'];
 
     function showEmote() {
       const em = emotes[Math.floor(Math.random() * emotes.length)];
@@ -408,8 +414,11 @@
           // chance to emote when stopping
           if (Math.random() < 0.6) showEmote();
         }
-        // pick new target after a random pause
-        setTimeout(pickTarget, 2000 + Math.random() * 5000);
+        // pick a new target after a random pause (once per arrival, not every frame)
+        if (!waiting) {
+          waiting = true;
+          setTimeout(() => { waiting = false; pickTarget(); }, 2000 + Math.random() * 5000);
+        }
       } else {
         // walk toward target
         if (!isWalking) {
@@ -434,8 +443,8 @@
     // click to emote
     walker.addEventListener('click', () => showEmote());
 
-    // start after a beat
-    setTimeout(() => {
+    // start after a beat (stay put when the visitor prefers reduced motion)
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setTimeout(() => {
       pickTarget();
       requestAnimationFrame(step);
     }, 1500);

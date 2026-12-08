@@ -1,20 +1,57 @@
-# Riftor website
+# riftor.dev
 
-The Astro site for [riftor.dev](https://riftor.dev). It introduces the
-standalone, Pi-powered cybersecurity assessment harness and tracks the current
-rebuild status.
+The Astro site for [riftor.dev](https://riftor.dev). It is fully static and is
+served by Cloudflare Workers Static Assets (no Worker script, no adapter).
 
-## Development
+It lives outside the Bun workspace (`packages/*`) and keeps its own npm
+lockfile, so root `bun install`, `bun test` and `bun run build` never touch it.
+
+## Develop
 
 Requires Node.js 22 or newer.
 
 ```sh
+cd site
 npm install
-npm run dev
+npm run dev      # http://localhost:4321
+npm run build    # writes dist/
+npm test         # http-cache-semantics patch check
 ```
 
-Build the static site with `npm run build`; preview the generated site with
-`npm run preview`.
+`npm run dev` and `npm run build` copy the repository's root `install.sh` to
+`public/install.sh` first, so `curl -fsSL https://riftor.dev/install.sh | sh`
+always serves the installer from the same commit as the site. The copy is
+gitignored; edit the root `install.sh`, never the copy.
 
-Source: [amanverasia/riftor-website](https://github.com/amanverasia/riftor-website)
-· Application: [amanverasia/riftor](https://github.com/amanverasia/riftor)
+The version in the banner and footer comes from the root `package.json`.
+
+## Content
+
+- `src/pages/index.astro`: every section and its copy.
+- `src/components/Crew.astro`: the animated "Meet the crew" scenes.
+- `src/components/PageWidgets.astro`: the critters roaming the page edges (desktop only).
+- `public/svg/`: the 16×16 pixel sprites.
+- `public/_headers`: security headers and the `install.sh` content type.
+
+All animation stops under `prefers-reduced-motion`.
+
+## Deploy
+
+`wrangler.jsonc` serves `dist/` on the `riftor.dev` custom domain with no
+`*.workers.dev` URL.
+
+**Workers Builds (recommended):** connect the repository in the Cloudflare
+dashboard with
+
+| Setting | Value |
+| --- | --- |
+| Root directory | `site` |
+| Build command | `npm run build` |
+| Deploy command | `npx wrangler@4 deploy` |
+| Build watch paths | `site/**`, `install.sh`, `package.json` |
+
+**By hand:** `npm run deploy` (needs `wrangler login`).
+
+Before the first deploy, remove the old GitHub Pages DNS records for
+`riftor.dev`. The custom domain route creates its own record and fails if one
+already exists.

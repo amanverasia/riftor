@@ -1,25 +1,26 @@
 {
-  "name": "riftor-website",
+  "name": "riftor-site",
   "type": "module",
-  "version": "0.0.1",
-  "description": "Website for the Riftor cybersecurity assessment harness",
+  "version": "0.0.0",
+  "description": "riftor.dev, the website for the Riftor red-team agent harness",
   "repository": {
     "type": "git",
-    "url": "https://github.com/amanverasia/riftor-website.git"
+    "url": "https://github.com/amanverasia/riftor.git",
+    "directory": "site"
   },
   "homepage": "https://riftor.dev",
   "private": true,
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
-    "preview": "astro preview",
+    "sync": "node scripts/sync-install-script.mjs",
+    "dev": "npm run sync && astro dev",
+    "build": "npm run sync && astro build",
+    "preview": "npm run build && npx wrangler@4 dev",
+    "deploy": "npm run build && npx wrangler@4 deploy",
     "postinstall": "node scripts/patch-http-cache-semantics.mjs",
-    "test": "node --test"
+    "test": "node --test test/http-cache-semantics-patch.mjs"
   },
   "dependencies": {
-    "@tailwindcss/vite": "4.3.3",
-    "astro": "7.3.5",
-    "tailwindcss": "4.3.3"
+    "astro": "7.4.14"
   },
   "devDependencies": {
     "http-cache-semantics": "4.3.0"

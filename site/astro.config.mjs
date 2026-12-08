@@ -1,9 +1,6 @@
 import { defineConfig } from 'astro/config';
-import tailwindcss from '@tailwindcss/vite';
 
+// Fully static output: Cloudflare Workers serves dist/ as static assets (see wrangler.jsonc).
 export default defineConfig({
-  vite: {
-    plugins: [tailwindcss()],
-  },
   site: 'https://riftor.dev',
 });
