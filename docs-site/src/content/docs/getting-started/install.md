@@ -1,0 +1,75 @@
+---
+title: Install
+description: Install Riftor with Homebrew, the shell installer, a release binary, or from source.
+---
+
+Riftor ships as a standalone binary for macOS and Linux (arm64 and x64). The binary needs no Bun or Node on the machine. You also need at least one agent CLI (`omp` or `pi`) installed and signed in on any machine that will run sessions.
+
+## Shell installer
+
+```sh
+curl -fsSL https://riftor.dev/install.sh | sh
+```
+
+The script detects your OS and CPU, downloads the matching release tarball, checks it against the release's `SHA256SUMS.txt`, and installs the binary, the extension bundle and the Web UI assets. A wrapper is placed in `~/.local/bin`, so make sure that directory is on your `PATH`.
+
+Options (pass them after `sh -s --` when piping):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--version <tag>` | latest release | Release tag or version to install. |
+| `--install-dir <dir>` | `$HOME/.local/share/riftor` | Where the binary and assets go. |
+| `--bin-dir <dir>` | `$HOME/.local/bin` | Where the wrapper goes. |
+| `--base-url <url>` | none | Custom release base URL that holds `SHA256SUMS.txt` and the tarballs. |
+| `--repo <owner/repo>` | `amanverasia/riftor` | GitHub repository slug. |
+
+The same settings can be given as environment variables: `RIFTOR_VERSION`, `RIFTOR_INSTALL_DIR`, `RIFTOR_BIN_DIR`, `RIFTOR_RELEASE_BASE_URL` and `RIFTOR_REPO`.
+
+```sh
+curl -fsSL https://riftor.dev/install.sh | sh -s -- --version v1.6.0
+```
+
+## Homebrew
+
+The formula is published as a release asset:
+
+```sh
+brew install --formula https://github.com/amanverasia/riftor/releases/latest/download/riftor.rb
+```
+
+## Release binaries
+
+Download the tarball for your platform from the [GitHub releases page](https://github.com/amanverasia/riftor/releases). The assets are named `riftor-darwin-arm64.tar.gz`, `riftor-darwin-x64.tar.gz`, `riftor-linux-arm64.tar.gz` and `riftor-linux-x64.tar.gz`. Verify the tarball against `SHA256SUMS.txt` from the same release. Each tarball holds the `riftor` binary, `riftor-extension.mjs` and a `web-dist` folder.
+
+The binary finds its extension and Web UI next to itself. To point it elsewhere, set `RIFTOR_EXTENSION_PATH` and `RIFTOR_WEB_DIST`.
+
+## Node or Bun installer script
+
+The repository also carries a zero-dependency installer that does the same job as the shell installer:
+
+```sh
+bun scripts/riftor-install.mjs   # or: node scripts/riftor-install.mjs
+```
+
+## From source
+
+You need [Bun](https://bun.sh) 1.3 or newer.
+
+```sh
+git clone https://github.com/amanverasia/riftor.git
+cd riftor
+bun install
+bun run build
+bun run riftor start
+```
+
+To package your own standalone binaries, run `bun run build:binary`. For development with live reload, `bun run dev` runs the server and the Vite web UI together.
+
+## Check the install
+
+```sh
+riftor --version
+riftor doctor
+```
+
+[`riftor doctor`](/reference/cli/#riftor-doctor) checks your config file, the Web UI bundle, port availability, Tailscale and the evidence chain, and exits non-zero if anything fails.

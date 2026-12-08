@@ -1,0 +1,76 @@
+---
+title: Access and RBAC
+description: The master token, access tokens with admin, operator and viewer roles, and session tokens.
+---
+
+Every API, WebSocket and MCP request needs a token. Send it as `Authorization: Bearer <token>`, or as a `token` query parameter (the web UI and `riftor attach` use this for the WebSocket). Requests with no valid token get `401`.
+
+## Token types
+
+| Token | Created by | Power |
+| --- | --- | --- |
+| **Master operator token** | `riftor start`, stored in `~/.riftor/config.json` | Full `admin`, unscoped. |
+| **Access token** | `riftor share create` or **Tailscale & Access** | The role you choose, optionally pinned to one engagement and set to expire. |
+| **Node join token** (`rfn_...`) | `riftor node token create` | Lets a machine run `riftor node join`. Does not call the API. |
+| **Session token** | Created automatically per session | Scoped to one session. See [below](#session-tokens). |
+
+Only a SHA-256 digest of each access and node token is stored. The raw token is shown once, when you create it. Tokens can be revoked at any time.
+
+## Roles
+
+| Role | Can do |
+| --- | --- |
+| `admin` | Everything, including managing tokens, nodes, machines, secrets, integrations and the install-wide telemetry setting. |
+| `operator` | Run engagements: create engagements, start and prompt sessions, resolve approvals, review findings, merge duplicates and export reports, including unredacted ones. Cannot manage tokens, nodes, machines or secrets. |
+| `viewer` | Strictly read-only. `GET` requests and `POST /api/engagements/<id>/scope/check` only. |
+
+A `viewer` gets HTTP `403` on every mutation, on Burp tool calls, and on unredacted report requests (`?redacted=false`). In the web UI, mutating controls are hidden and a `Viewer · read-only` indicator is shown.
+
+### Admin-only endpoints
+
+These return `403` to anyone who is not `admin`:
+
+- everything under `/api/access/` (access tokens) and `/api/nodes/` (node tokens)
+- `POST /api/machines` and `DELETE /api/machines/<id>`
+- `/api/secrets` and `/api/caido/config`
+- `/api/notifications/test`
+- `POST /api/tailscale/serve`
+- `PUT /api/settings/telemetry`, which also requires a token that is not pinned to an engagement
+
+## Creating and managing access tokens
+
+```sh
+riftor share create alice --role operator --engagement <engagementId> --expires-hours 48
+riftor share list
+riftor share revoke <tokenId>
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--role` | `admin`, `operator` (default) or `viewer`. |
+| `--engagement <id>` | Pin the token to one engagement. |
+| `--expires-hours <n>` | Expire after `n` hours. |
+
+`create` prints the token and pairing URLs of the form `<url>/#token=<token>` for each way to reach the control plane (Tailscale DNS, Tailscale IP, Tailscale HTTPS and local). Send the right one to the person.
+
+### Engagement-pinned tokens
+
+A token with an `engagementId` can only touch that engagement. Requests for another engagement get `403`, state and WebSocket updates are filtered to that engagement, it cannot call the global `/mcp` endpoint, and it cannot create new engagements unless it is `admin`.
+
+## Session tokens
+
+Each spawned agent session gets an ephemeral `RIFTOR_SESSION_TOKEN`, bound to its session, engagement and machine. The extension uses it to call back to the control plane.
+
+A session token:
+
+- works only on its own engagement's routes and on `/api/agent/*`
+- cannot call the global `/mcp` endpoint
+- cannot make human review decisions. Findings an agent creates are always `needs_review`, and editing an approved finding's content sends it back to review.
+
+## Who am I
+
+`GET /api/auth/me` returns the principal for the token you send, with its role and any engagement pin.
+
+## Network access
+
+By default the control plane binds to loopback only. `riftor start --tailscale` binds `0.0.0.0` but accepts only loopback and Tailscale addresses. See [Remote nodes](/guides/remote-nodes/#1-expose-the-control-plane).

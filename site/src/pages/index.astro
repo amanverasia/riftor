@@ -9,7 +9,7 @@ import PageWidgets from '../components/PageWidgets.astro';
 const { version } = JSON.parse(readFileSync(resolve(process.cwd(), '../package.json'), 'utf8')) as { version: string };
 
 const GH = 'https://github.com/amanverasia/riftor';
-const DOC = `${GH}#`;
+const DOCS = 'https://docs.riftor.dev';
 const INSTALL = 'curl -fsSL https://riftor.dev/install.sh | sh';
 const BREW = `brew install --formula ${GH}/releases/latest/download/riftor.rb`;
 
@@ -73,7 +73,7 @@ const faq = [
   { q: 'Can I test anything with it?', a: 'Only systems you are authorized to test. Scope gates enforce the engagement you define, but authorization is on you.' },
   { q: 'How do remote machines connect?', a: 'riftor node join opens an outbound WebSocket to your control plane, usually over Tailscale. No inbound ports or SSH keys.' },
   { q: 'Can a client watch the engagement?', a: 'Yes. Give them a viewer token pinned to their engagement. They see progress and redacted reports, and cannot change anything.' },
-  { q: 'Does Riftor collect usage data?', a: 'Release builds send anonymous counts: version, OS, how many sessions and nodes are running, findings logged and reports exported. Never targets, scope, findings, evidence, prompts or credentials. Remote nodes and the agent extension send nothing. Turn it off in Settings → Usage data or with DO_NOT_TRACK=1; Settings also shows the exact next payload.', link: `${DOC}usage-data-telemetry` },
+  { q: 'Does Riftor collect usage data?', a: 'Release builds send anonymous counts: version, OS, how many sessions and nodes are running, findings logged and reports exported. Never targets, scope, findings, evidence, prompts or credentials. Remote nodes and the agent extension send nothing. Turn it off in Settings → Usage data or with DO_NOT_TRACK=1; Settings also shows the exact next payload.', link: `${DOCS}/reference/telemetry/` },
 ];
 const installs = [
   { n: 'Shell', col: 'var(--cyan)', cmd: INSTALL, d: 'Checksum-verified installer. macOS and Linux.' },
@@ -82,8 +82,8 @@ const installs = [
 ];
 const footer = [
   { h: 'Product', links: [['Mission Control', '#control'], ['Fleet', '#fleet'], ['Reports', '#reports'], ['FAQ', '#faq']] },
-  { h: 'Docs', links: [['Quickstart', `${DOC}quickstart`], ['CLI reference', `${DOC}cli-reference`], ['Node setup', `${DOC}remote-kali--node-relay-setup-riftor-node-join`], ['Architecture', `${GH}/blob/main/docs/ARCHITECTURE.md`]] },
-  { h: 'Project', links: [['GitHub', GH], ['Releases', `${GH}/releases`], ['Issues', `${GH}/issues`], ['Authorized use', `${DOC}authorized-use-notice`]] },
+  { h: 'Docs', links: [['Quickstart', `${DOCS}/getting-started/quickstart/`], ['CLI reference', `${DOCS}/reference/cli/`], ['Node setup', `${DOCS}/guides/remote-nodes/`], ['Architecture', `${DOCS}/concepts/architecture/`]] },
+  { h: 'Project', links: [['GitHub', GH], ['Releases', `${GH}/releases`], ['Issues', `${GH}/issues`], ['Authorized use', `${DOCS}/`]] },
 ];
 ---
 
@@ -97,13 +97,13 @@ const footer = [
         <svg width="22" height="22" viewBox="0 0 11 11" class="pixel" aria-hidden="true"><rect x="0" y="1" width="11" height="9" fill="currentColor"></rect><rect x="1" y="2" width="9" height="7" fill="var(--bg)"></rect><rect x="2" y="4" width="1" height="1" fill="currentColor"></rect><rect x="3" y="5" width="1" height="1" fill="currentColor"></rect><rect x="2" y="6" width="1" height="1" fill="currentColor"></rect><rect x="5" y="6" width="3" height="1" fill="currentColor"></rect></svg>RIFTOR
       </a>
       <nav class="links" aria-label="Main">
-        <a href="#control">Mission Control</a><a href="#crew">Features</a><a href="#fleet">Fleet</a><a href="#reports">Reports</a><a href="#faq">FAQ</a><a href={`${DOC}readme`}>Docs</a><a href={GH}>GitHub ↗</a>
+        <a href="#control">Mission Control</a><a href="#crew">Features</a><a href="#fleet">Fleet</a><a href="#reports">Reports</a><a href="#faq">FAQ</a><a href={`${DOCS}/`}>Docs</a><a href={GH}>GitHub ↗</a>
       </nav>
       <button class="theme px" type="button" data-theme-toggle aria-label="Switch light or dark theme">◐</button>
       <a href="#install" class="btn primary nav-cta">INSTALL</a>
       <details class="menu">
         <summary class="px">MENU</summary>
-        <nav aria-label="Mobile"><a href="#control">Mission Control</a><a href="#crew">Features</a><a href="#fleet">Fleet</a><a href="#reports">Reports</a><a href="#faq">FAQ</a><a href="#install">Install</a><a href={`${DOC}readme`}>Docs</a><a href={GH}>GitHub ↗</a></nav>
+        <nav aria-label="Mobile"><a href="#control">Mission Control</a><a href="#crew">Features</a><a href="#fleet">Fleet</a><a href="#reports">Reports</a><a href="#faq">FAQ</a><a href="#install">Install</a><a href={`${DOCS}/`}>Docs</a><a href={GH}>GitHub ↗</a></nav>
       </details>
     </div>
   </header>
@@ -240,7 +240,7 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
     <section id="integrations" class="wrap band">
       <div class="head"><h2 class="h2">Plays well with your kit.</h2><p>All optional. Keys stay in ~/.riftor/secrets.json on your machine and never appear in the API.</p></div>
       <div class="ints">{integrations.map((i) => <div class="box"><div class="px">{i.n}</div><div class="small muted">{i.d}</div></div>)}</div>
-      <p class="small" style="margin-top:18px"><a href={`${DOC}optional-integrations--secrets`} style="color:var(--amber)">Configure integrations →</a></p>
+      <p class="small" style="margin-top:18px"><a href={`${DOCS}/reference/configuration/`} style="color:var(--amber)">Configure integrations →</a></p>
     </section>
 
     <section id="faq" class="band panel">
