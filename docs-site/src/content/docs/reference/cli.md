@@ -3,7 +3,7 @@ title: CLI reference
 description: Every riftor command and flag.
 ---
 
-The `riftor` command starts the control plane and talks to a running one. Run `riftor --help` for the built-in summary and `riftor --version` for the version.
+The `riftor` command starts the control plane and talks to a running one. Run `riftor --help` for the built-in summary and `riftor --version` (or `riftor version`) for the version.
 
 Unknown flags are rejected with a usage message instead of being ignored.
 
@@ -25,7 +25,7 @@ Read-only commands never create `~/.riftor/config.json`. Only `riftor start` doe
 ## `riftor start`
 
 ```text
-riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
+riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
 ```
 
 Starts the control plane and prints the Mission Control URL with your token.
@@ -38,6 +38,9 @@ Starts the control plane and prints the Mission Control URL with your token.
 | `--serve` | Also publish HTTPS with `tailscale serve`. Implies `--tailscale`. |
 | `--data-dir <dir>` | Data directory. Default `~/.riftor`. |
 | `--no-open` | Do not open a browser. |
+| `--no-auto-update` | Skip the source-checkout update check and relaunch. Also disabled by `RIFTOR_AUTO_UPDATE=0`. |
+
+On a git source checkout, `start` checks the tracked upstream before boot, fast-forwards, installs dependencies, rebuilds, and relaunches itself so the new server code runs. A running control plane checks again every six hours and warns when a restart will apply an update; it does not hot-swap server code. Standalone installs skip this check.
 
 It warns if Tailscale is requested but not installed or not running, and still starts.
 
@@ -56,6 +59,8 @@ riftor update [--check] [--no-build] [--dir <path>]
 ```
 
 Updates a git source checkout of Riftor. It finds the checkout from the CLI location or the current directory, verifies the branch tracks an upstream and has no uncommitted tracked changes, fetches, fast-forwards, runs `bun install`, then `bun run build` to rebuild the extension bundle, server and Web UI. Restart `riftor start` afterwards.
+
+`riftor start` runs this same check automatically before boot (disable with `--no-auto-update` or `RIFTOR_AUTO_UPDATE=0`) and relaunches when it applies an update.
 
 | Flag | Meaning |
 | --- | --- |

@@ -71,6 +71,17 @@ function readPackageVersion(root: string, readFile: UpdateDeps["readFile"]): str
 }
 
 /**
+ * `RIFTOR_AUTO_UPDATE=0|false|off|no` disables the startup update check, for
+ * operators who pin a checkout or run offline. Unset means enabled.
+ */
+export function autoUpdateDisabledByEnv(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = (env.RIFTOR_AUTO_UPDATE ?? "").trim().toLowerCase();
+  return raw === "0" || raw === "false" || raw === "off" || raw === "no";
+}
+
+/**
  * Walks up from `startDir` to the nearest Riftor source checkout: a directory
  * with a `.git` entry and a root `package.json` whose name is `riftor`.
  */

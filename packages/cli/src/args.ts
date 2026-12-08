@@ -16,6 +16,7 @@ const BOOLEAN_FLAGS = new Set([
   "version",
   "check",
   "no-build",
+  "no-auto-update",
 ]);
 
 export function parseCliArgs(argv: string[]): ParsedFlags {

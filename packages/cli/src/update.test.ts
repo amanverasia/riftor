@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  autoUpdateDisabledByEnv,
   findSourceRoot,
   formatUpdateResult,
   resolveSourceRoot,
@@ -98,6 +99,21 @@ describe("findSourceRoot", () => {
 
   test("rejects an explicit --dir outside a checkout", () => {
     expect(() => resolveSourceRoot(dir, [])).toThrow(/Not a Riftor source checkout/);
+  });
+});
+
+describe("autoUpdateDisabledByEnv", () => {
+  test("is enabled by default and for truthy values", () => {
+    expect(autoUpdateDisabledByEnv({})).toBe(false);
+    expect(autoUpdateDisabledByEnv({ RIFTOR_AUTO_UPDATE: "1" })).toBe(false);
+    expect(autoUpdateDisabledByEnv({ RIFTOR_AUTO_UPDATE: "true" })).toBe(false);
+    expect(autoUpdateDisabledByEnv({ RIFTOR_AUTO_UPDATE: "yes" })).toBe(false);
+  });
+
+  test("accepts the documented opt-out values case-insensitively", () => {
+    for (const value of ["0", "false", "off", "no", " OFF "]) {
+      expect(autoUpdateDisabledByEnv({ RIFTOR_AUTO_UPDATE: value })).toBe(true);
+    }
   });
 });
 
