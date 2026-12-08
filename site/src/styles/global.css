@@ -100,7 +100,7 @@ h1, h2, h3 { margin: 0; }
 .term pre { margin: 0; font: inherit; white-space: pre; }
 
 .copy { position: relative; display: flex; align-items: center; gap: 12px; }
-.copy code { flex: 1; overflow-wrap: anywhere; font: inherit; }
+.copy code { flex: 1; font: inherit; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
 .copy button { font: 12px 'Silkscreen', monospace; color: var(--term-ink); background: transparent; border: 2px solid #3a3850; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
 .copy button:hover { border-color: #f5b942; color: #f5b942; }
 
