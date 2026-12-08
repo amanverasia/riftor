@@ -9,6 +9,7 @@ import {
   extractCaidoHosts,
   extractHostsFromCommand,
   isInfraHost,
+  isLoopbackHost,
   RECON_TASK_CHECKS,
   stripWildcardPrefix,
   type AgentRole,
@@ -254,7 +255,7 @@ export default function riftorExtension(pi: ExtensionApi) {
       if (scope) {
         const hosts = extractHostsFromCommand(cmd);
         for (const host of hosts) {
-          if (isInfraHost(host)) continue;
+          if (isInfraHost(host) || isLoopbackHost(host)) continue;
           const verdict = evaluateScopeHost(host, scope);
           if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
             const reason = `Blocked bash command: ${verdict.message}`;

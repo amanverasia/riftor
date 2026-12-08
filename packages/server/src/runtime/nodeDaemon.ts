@@ -310,6 +310,9 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       env: {
         ...process.env,
         ...spec.env,
+        // The remote host owns these regardless of what the control plane sent.
+        HOME: process.env.HOME,
+        PATH: process.env.PATH,
         RIFTOR_API_URL: httpUrl,
       },
       handlers: {

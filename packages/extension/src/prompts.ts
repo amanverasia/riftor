@@ -65,7 +65,12 @@ function hasUsableInterpreter(binaryPath: string): boolean {
   }
 }
 
+// Reading the first bytes of Go binaries to check their interpreter is disk-bound
+// (nuclei alone costs ~1.3s cold), and the host cannot change mid-process.
+let environmentBlockCache: string | null = null;
+
 export function detectLocalEnvironmentBlock(): string {
+  if (environmentBlockCache !== null) return environmentBlockCache;
   const host = osHostname().toLowerCase();
   let osRelease = "";
   try {
@@ -105,12 +110,13 @@ export function detectLocalEnvironmentBlock(): string {
     .filter(([, paths]) => paths.some((p) => existsSync(p) && hasUsableInterpreter(p)))
     .map(([name]) => name);
 
-  return [
+  environmentBlockCache = [
     `## Execution Host: ${osHostname()} (${process.platform}/${process.arch}${isKali ? " · Kali Linux" : ""})`,
     available.length > 0
       ? `- **Detected tools:** ${available.join(", ")} (run \`riftor_machines list\` to see verified tools across all connected nodes)`
       : `- **Detected tools:** standard curl/bash (run \`riftor_machines list\` to inspect connected Kali/node relays)`,
   ].join("\n");
+  return environmentBlockCache;
 }
 
 export function buildRiftorSystemPrompt(opts: {
