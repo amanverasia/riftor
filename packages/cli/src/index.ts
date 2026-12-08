@@ -162,7 +162,7 @@ async function cmdStart(flags: Record<string, string | boolean>) {
   console.log(`  Data Directory:  ${srv.config.dataDir}`);
   const telemetry = resolveTelemetryStatus({ dataDir: srv.config.dataDir }).status;
   if (telemetry.active) {
-    console.log("  Usage Data:      anonymous counts on · turn off in Settings or with DO_NOT_TRACK=1");
+    console.log("  Usage Data:      anonymous usage counts on (heartbeat + daily per-model totals) · turn off in Settings or with DO_NOT_TRACK=1");
   } else if (telemetry.reason === "disabled_by_env" || telemetry.reason === "disabled_by_setting") {
     console.log("  Usage Data:      off");
   }

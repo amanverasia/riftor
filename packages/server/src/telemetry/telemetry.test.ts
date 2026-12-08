@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,9 +12,10 @@ import {
   type TelemetryPreview,
   type TelemetryStatus,
 } from "@riftor/contracts";
+import { migrateSchema } from "../db/database.ts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
 import { buildHeartbeat } from "./heartbeat.ts";
-import { TelemetrySender, buildTelemetryPreview } from "./sender.ts";
+import { TelemetrySender, buildTelemetryPreview, type TelemetryStores } from "./sender.ts";
 import {
   INSTALL_ID_ROTATION_MS,
   detectInstallMethod,
@@ -220,7 +222,9 @@ describe("telemetry heartbeat payload", () => {
 
 describe("telemetry sender", () => {
   function fakeStores() {
-    return { listSessions: () => [], listMachines: () => [] } as unknown as Parameters<typeof buildHeartbeat>[0];
+    const db = new Database(":memory:");
+    migrateSchema(db);
+    return { listSessions: () => [], listMachines: () => [], db } as unknown as TelemetryStores;
   }
 
   test("posts a validated heartbeat to the endpoint when active", async () => {

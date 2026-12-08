@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   DEFAULT_TELEMETRY_ENDPOINT,
   TELEMETRY_INSTALL_ID_RE,
+  TELEMETRY_NOTICE_VERSION,
   type TelemetryInstallMethod,
   type TelemetryStatus,
 } from "@riftor/contracts";
@@ -16,6 +17,8 @@ export interface TelemetrySettingsFile {
   installId: string;
   installIdCreatedAt: string;
   noticeAcknowledgedAt?: string;
+  /** Which disclosure text the admin acknowledged; see TELEMETRY_NOTICE_VERSION. */
+  noticeAcknowledgedVersion?: number;
 }
 
 export type LoadedTelemetrySettings =
@@ -88,6 +91,9 @@ export function loadTelemetrySettings(dataDir: string, now: Date = new Date()): 
     installId: parsed.installId,
     installIdCreatedAt: parsed.installIdCreatedAt,
     ...(typeof parsed.noticeAcknowledgedAt === "string" ? { noticeAcknowledgedAt: parsed.noticeAcknowledgedAt } : {}),
+    ...(typeof parsed.noticeAcknowledgedVersion === "number" && Number.isInteger(parsed.noticeAcknowledgedVersion)
+      ? { noticeAcknowledgedVersion: parsed.noticeAcknowledgedVersion }
+      : {}),
   };
 
   if (now.getTime() - Date.parse(settings.installIdCreatedAt) >= INSTALL_ID_ROTATION_MS) {
@@ -117,7 +123,10 @@ export function updateTelemetrySettings(
     : { enabled: false, installId: newInstallId(), installIdCreatedAt: now.toISOString() };
   const next: TelemetrySettingsFile = { ...base };
   if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
-  if (patch.acknowledgeNotice === true) next.noticeAcknowledgedAt = now.toISOString();
+  if (patch.acknowledgeNotice === true) {
+    next.noticeAcknowledgedAt = now.toISOString();
+    next.noticeAcknowledgedVersion = TELEMETRY_NOTICE_VERSION;
+  }
   writeSettings(dataDir, next);
   return next;
 }
@@ -183,7 +192,7 @@ export function resolveTelemetryStatus(opts: {
   const base = {
     enabled: settings.enabled,
     endpoint,
-    noticeAcknowledged: Boolean(settings.noticeAcknowledgedAt),
+    noticeAcknowledged: (settings.noticeAcknowledgedVersion ?? 0) >= TELEMETRY_NOTICE_VERSION,
   };
   const envVar = telemetryEnvOptOut(env);
   if (envVar) return { status: { ...base, active: false, reason: "disabled_by_env", envVar }, settings };

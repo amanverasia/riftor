@@ -35,7 +35,7 @@ import { loadSecrets, saveSecrets, type EngagementWebhookOverride, type RiftorCo
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
 import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../db/findingDedup.ts";
 import type { RiftorStores } from "../db/stores.ts";
-import { seedSampleEngagement } from "../db/sampleEngagement.ts";
+import { SAMPLE_ENGAGEMENT_NAME, seedSampleEngagement } from "../db/sampleEngagement.ts";
 import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
 import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscale.ts";
 import { DEFAULT_WEBHOOK_EVENTS, VALID_WEBHOOK_EVENTS, type WebhookNotifier } from "../network/webhookNotifier.ts";
@@ -48,6 +48,7 @@ import { classifySessionError } from "../runtime/errorClassifier.ts";
 import { ReportRedactor } from "../security/redact.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
+import { recordReportGenerated } from "../telemetry/rollup.ts";
 import { buildTelemetryPreview } from "../telemetry/sender.ts";
 import { resolveTelemetryStatus, updateTelemetrySettings } from "../telemetry/settings.ts";
 import type { WsHub } from "./wsHub.ts";
@@ -781,6 +782,15 @@ export function createHttpHandler(deps: RouteDeps) {
             redacted,
             redactor,
           });
+          // Local per-day count for usage telemetry; skipped while telemetry is off
+          // and for the synthetic sample engagement.
+          if (eng.name !== SAMPLE_ENGAGEMENT_NAME && resolveTelemetryStatus({ dataDir: config.dataDir }).status.active) {
+            try {
+              recordReportGenerated(stores.db, format, redacted);
+            } catch {
+              // never fail an export over telemetry bookkeeping
+            }
+          }
           if (format === "pdf" && url.searchParams.get("raw") === "1") {
             const safeSlug = eng.slug.replace(/[^a-zA-Z0-9._-]/g, "-") || "engagement";
             return new Response(Buffer.from(content, "ascii"), {

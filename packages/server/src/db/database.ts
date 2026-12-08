@@ -235,6 +235,20 @@ export function migrateSchema(db: Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_activity_engagement_created
       ON activity_events (engagement_id, created_at DESC);
+
+    -- Usage telemetry (issue #59): local per-day counters for facts not otherwise
+    -- stored (report generations), and sender bookkeeping kept out of telemetry.json
+    -- so the sender never rewrites an admin's opt-out.
+    CREATE TABLE IF NOT EXISTS telemetry_counters (
+      day TEXT NOT NULL,
+      key TEXT NOT NULL,
+      count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, key)
+    );
+    CREATE TABLE IF NOT EXISTS telemetry_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
 
   const sessionCols = db.query("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;

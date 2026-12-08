@@ -6,6 +6,8 @@ import { apiFetch } from "../api.ts";
 const SENT = [
   "Riftor version, OS and CPU type, install method",
   "How many agent sessions are running and remote nodes are online (in ranges like 2–5)",
+  "Once a day, per runtime and model: sessions started and settled, their cost, agent findings logged, and how many reviews were approved, rejected or sent back",
+  "Once a day: how many reports were generated, by format and redacted or not",
   "A random install id that is replaced every 30 days",
 ];
 
@@ -155,13 +157,24 @@ export function TelemetrySettingsSection({ canEdit }: { canEdit: boolean }) {
           Show exactly what's sent
         </button>
         {showPreview && preview && (
-          <div className="mt-2 space-y-1">
-            <p className="text-[11px] text-ink-muted">
-              Next heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs:
-            </p>
-            <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
-              {JSON.stringify(preview.heartbeat, null, 2)}
-            </pre>
+          <div className="mt-2 space-y-3">
+            <div className="space-y-1">
+              <p className="text-[11px] text-ink-muted">
+                Heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs:
+              </p>
+              <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
+                {JSON.stringify(preview.heartbeat, null, 2)}
+              </pre>
+            </div>
+            <div className="space-y-1">
+              <p className="text-[11px] text-ink-muted">
+                Daily summary for {preview.rollup.day} (UTC), sent once after the day ends. Sample engagements and
+                manual findings are left out; custom model names become <code>other</code>:
+              </p>
+              <pre className="max-h-80 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
+                {JSON.stringify(preview.rollup, null, 2)}
+              </pre>
+            </div>
           </div>
         )}
       </div>
@@ -205,7 +218,8 @@ export function TelemetryNoticeBanner({ isAdmin, onOpenSettings }: { isAdmin: bo
       className="flex flex-wrap items-center justify-between gap-2 border-b border-info/30 bg-info-surface px-4 py-2 text-xs text-info"
     >
       <span className="min-w-0 break-words">
-        Riftor sends anonymous usage counts (version, OS, running sessions). No targets, findings or engagement data.
+        Riftor sends anonymous usage counts: version, OS, running sessions, and daily per-model totals such as how many
+        agent findings were approved. No targets, finding text or engagement data.
       </span>
       <span className="flex shrink-0 items-center gap-2">
         <button
