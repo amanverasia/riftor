@@ -971,6 +971,15 @@ export class SessionManager {
             this.applySessionStats(sessionId, res.data);
           })
           .catch(() => {});
+      } else if (rt?.kind === "remote_node" && rt.machineId && this.nodeHub) {
+        void this.nodeHub
+          .getRemoteSessionStats(rt.machineId, sessionId)
+          .then((data) => {
+            const currentRt = this.runtimes.get(sessionId);
+            if (currentRt && currentRt !== rt) return;
+            this.applySessionStats(sessionId, data);
+          })
+          .catch(() => {});
       }
       return;
     }
