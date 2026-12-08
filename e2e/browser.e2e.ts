@@ -37,7 +37,15 @@ test.describe("Unified Browser Harness E2E", () => {
     page,
     browser,
   }) => {
-    // 1. Desktop Operator
+    // 1. Desktop Operator (also verify BrowserView does not enter a re-render/fetch loop)
+    let statusRequests = 0;
+    const onRequest = (req: { method: () => string; url: () => string }) => {
+      if (req.method() === "GET" && new URL(req.url()).pathname === "/api/browser/status") {
+        statusRequests += 1;
+      }
+    };
+    page.on("request", onRequest);
+
     await page.goto(`${server.url}/?eng=${encodeURIComponent(server.engagementId)}#token=${encodeURIComponent(server.operatorToken)}`);
     await page.locator("aside nav").getByRole("button", { name: /^Browser/ }).click();
 
@@ -47,6 +55,10 @@ test.describe("Unified Browser Harness E2E", () => {
     await expect(page.getByText("Interactive Login Sessions", { exact: true })).toBeVisible();
     await expect(page.getByText("Auth Profiles (storageState)", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Launch Interactive Browser" })).toBeVisible();
+
+    await page.waitForTimeout(1500);
+    expect(statusRequests).toBeLessThanOrEqual(3);
+    page.off("request", onRequest);
 
     await expect.poll(() => readThemeVars(page)).toEqual({
       dark: false,

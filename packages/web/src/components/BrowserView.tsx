@@ -37,6 +37,7 @@ interface Props {
   initialContextId?: string | null;
   onStatusesChange: (statuses: BrowserRuntimeStatus[]) => void;
   onContextUpserted: (ctx: BrowserContextSummary) => void;
+  onContextsReplaced: (engagementId: string, contexts: BrowserContextSummary[]) => void;
   onContextClosed: (contextId: string) => void;
   onEvidenceCreated?: (ev: Evidence) => void;
 }
@@ -76,9 +77,25 @@ export function BrowserView({
   initialContextId,
   onStatusesChange,
   onContextUpserted,
+  onContextsReplaced,
   onContextClosed,
   onEvidenceCreated,
 }: Props) {
+  const callbacksRef = useRef({
+    onStatusesChange,
+    onContextUpserted,
+    onContextsReplaced,
+    onContextClosed,
+    onEvidenceCreated,
+  });
+  callbacksRef.current = {
+    onStatusesChange,
+    onContextUpserted,
+    onContextsReplaced,
+    onContextClosed,
+    onEvidenceCreated,
+  };
+
   const eligibleMachines = useMemo(
     () => machines.filter((m) => m.kind === "local" || m.kind === "remote_daemon"),
     [machines],
@@ -159,15 +176,13 @@ export function BrowserView({
         apiFetch<{ contexts: BrowserContextSummary[] }>(`/api/engagements/${engagement.id}/browser/contexts`),
         apiFetch<{ profiles: BrowserProfileMeta[] }>(`/api/engagements/${engagement.id}/browser/profiles`),
       ]);
-      onStatusesChange(statusRes.statuses);
-      for (const c of ctxRes.contexts) {
-        onContextUpserted(c);
-      }
+      callbacksRef.current.onStatusesChange(statusRes.statuses);
+      callbacksRef.current.onContextsReplaced(engagement.id, ctxRes.contexts);
       setProfiles(profRes.profiles);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
-  }, [engagement.id, onStatusesChange, onContextUpserted]);
+  }, [engagement.id]);
 
   useEffect(() => {
     void refreshStatusAndLists();
@@ -179,7 +194,7 @@ export function BrowserView({
         const res = await apiFetch<{ context: BrowserContextSummary; frame: BrowserFramePayload | null }>(
           `/api/engagements/${engagement.id}/browser/contexts/${encodeURIComponent(contextId)}/frame?format=json`,
         );
-        onContextUpserted(res.context);
+        callbacksRef.current.onContextUpserted(res.context);
         if (res.frame) {
           setFrame(res.frame);
         }
@@ -187,11 +202,14 @@ export function BrowserView({
         // context may have closed concurrently
       }
     },
-    [engagement.id, onContextUpserted],
+    [engagement.id],
   );
 
   useEffect(() => {
     setFrame(null);
+  }, [activeContext?.contextId]);
+
+  useEffect(() => {
     if (!activeContext || mirrorPaused) return;
     void fetchLiveFrame(activeContext.contextId);
     const id = setInterval(() => {

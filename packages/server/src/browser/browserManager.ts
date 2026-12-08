@@ -1296,6 +1296,11 @@ export class BrowserManager {
       ctx.initScriptId = undefined;
     }
 
+    await cdp.send("Storage.clearCookies", { browserContextId: ctx.browserContextId });
+    await cdp
+      .send("Runtime.evaluate", { expression: "try { window.localStorage.clear(); } catch {}" }, ctx.cdpSessionId)
+      .catch(() => {});
+
     if (Array.isArray(state.cookies) && state.cookies.length > 0) {
       const cookies = state.cookies.map((c) => ({
         name: c.name,
@@ -1327,16 +1332,23 @@ export class BrowserManager {
     }
 
     if (Object.keys(originMap).length > 0) {
+      const seedKey = `__riftor_profile_seed_${randomUUID().slice(0, 8)}`;
       const source = `(() => {
         try {
           const map = ${JSON.stringify(originMap)};
-          const entries = map[window.location.origin];
+          const origin = window.location.origin;
+          if (!Object.prototype.hasOwnProperty.call(map, origin)) return;
+          const seedKey = ${JSON.stringify(seedKey)};
+          if (window.sessionStorage.getItem(seedKey)) return;
+          const entries = map[origin];
           if (!Array.isArray(entries)) return;
+          window.localStorage.clear();
           for (const kv of entries) {
             if (kv && typeof kv.name === "string" && typeof kv.value === "string") {
               window.localStorage.setItem(kv.name, kv.value);
             }
           }
+          window.sessionStorage.setItem(seedKey, "1");
         } catch {}
       })();`;
       const added = await cdp.send<{ identifier?: string }>(

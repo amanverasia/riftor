@@ -134,15 +134,20 @@ export class BrowserHub {
     }
     this.frames.set(frame.contextId, frame);
     if (existing) {
+      const nextUrl = frame.url || existing.url;
+      const nextTitle = frame.title || existing.title;
+      const changed = !existing.hasFrame || existing.url !== nextUrl || existing.title !== nextTitle;
       const updated: BrowserContextSummary = {
         ...existing,
         hasFrame: true,
-        url: frame.url || existing.url,
-        title: frame.title || existing.title,
+        url: nextUrl,
+        title: nextTitle,
         lastActivityAt: frame.capturedAt,
       };
       this.contexts.set(frame.contextId, updated);
-      this.wsHub.broadcast({ type: "browser.context.updated", context: updated });
+      if (changed) {
+        this.wsHub.broadcast({ type: "browser.context.updated", context: updated });
+      }
     }
   }
 

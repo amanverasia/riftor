@@ -242,6 +242,7 @@ function createMockCdpServer() {
   const createdContexts: string[] = [];
   const disposedContexts: string[] = [];
   const setCookiesCalls: Array<Record<string, unknown>> = [];
+  const storageOps: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
   let ctxCounter = 0;
   let targetCounter = 0;
   let sessionCounter = 0;
@@ -313,6 +314,9 @@ function createMockCdpServer() {
           const ses = msg.sessionId ?? "";
           const state = pageState.get(ses) ?? { url: "about:blank", title: "", cookies: [] };
           const expr = String(msg.params?.expression ?? "");
+          if (expr.includes("window.localStorage.clear()")) {
+            storageOps.push({ method: "Runtime.evaluate:localStorageClear", params: msg.params, sessionId: msg.sessionId });
+          }
           if (expr.includes("textExcerpt")) {
             ws.send(
               JSON.stringify({
@@ -361,9 +365,24 @@ function createMockCdpServer() {
           ws.send(JSON.stringify({ id: msg.id, result: { data: fakeJpeg } }));
           return;
         }
+        if (msg.method === "Storage.clearCookies") {
+          storageOps.push({ method: "Storage.clearCookies", params: msg.params, sessionId: msg.sessionId });
+          ws.send(JSON.stringify({ id: msg.id, result: {} }));
+          return;
+        }
         if (msg.method === "Storage.setCookies") {
           setCookiesCalls.push(msg.params ?? {});
+          storageOps.push({ method: "Storage.setCookies", params: msg.params, sessionId: msg.sessionId });
           ws.send(JSON.stringify({ id: msg.id, result: {} }));
+          return;
+        }
+        if (msg.method === "Page.addScriptToEvaluateOnNewDocument") {
+          storageOps.push({
+            method: "Page.addScriptToEvaluateOnNewDocument",
+            params: msg.params,
+            sessionId: msg.sessionId,
+          });
+          ws.send(JSON.stringify({ id: msg.id, result: { identifier: `init_${storageOps.length}` } }));
           return;
         }
         if (msg.method === "Storage.getCookies") {
@@ -391,6 +410,7 @@ function createMockCdpServer() {
     createdContexts,
     disposedContexts,
     setCookiesCalls,
+    storageOps,
     emitPausedRequest(sessionId: string, requestId: string, url: string, resourceType: string) {
       server.publish("all", "");
       void sessionId;
@@ -683,5 +703,85 @@ describe("BrowserManager", () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(processKills).toBe(1);
     expect(mgr.getStatus().warmProcessRunning).toBe(false);
+  });
+
+  test("applyStorageState clears prior cookies and localStorage before applying the next profile", async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), "riftor-bm-profile-switch-"));
+    mockCdp = createMockCdpServer();
+    const exitListeners: Array<() => void> = [];
+
+    mgr = new BrowserManager({
+      machineId: "mch_local",
+      runtimeDir: join(tmpDir, "runtime"),
+      discoverRuntime: () => ({
+        found: true,
+        source: "managed",
+        executablePath: "/mock/chrome-headless-shell",
+        canInstall: true,
+      }),
+      launchProcess: async () => ({
+        wsUrl: mockCdp!.wsUrl,
+        kill: () => {
+          for (const cb of exitListeners.splice(0)) cb();
+        },
+        onExit: (cb) => exitListeners.push(cb),
+      }),
+    });
+
+    const ctx = await mgr.openContext({
+      engagementId: "eng_1",
+      scope: TEST_SCOPE,
+      kind: "interactive",
+      label: "Profile Switch",
+    });
+
+    // Apply admin profile first
+    await mgr.applyStorageState(
+      ctx.contextId,
+      {
+        cookies: [{ name: "role", value: "admin", domain: "app.acme.test", path: "/" }],
+        origins: [{ origin: "https://app.acme.test", localStorage: [{ name: "token", value: "adm_1" }] }],
+      },
+      "admin",
+    );
+
+    const adminOps = mockCdp.storageOps.map((op) => op.method);
+    const firstClearIdx = adminOps.indexOf("Storage.clearCookies");
+    const firstSetIdx = adminOps.indexOf("Storage.setCookies");
+    expect(firstClearIdx).toBeGreaterThanOrEqual(0);
+    expect(firstSetIdx).toBeGreaterThan(firstClearIdx);
+    expect(mockCdp.storageOps[firstClearIdx]?.params).toEqual({ browserContextId: "bc_1" });
+    expect(adminOps).toContain("Page.addScriptToEvaluateOnNewDocument");
+
+    const scriptSource = String(
+      mockCdp.storageOps.find((op) => op.method === "Page.addScriptToEvaluateOnNewDocument")?.params?.source ?? "",
+    );
+    expect(scriptSource).toContain("sessionStorage.getItem");
+    expect(scriptSource).toContain("Object.prototype.hasOwnProperty.call");
+
+    // Switch to user-b profile and verify cookies are cleared before setting user-b cookies
+    mockCdp.storageOps.length = 0;
+    const updatedUserB = await mgr.applyStorageState(
+      ctx.contextId,
+      {
+        cookies: [{ name: "role", value: "user-b", domain: "app.acme.test", path: "/" }],
+        origins: [{ origin: "https://app.acme.test", localStorage: [{ name: "token", value: "usr_2" }] }],
+      },
+      "user-b",
+    );
+    expect(updatedUserB.profileName).toBe("user-b");
+    const userBOps = mockCdp.storageOps.map((op) => op.method);
+    expect(userBOps[0]).toBe("Storage.clearCookies");
+    expect(userBOps[1]).toBe("Runtime.evaluate:localStorageClear");
+    expect(userBOps[2]).toBe("Storage.setCookies");
+
+    // Switch to an empty unauthenticated storageState -> clears cookies & localStorage with no setCookies call
+    mockCdp.storageOps.length = 0;
+    const cleared = await mgr.applyStorageState(ctx.contextId, { cookies: [], origins: [] }, "unauthenticated");
+    expect(cleared.profileName).toBe("unauthenticated");
+    expect(mockCdp.storageOps.map((op) => op.method)).toEqual([
+      "Storage.clearCookies",
+      "Runtime.evaluate:localStorageClear",
+    ]);
   });
 });

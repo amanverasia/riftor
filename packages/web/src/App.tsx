@@ -9,6 +9,7 @@ import type {
   BrowserRuntimeStatus,
   Engagement,
   EngagementSnapshot,
+  Evidence,
   Machine,
   NoiseProfile,
   ScopeMode,
@@ -226,6 +227,35 @@ export function App() {
         setSnapshotLoading(false);
       }
     }
+  }, []);
+
+  const handleBrowserContextUpserted = useCallback((ctx: BrowserContextSummary) => {
+    setBrowserContexts((prev) => {
+      const exists = prev.some((c) => c.contextId === ctx.contextId);
+      return exists ? prev.map((c) => (c.contextId === ctx.contextId ? ctx : c)) : [ctx, ...prev];
+    });
+  }, []);
+
+  const handleBrowserContextsReplaced = useCallback(
+    (engId: string, nextContexts: BrowserContextSummary[]) => {
+      setBrowserContexts((prev) => [...prev.filter((c) => c.engagementId !== engId), ...nextContexts]);
+    },
+    [],
+  );
+
+  const handleBrowserContextClosed = useCallback((cid: string) => {
+    setBrowserContexts((prev) => prev.filter((c) => c.contextId !== cid));
+  }, []);
+
+  const handleBrowserEvidenceCreated = useCallback((ev: Evidence) => {
+    setSnapshot((prev) =>
+      prev && prev.engagement.id === ev.engagementId
+        ? {
+            ...prev,
+            evidence: prev.evidence.some((x) => x.id === ev.id) ? prev.evidence : [...prev.evidence, ev],
+          }
+        : prev,
+    );
   }, []);
 
   const loadInitialState = useCallback(async () => {
@@ -1270,29 +1300,10 @@ export function App() {
                   readOnly={isReadOnly}
                   initialContextId={browserInitialContextId}
                   onStatusesChange={setBrowserStatuses}
-                  onContextUpserted={(ctx) =>
-                    setBrowserContexts((prev) => {
-                      const exists = prev.some((c) => c.contextId === ctx.contextId);
-                      return exists
-                        ? prev.map((c) => (c.contextId === ctx.contextId ? ctx : c))
-                        : [ctx, ...prev];
-                    })
-                  }
-                  onContextClosed={(cid) =>
-                    setBrowserContexts((prev) => prev.filter((c) => c.contextId !== cid))
-                  }
-                  onEvidenceCreated={(ev) =>
-                    setSnapshot((prev) =>
-                      prev && prev.engagement.id === ev.engagementId
-                        ? {
-                            ...prev,
-                            evidence: prev.evidence.some((x) => x.id === ev.id)
-                              ? prev.evidence
-                              : [...prev.evidence, ev],
-                          }
-                        : prev,
-                    )
-                  }
+                  onContextUpserted={handleBrowserContextUpserted}
+                  onContextsReplaced={handleBrowserContextsReplaced}
+                  onContextClosed={handleBrowserContextClosed}
+                  onEvidenceCreated={handleBrowserEvidenceCreated}
                 />
               )}
               {activeTab === "activity" && (
