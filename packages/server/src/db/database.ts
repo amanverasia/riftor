@@ -112,6 +112,16 @@ export function migrateSchema(db: Database): void {
       created_at TEXT NOT NULL
     );
 
+    -- Anchored tip of each engagement's evidence hash chain (issue #70). Kept
+    -- outside the evidence table so deleting/truncating the newest receipts
+    -- still leaves the expected tip hash and row count behind for verification.
+    CREATE TABLE IF NOT EXISTS evidence_chain_anchors (
+      engagement_id TEXT PRIMARY KEY REFERENCES engagements(id) ON DELETE CASCADE,
+      tip_hash TEXT NOT NULL,
+      evidence_count INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS methodology_items (
       id TEXT PRIMARY KEY,
       engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,

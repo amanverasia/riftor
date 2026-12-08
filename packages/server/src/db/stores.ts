@@ -75,6 +75,25 @@ function parseJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+/** Anchored tip of an engagement's evidence hash chain (issue #70). */
+export interface EvidenceChainAnchor {
+  engagementId: string;
+  tipHash: string;
+  count: number;
+  updatedAt: string;
+}
+
+/**
+ * Hash one evidence receipt into the per-engagement chain.
+ *
+ * `hashVersion` 1 (or NULL, for rows written before versioning) hashes only the
+ * legacy 14-element tuple. That tuple deliberately does NOT cover provenance
+ * (`createdBySessionId`, `machineId`, `source`) or `hashVersion` itself: legacy
+ * rows keep verifying unchanged, but those fields on a v1 row are
+ * unauthenticated and may be attached or edited without breaking the chain.
+ * Version 2 rows append the hash version and provenance to the tuple.
+ * Never change the v1 tuple; add a new version instead.
+ */
 export function computeEvidenceSha256(
   prevHash: string,
   ev: {
@@ -751,78 +770,148 @@ export class RiftorStores {
       source?: EvidenceSource;
     },
   ): Evidence {
-    const last = this.db
-      .query("SELECT sha256 FROM evidence WHERE engagement_id = ? ORDER BY rowid DESC LIMIT 1")
-      .get(engagementId) as { sha256: string } | null;
-    const prevHash = last?.sha256 ?? "GENESIS";
     const id = `ev_${randomUUID().slice(0, 8)}`;
     const createdAt = nowIso();
     const rawResponse = input.rawResponse ?? input.content;
-    const payload = {
-      id,
-      engagementId,
-      findingId: input.findingId,
-      assetId: input.assetId,
-      kind: input.kind,
-      title: input.title,
-      filename: input.filename,
-      filePath: input.filePath,
-      caidoRequestId: input.caidoRequestId,
-      rawRequest: input.rawRequest,
-      rawResponse,
-      curlCommand: input.curlCommand,
-      createdBySessionId: input.createdBySessionId,
-      machineId: input.machineId,
-      source: input.source,
-      hashVersion: 2 as const,
-      createdAt,
-    };
-    const sha256 = computeEvidenceSha256(prevHash, payload);
 
-    this.db
-      .query(
-        `INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, raw_request, raw_response, curl_command, sha256, prev_hash, created_at, created_by_session_id, machine_id, source, hash_version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
+    // Receipt, finding link and anchored tip move together or not at all.
+    this.db.exec("SAVEPOINT add_evidence");
+    try {
+      const last = this.db
+        .query("SELECT sha256 FROM evidence WHERE engagement_id = ? ORDER BY rowid DESC LIMIT 1")
+        .get(engagementId) as { sha256: string } | null;
+      const prevHash = last?.sha256 ?? "GENESIS";
+      const payload = {
         id,
         engagementId,
-        input.findingId ?? null,
-        input.assetId ?? null,
-        input.kind,
-        input.title,
-        input.filename ?? null,
-        input.filePath ?? null,
-        input.caidoRequestId ?? null,
-        input.rawRequest ?? null,
-        rawResponse ?? null,
-        input.curlCommand ?? null,
-        sha256,
-        prevHash,
+        findingId: input.findingId,
+        assetId: input.assetId,
+        kind: input.kind,
+        title: input.title,
+        filename: input.filename,
+        filePath: input.filePath,
+        caidoRequestId: input.caidoRequestId,
+        rawRequest: input.rawRequest,
+        rawResponse,
+        curlCommand: input.curlCommand,
+        createdBySessionId: input.createdBySessionId,
+        machineId: input.machineId,
+        source: input.source,
+        hashVersion: 2 as const,
         createdAt,
-        payload.createdBySessionId ?? null,
-        payload.machineId ?? null,
-        payload.source ?? null,
-        payload.hashVersion,
-      );
+      };
+      const sha256 = computeEvidenceSha256(prevHash, payload);
 
-    if (input.findingId) {
-      const fRow = this.db.query("SELECT evidence_ids_json FROM findings WHERE id = ?").get(input.findingId) as {
-        evidence_ids_json: string;
-      } | null;
-      if (fRow) {
-        const list = parseJson<string[]>(fRow.evidence_ids_json, []);
-        if (!list.includes(id)) {
-          list.push(id);
-          this.db
-            .query("UPDATE findings SET evidence_ids_json = ?, updated_at = ? WHERE id = ?")
-            .run(JSON.stringify(list), nowIso(), input.findingId);
+      this.db
+        .query(
+          `INSERT INTO evidence (id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, raw_request, raw_response, curl_command, sha256, prev_hash, created_at, created_by_session_id, machine_id, source, hash_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          engagementId,
+          input.findingId ?? null,
+          input.assetId ?? null,
+          input.kind,
+          input.title,
+          input.filename ?? null,
+          input.filePath ?? null,
+          input.caidoRequestId ?? null,
+          input.rawRequest ?? null,
+          rawResponse ?? null,
+          input.curlCommand ?? null,
+          sha256,
+          prevHash,
+          createdAt,
+          payload.createdBySessionId ?? null,
+          payload.machineId ?? null,
+          payload.source ?? null,
+          payload.hashVersion,
+        );
+
+      if (input.findingId) {
+        const fRow = this.db.query("SELECT evidence_ids_json FROM findings WHERE id = ?").get(input.findingId) as {
+          evidence_ids_json: string;
+        } | null;
+        if (fRow) {
+          const list = parseJson<string[]>(fRow.evidence_ids_json, []);
+          if (!list.includes(id)) {
+            list.push(id);
+            this.db
+              .query("UPDATE findings SET evidence_ids_json = ?, updated_at = ? WHERE id = ?")
+              .run(JSON.stringify(list), nowIso(), input.findingId);
+          }
         }
       }
+
+      this.advanceEvidenceAnchor(engagementId, sha256, createdAt);
+
+      this.db.exec("RELEASE add_evidence");
+    } catch (err) {
+      this.db.exec("ROLLBACK TO add_evidence");
+      this.db.exec("RELEASE add_evidence");
+      throw err;
     }
 
     const row = this.db.query("SELECT * FROM evidence WHERE id = ?").get(id) as Record<string, unknown>;
     return this.mapEvidence(row);
+  }
+
+  // ─── Evidence chain anchor (issue #70) ───────────────────────────────────
+
+  /**
+   * Read the anchored tip for an engagement's evidence chain, if one exists.
+   * Rows written before this table existed (or imported by older builds) have
+   * no anchor until the first verification bootstraps one.
+   */
+  getEvidenceAnchor(engagementId: string): EvidenceChainAnchor | null {
+    const row = this.db
+      .query("SELECT tip_hash, evidence_count, updated_at FROM evidence_chain_anchors WHERE engagement_id = ?")
+      .get(engagementId) as { tip_hash: string; evidence_count: number; updated_at: string } | null;
+    return row
+      ? { engagementId, tipHash: String(row.tip_hash), count: Number(row.evidence_count), updatedAt: String(row.updated_at) }
+      : null;
+  }
+
+  /**
+   * Write (or replace) the anchored tip. Used by verification bootstrap and by
+   * archive import, which rebuilds the anchor from the imported receipts.
+   */
+  setEvidenceAnchor(engagementId: string, tipHash: string, count: number): void {
+    this.db
+      .query(
+        `INSERT INTO evidence_chain_anchors (engagement_id, tip_hash, evidence_count, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(engagement_id) DO UPDATE SET
+           tip_hash = excluded.tip_hash,
+           evidence_count = excluded.evidence_count,
+           updated_at = excluded.updated_at`,
+      )
+      .run(engagementId, tipHash, count, nowIso());
+  }
+
+  /**
+   * Advance the anchor after appending a receipt. When no anchor exists yet
+   * (legacy engagement), bootstrap it from every row visible now so the whole
+   * existing chain is covered. An already-stale anchor is only advanced by one,
+   * never re-derived from the visible rows, so truncation stays detectable.
+   */
+  private advanceEvidenceAnchor(engagementId: string, tipHash: string, updatedAt: string): void {
+    const anchor = this.getEvidenceAnchor(engagementId);
+    if (anchor) {
+      this.db
+        .query(
+          "UPDATE evidence_chain_anchors SET tip_hash = ?, evidence_count = evidence_count + 1, updated_at = ? WHERE engagement_id = ?",
+        )
+        .run(tipHash, updatedAt, engagementId);
+      return;
+    }
+    const row = this.db
+      .query("SELECT COUNT(*) AS total FROM evidence WHERE engagement_id = ?")
+      .get(engagementId) as { total: number };
+    this.db
+      .query("INSERT INTO evidence_chain_anchors (engagement_id, tip_hash, evidence_count, updated_at) VALUES (?, ?, ?, ?)")
+      .run(engagementId, tipHash, Number(row.total), updatedAt);
   }
 
   verifyEvidenceChain(engagementId: string): { valid: boolean; count: number; brokenAtId?: string } {
@@ -837,6 +926,19 @@ export class RiftorStores {
         return { valid: false, count: list.length, brokenAtId: ev.id };
       }
       expectedPrev = ev.sha256;
+    }
+
+    const anchor = this.getEvidenceAnchor(engagementId);
+    if (!anchor) {
+      // Backwards-compatible bootstrap (issue #70): on the first verification
+      // after migration, anchor the chain as it exists now. Truncation that
+      // happened before this point cannot be detected retroactively, but every
+      // later append and verification is checked against the stored tip.
+      this.setEvidenceAnchor(engagementId, expectedPrev, list.length);
+      return { valid: true, count: list.length };
+    }
+    if (anchor.tipHash !== expectedPrev || anchor.count !== list.length) {
+      return { valid: false, count: list.length, brokenAtId: list[list.length - 1]?.id };
     }
     return { valid: true, count: list.length };
   }
@@ -1628,8 +1730,11 @@ export class RiftorStores {
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
     const tokenPrefix = rawToken.slice(0, 12);
     const createdAt = nowIso();
+    if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
+      throw new Error("expiresInHours must be a positive number");
+    }
     const expiresAt =
-      input.expiresInHours && input.expiresInHours > 0
+      input.expiresInHours
         ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
         : null;
 
@@ -1717,8 +1822,11 @@ export class RiftorStores {
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
     const tokenPrefix = rawToken.slice(0, 12);
     const createdAt = nowIso();
+    if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
+      throw new Error("expiresInHours must be a positive number");
+    }
     const expiresAt =
-      input.expiresInHours && input.expiresInHours > 0
+      input.expiresInHours
         ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
         : null;
 
