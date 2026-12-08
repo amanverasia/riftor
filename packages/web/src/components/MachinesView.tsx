@@ -47,6 +47,9 @@ export function MachinesView({
   const [pendingRemove, setPendingRemove] = useState<Machine | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [pendingRevokeToken, setPendingRevokeToken] = useState<NodeJoinTokenRecord | null>(null);
+  const [revokeTokenBusy, setRevokeTokenBusy] = useState(false);
+  const [revokeTokenError, setRevokeTokenError] = useState<string | null>(null);
 
   // Node relay token onboarding
   const [nodeTokens, setNodeTokens] = useState<NodeJoinTokenRecord[]>([]);
@@ -112,10 +115,19 @@ export function MachinesView({
   }
 
   async function revokeNodeToken(id: string) {
-    await apiFetch(`/api/nodes/tokens/${id}`, { method: "DELETE" });
-    setNodeTokens((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, revokedAt: new Date().toISOString() } : t)),
-    );
+    setRevokeTokenBusy(true);
+    setRevokeTokenError(null);
+    try {
+      await apiFetch(`/api/nodes/tokens/${id}`, { method: "DELETE" });
+      setNodeTokens((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, revokedAt: new Date().toISOString() } : t)),
+      );
+      setPendingRevokeToken(null);
+    } catch (err) {
+      setRevokeTokenError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRevokeTokenBusy(false);
+    }
   }
 
   async function probe(id: string) {
@@ -255,7 +267,11 @@ export function MachinesView({
                 </div>
                 {!t.revokedAt && (
                   <button
-                    onClick={() => revokeNodeToken(t.id)}
+                    type="button"
+                    onClick={() => {
+                      setRevokeTokenError(null);
+                      setPendingRevokeToken(t);
+                    }}
                     className="rounded border border-danger/30 px-2 py-0.5 text-[10px] font-medium text-danger hover:bg-danger-surface"
                   >
                     Revoke
@@ -580,6 +596,27 @@ export function MachinesView({
         }}
         onConfirm={() => {
           if (pendingRemove) void removeMachine(pendingRemove.id);
+        }}
+      />
+
+      <ConfirmDialog
+        open={pendingRevokeToken !== null}
+        title={pendingRevokeToken ? `Revoke node join token "${pendingRevokeToken.label}"?` : "Revoke node join token?"}
+        message={
+          pendingRevokeToken
+            ? `Token ${pendingRevokeToken.tokenPrefix}… will be revoked immediately and any node joined with it will be disconnected. This cannot be undone; generate a new join token if you need to re-enroll the node.`
+            : ""
+        }
+        confirmLabel="Revoke token"
+        busy={revokeTokenBusy}
+        error={revokeTokenError}
+        onCancel={() => {
+          if (revokeTokenBusy) return;
+          setPendingRevokeToken(null);
+          setRevokeTokenError(null);
+        }}
+        onConfirm={() => {
+          if (pendingRevokeToken) void revokeNodeToken(pendingRevokeToken.id);
         }}
       />
     </div>
