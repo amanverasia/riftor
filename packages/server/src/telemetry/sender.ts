@@ -16,7 +16,9 @@ import {
 } from "./rollup.ts";
 import { detectInstallMethod, isReleaseBuild, resolveTelemetryStatus } from "./settings.ts";
 
-export const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
+export const HEARTBEAT_INTERVAL_MS = 15 * 60 * 1000;
+/** Upper bound on a server-requested heartbeat interval. */
+export const MAX_HEARTBEAT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const FIRST_HEARTBEAT_DELAY_MS = 30 * 1000;
 const SEND_TIMEOUT_MS = 5000;
 /** Failed rollup sends are retried at most this often. */
@@ -73,7 +75,8 @@ export class TelemetrySender {
   private readonly release: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
-
+  /** Interval requested by the ingest server; it can only slow heartbeats down. */
+  private serverIntervalMs = 0;
   constructor(private readonly opts: TelemetrySenderOptions) {
     this.env = opts.env ?? process.env;
     this.release = opts.release ?? isReleaseBuild(this.env);
@@ -96,24 +99,28 @@ export class TelemetrySender {
   private schedule(delayMs: number): void {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
-      void this.tick().finally(() => this.schedule(this.opts.intervalMs ?? HEARTBEAT_INTERVAL_MS));
+      void this.tick().finally(() => this.schedule(this.nextIntervalMs()));
     }, delayMs);
     const t = this.timer as { unref?: () => void };
     t.unref?.();
+  }
+
+  /** The base interval, stretched (never shortened) by what the server asked for. */
+  nextIntervalMs(): number {
+    return Math.max(this.opts.intervalMs ?? HEARTBEAT_INTERVAL_MS, this.serverIntervalMs);
   }
 
   private currentStatus() {
     return resolveTelemetryStatus({ dataDir: this.opts.dataDir, env: this.env, release: this.release, now: this.now() });
   }
 
-  private async post(path: string, endpoint: string, body: unknown): Promise<boolean> {
-    const res = await this.fetchImpl(`${endpoint}${path}`, {
+  private async post(path: string, endpoint: string, body: unknown): Promise<Response> {
+    return this.fetchImpl(`${endpoint}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
-    return res.ok;
   }
 
   /** One scheduler tick: heartbeat, then any finished days. Returns true if the heartbeat was sent. */
@@ -130,10 +137,24 @@ export class TelemetrySender {
       const heartbeat = buildHeartbeat(this.opts.stores, settings.installId, detectInstallMethod(this.release));
       // Fail closed: never send anything the allowlist validator does not accept.
       if (!isValidTelemetryHeartbeat(heartbeat)) return false;
-      await this.post("/v1/heartbeat", status.endpoint, heartbeat);
+      const res = await this.post("/v1/heartbeat", status.endpoint, heartbeat);
+      await this.applyServerInterval(res);
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /** Reads `{ intervalSec }` from a heartbeat reply. Bad or missing values are ignored. */
+  private async applyServerInterval(res: Response): Promise<void> {
+    if (!res.ok) return;
+    try {
+      const body = (await res.json()) as { intervalSec?: unknown };
+      const sec = body?.intervalSec;
+      if (typeof sec !== "number" || !Number.isFinite(sec)) return;
+      this.serverIntervalMs = Math.min(MAX_HEARTBEAT_INTERVAL_MS, Math.max(0, sec * 1000));
+    } catch {
+      // not JSON (older or misconfigured server): keep the current interval
     }
   }
 
@@ -159,7 +180,7 @@ export class TelemetrySender {
           continue;
         }
         if (!isValidTelemetryRollup(rollup)) break;
-        if (!(await this.post("/v1/rollup", status.endpoint, rollup))) break;
+        if (!(await this.post("/v1/rollup", status.endpoint, rollup)).ok) break;
         setTelemetryState(db, STATE_LAST_SENT_DAY, day);
         sent++;
       }

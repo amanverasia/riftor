@@ -1,0 +1,308 @@
+/**
+ * Riftor telemetry ingest Worker (issue #59, PR C).
+ *
+ * Public surface is intentionally tiny:
+ *   POST /v1/heartbeat   anonymous heartbeat from a release control plane
+ *   POST /v1/rollup      anonymous daily rollup (one per install per UTC day)
+ *   GET  /healthz        liveness
+ * Private:
+ *   GET  /v1/stats       aggregate stats; requires `Authorization: Bearer $STATS_TOKEN`
+ *
+ * There is no dashboard, no CORS, and no public read endpoint. Payloads must pass
+ * the same strict allowlist validators the client uses. The request IP, headers
+ * and body are never stored or logged.
+ *
+ * Free tier: the heartbeat reply tells clients how often to send (`intervalSec`,
+ * from HEARTBEAT_INTERVAL_SEC). Clients only ever slow down, so raising it sheds
+ * load without a release. INGEST_PAUSED=1 acknowledges everything without writing.
+ * No cron trigger is used; old rows are pruned opportunistically.
+ */
+import {
+  isValidTelemetryHeartbeat,
+  isValidTelemetryRollup,
+  TELEMETRY_REPORT_FORMATS,
+  type TelemetryHeartbeat,
+  type TelemetryRollup,
+} from "../../../packages/contracts/src/telemetry.ts";
+import type { D1PreparedStatement, Env, ExecutionContext } from "./env";
+
+export const MAX_BODY_BYTES = 32 * 1024;
+/** An install counts as live if it sent a heartbeat this recently. */
+export const LIVE_WINDOW_MS = 10 * 60 * 1000;
+/** Clients backfill at most 7 finished days; allow a little slack. */
+export const MAX_ROLLUP_AGE_DAYS = 8;
+/** Raw per-install rows (heartbeat state, receipts) are pruned after this. */
+export const RETENTION_DAYS = 90;
+/** Matches the client default; the client never sends faster than this. */
+export const DEFAULT_HEARTBEAT_INTERVAL_SEC = 15 * 60;
+export const MAX_HEARTBEAT_INTERVAL_SEC = 24 * 60 * 60;
+/** Roughly one heartbeat in this many triggers a prune (instead of a cron trigger). */
+export const PRUNE_ONE_IN = 2000;
+
+export function heartbeatIntervalSec(env: Env): number {
+  const n = Number(env.HEARTBEAT_INTERVAL_SEC);
+  if (!Number.isFinite(n)) return DEFAULT_HEARTBEAT_INTERVAL_SEC;
+  return Math.min(MAX_HEARTBEAT_INTERVAL_SEC, Math.max(DEFAULT_HEARTBEAT_INTERVAL_SEC, Math.round(n)));
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+}
+
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+async function readJson(req: Request): Promise<{ ok: true; value: unknown } | { ok: false; res: Response }> {
+  if (!(req.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+    return { ok: false, res: json({ error: "content-type must be application/json" }, 415) };
+  }
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (declared > MAX_BODY_BYTES) return { ok: false, res: json({ error: "payload too large" }, 413) };
+  const text = await req.text();
+  if (text.length > MAX_BODY_BYTES) return { ok: false, res: json({ error: "payload too large" }, 413) };
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, res: json({ error: "invalid json" }, 400) };
+  }
+}
+
+export async function ingestHeartbeat(env: Env, hb: TelemetryHeartbeat, now: number): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO installs_live (install_id, last_seen, version, os, arch, install_method, sessions_running, nodes_online)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+       ON CONFLICT(install_id) DO UPDATE SET
+         last_seen = excluded.last_seen, version = excluded.version, os = excluded.os, arch = excluded.arch,
+         install_method = excluded.install_method, sessions_running = excluded.sessions_running,
+         nodes_online = excluded.nodes_online`,
+    ).bind(hb.installId, now, hb.version, hb.os, hb.arch, hb.installMethod, hb.sessionsRunning, hb.nodesOnline),
+    // First heartbeat of the day only: later ones are ignored, costing no write.
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO install_days (day, install_id, version, os, arch, install_method)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)`,
+    ).bind(utcDay(now), hb.installId, hb.version, hb.os, hb.arch, hb.installMethod),
+  ]);
+}
+
+export type RollupResult = "accepted" | "duplicate" | "out_of_range";
+
+export async function ingestRollup(env: Env, r: TelemetryRollup, now: number): Promise<RollupResult> {
+  const dayMs = Date.parse(`${r.day}T00:00:00Z`);
+  const today = Date.parse(`${utcDay(now)}T00:00:00Z`);
+  // Only finished days, and only within the client's backfill window.
+  if (dayMs >= today || today - dayMs > MAX_ROLLUP_AGE_DAYS * DAY_MS) return "out_of_range";
+
+  // The receipt is a plain INSERT first in the batch: a repeat (install, day) hits the
+  // primary key, the whole batch rolls back, and nothing is double-counted.
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(`INSERT INTO rollup_receipts (install_id, day, received_at) VALUES (?1, ?2, ?3)`).bind(
+      r.installId,
+      r.day,
+      now,
+    ),
+  ];
+  for (const m of r.models) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO model_daily (day, provider, model, installs, sessions_started, sessions_settled, cost_cents,
+           findings_created, reviews_approved, reviews_rejected, reviews_need_more_evidence)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(day, provider, model) DO UPDATE SET
+           installs = installs + 1,
+           sessions_started = sessions_started + excluded.sessions_started,
+           sessions_settled = sessions_settled + excluded.sessions_settled,
+           cost_cents = cost_cents + excluded.cost_cents,
+           findings_created = findings_created + excluded.findings_created,
+           reviews_approved = reviews_approved + excluded.reviews_approved,
+           reviews_rejected = reviews_rejected + excluded.reviews_rejected,
+           reviews_need_more_evidence = reviews_need_more_evidence + excluded.reviews_need_more_evidence`,
+      ).bind(
+        r.day,
+        m.provider,
+        m.model,
+        m.sessionsStarted,
+        m.sessionsSettled,
+        Math.round(m.costUsd * 100),
+        m.findingsCreated,
+        m.reviewsApproved,
+        m.reviewsRejected,
+        m.reviewsNeedMoreEvidence,
+      ),
+    );
+  }
+  for (const format of TELEMETRY_REPORT_FORMATS) {
+    const c = r.reportsGenerated[format];
+    if (c.redacted === 0 && c.unredacted === 0) continue;
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO reports_daily (day, format, redacted, unredacted) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(day, format) DO UPDATE SET
+           redacted = redacted + excluded.redacted, unredacted = unredacted + excluded.unredacted`,
+      ).bind(r.day, format, c.redacted, c.unredacted),
+    );
+  }
+
+  try {
+    await env.DB.batch(stmts);
+    return "accepted";
+  } catch (err) {
+    if (String((err as Error)?.message ?? err).includes("UNIQUE constraint failed")) return "duplicate";
+    throw err;
+  }
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const x = enc.encode(a);
+  const y = enc.encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+function isAuthorized(req: Request, env: Env): boolean {
+  const token = env.STATS_TOKEN;
+  if (!token || token.length < 24) return false; // fail closed until a strong token is configured
+  const header = req.headers.get("authorization") ?? "";
+  const m = header.match(/^Bearer\s+(.+)$/);
+  return !!m && timingSafeEqual(m[1]!.trim(), token);
+}
+
+export async function buildStats(env: Env, now: number) {
+  const today = utcDay(now);
+  const since = (days: number) => utcDay(now - (days - 1) * DAY_MS);
+  const count = async (sql: string, ...args: unknown[]) =>
+    ((await env.DB.prepare(sql).bind(...args).first<{ n: number }>())?.n ?? 0) as number;
+
+  const liveSince = now - LIVE_WINDOW_MS;
+  const live = {
+    installs: await count(`SELECT COUNT(*) AS n FROM installs_live WHERE last_seen >= ?1`, liveSince),
+    withRunningSessions: await count(
+      `SELECT COUNT(*) AS n FROM installs_live WHERE last_seen >= ?1 AND sessions_running != '0'`,
+      liveSince,
+    ),
+    withOnlineNodes: await count(
+      `SELECT COUNT(*) AS n FROM installs_live WHERE last_seen >= ?1 AND nodes_online != '0'`,
+      liveSince,
+    ),
+  };
+  const distinctSince = (days: number) =>
+    count(`SELECT COUNT(DISTINCT install_id) AS n FROM install_days WHERE day >= ?1`, since(days));
+  const active = { day: await distinctSince(1), week: await distinctSince(7), month: await distinctSince(30) };
+
+  const mix = async (column: "version" | "os" | "arch" | "install_method") =>
+    (
+      await env.DB.prepare(
+        `SELECT ${column} AS key, COUNT(DISTINCT install_id) AS installs FROM install_days
+         WHERE day >= ?1 GROUP BY ${column} ORDER BY installs DESC`,
+      )
+        .bind(since(7))
+        .all<{ key: string; installs: number }>()
+    ).results;
+
+  const models = (
+    await env.DB.prepare(
+      `SELECT provider, model, SUM(installs) AS installDays, SUM(sessions_started) AS sessionsStarted,
+         SUM(sessions_settled) AS sessionsSettled, SUM(cost_cents) / 100.0 AS costUsd,
+         SUM(findings_created) AS findingsCreated, SUM(reviews_approved) AS reviewsApproved,
+         SUM(reviews_rejected) AS reviewsRejected, SUM(reviews_need_more_evidence) AS reviewsNeedMoreEvidence
+       FROM model_daily WHERE day >= ?1 GROUP BY provider, model ORDER BY sessionsStarted DESC`,
+    )
+      .bind(since(30))
+      .all()
+  ).results;
+
+  const reports = (
+    await env.DB.prepare(
+      `SELECT format, SUM(redacted) AS redacted, SUM(unredacted) AS unredacted FROM reports_daily
+       WHERE day >= ?1 GROUP BY format ORDER BY format`,
+    )
+      .bind(since(30))
+      .all()
+  ).results;
+
+  return {
+    generatedAt: new Date(now).toISOString(),
+    today,
+    live,
+    active,
+    last7Days: {
+      versions: await mix("version"),
+      os: await mix("os"),
+      arch: await mix("arch"),
+      installMethods: await mix("install_method"),
+    },
+    last30Days: { models, reports },
+  };
+}
+
+export async function prune(env: Env, now: number): Promise<void> {
+  const cutoffDay = utcDay(now - RETENTION_DAYS * DAY_MS);
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM installs_live WHERE last_seen < ?1`).bind(now - RETENTION_DAYS * DAY_MS),
+    env.DB.prepare(`DELETE FROM install_days WHERE day < ?1`).bind(cutoffDay),
+    env.DB.prepare(`DELETE FROM rollup_receipts WHERE day < ?1`).bind(cutoffDay),
+  ]);
+}
+
+export interface HandleOptions {
+  now?: number;
+  random?: () => number;
+  waitUntil?: (p: Promise<unknown>) => void;
+}
+
+export async function handle(req: Request, env: Env, opts: HandleOptions = {}): Promise<Response> {
+  const now = opts.now ?? Date.now();
+  const url = new URL(req.url);
+  const route = `${req.method} ${url.pathname}`;
+  const paused = env.INGEST_PAUSED === "1";
+  try {
+    switch (route) {
+      case "GET /healthz":
+        return json({ ok: true });
+      case "POST /v1/heartbeat": {
+        const body = await readJson(req);
+        if (!body.ok) return body.res;
+        if (!isValidTelemetryHeartbeat(body.value)) return json({ error: "invalid heartbeat" }, 400);
+        if (!paused) {
+          await ingestHeartbeat(env, body.value, now);
+          if ((opts.random ?? Math.random)() * PRUNE_ONE_IN < 1) {
+            const p = prune(env, now).catch(() => {});
+            if (opts.waitUntil) opts.waitUntil(p);
+            else await p;
+          }
+        }
+        return json({ intervalSec: paused ? MAX_HEARTBEAT_INTERVAL_SEC : heartbeatIntervalSec(env) });
+      }
+      case "POST /v1/rollup": {
+        const body = await readJson(req);
+        if (!body.ok) return body.res;
+        if (!isValidTelemetryRollup(body.value)) return json({ error: "invalid rollup" }, 400);
+        const result = paused ? "paused" : await ingestRollup(env, body.value, now);
+        // Duplicates and out-of-range days are acknowledged so clients advance and never retry them.
+        return json({ result }, 200);
+      }
+      case "GET /v1/stats":
+        if (!isAuthorized(req, env)) return json({ error: "unauthorized" }, 401);
+        return json(await buildStats(env, now));
+      default:
+        return json({ error: "not found" }, 404);
+    }
+  } catch {
+    // Never echo internals; the request body is not logged.
+    return json({ error: "internal error" }, 500);
+  }
+}
+
+export default {
+  fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return handle(req, env, { waitUntil: (p) => ctx.waitUntil(p) });
+  },
+};
