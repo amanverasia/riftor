@@ -39,6 +39,29 @@ function cookieValues(header: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * POSIX roots and shapes that identify a filesystem path rather than an HTTP route.
+ * `/api/v1/orders` and `/admin` stay readable; `/tmp/loot`, `/root/.ssh/id_rsa` and
+ * `/srv/loot/creds.txt` do not.
+ */
+const LOCAL_PATH_ROOTS = new Set([
+  "users", "home", "root", "tmp", "var", "private", "volumes", "mnt", "media",
+  "opt", "srv", "etc", "usr", "bin", "sbin", "lib", "lib32", "lib64", "proc",
+  "sys", "dev", "run", "snap", "data", "workspace", "workspaces", "app", "code",
+  "build", "builds", "git", "source", "src", "loot",
+]);
+
+function isLikelyLocalPath(value: string): boolean {
+  // file:// URLs, Windows drive paths and UNC shares are always local paths.
+  if (!value.startsWith("/")) return true;
+  if (value.startsWith("//")) return false;
+  const segments = value.split("/").filter(Boolean);
+  if (segments.length === 0) return false;
+  if (LOCAL_PATH_ROOTS.has(segments[0]!.toLowerCase())) return true;
+  if (segments.some((segment) => segment.startsWith("."))) return true;
+  return /\.[A-Za-z0-9]{1,8}$/.test(segments[segments.length - 1]!);
+}
+
 function* discover(text: string): Iterable<Match> {
   for (const match of text.matchAll(
     /\b(authorization|proxy-authorization|x-api-key|x-auth-token|set-cookie|cookie)(["']?)\s*:[ \t]*/gi,
@@ -96,35 +119,39 @@ function* discover(text: string): Iterable<Match> {
   }
 
   for (const match of text.matchAll(
-    /\b(?:[a-z0-9]+[_-])*(api[_-]?key|token|password|passwd|secret(?:[_-]?access)?(?:[_-]?key)?|session[_-]?id)["']?\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^&;\s,)"'`{}\[\]<>]+))/gi,
+    /\b(?:[a-z0-9]+[_-])*(api[_-]?key|token|password|passwd|secret(?:[_-]?access)?(?:[_-]?key)?|session[_-]?id|account[_-]?key|shared[_-]?access[_-]?key|sig)["']?\s*[:=]\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^&;\s,)"'`{}\[\]<>]+))/gi,
   )) {
     const [, name, doubleQuoted, singleQuoted, bare] = match;
     const field = name!.toLowerCase();
     const value = doubleQuoted ?? singleQuoted ?? bare?.replace(/[.,]+$/, "");
     if (!value) continue;
     const category = field.startsWith("session") ? "COOKIE"
-      : field.startsWith("api") || field.startsWith("secret") ? "API_KEY"
+      : field.startsWith("api") || field.startsWith("secret") || field.includes("key") || field === "sig" ? "API_KEY"
       : field === "token" ? "AUTH_TOKEN"
       : "PASSWORD";
     yield { category, value, index: match.index + match[0].lastIndexOf(value) };
   }
 
-  // Credentials embedded in URLs and connection strings: scheme://user:password@host
-  for (const match of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s\/:@"'<>]+:([^\s\/@"'<>]+)@/gi)) {
+  // Credentials embedded in URLs and connection strings: scheme://user:password@host.
+  // The username may be empty (redis://:password@host, mongodb://:password@host).
+  for (const match of text.matchAll(/\b[a-z][a-z0-9+.-]*:\/\/[^\s\/:@"'<>]*:([^\s\/@"'<>]+)@/gi)) {
     const value = match[1]!;
     yield { category: "PASSWORD", value, index: match.index + match[0].length - 1 - value.length };
   }
 
   const patterns: Array<[Category, RegExp]> = [
-    ["PRIVATE_KEY", /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----/g],
+    // Complete PEM/PGP blocks, or a truncated block with no END line (redact to the end).
+    ["PRIVATE_KEY", /-----BEGIN ((?:[A-Z0-9]+ )*(?:PRIVATE KEY(?: BLOCK)?))-----(?:[\s\S]*?-----END \1-----|[\s\S]*)/g],
     ["JWT", /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.(?:[A-Za-z0-9_-]+\b|(?=$|[\s"']))/g],
-    ["API_KEY", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,})\b|\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g],
-    ["LOCAL_PATH", /(?<=["'])(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\)[^"'\r\n]+(?=["'])/gi],
-    ["LOCAL_PATH", /(?<![\w/])(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\)[^\s"'<>()[\]{}`]+/gi],
+    ["API_KEY", /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,}|GOCSPX-[A-Za-z0-9_-]{6,}|whsec_[A-Za-z0-9]{6,}|npm_[A-Za-z0-9]{6,}|glpat[_-][A-Za-z0-9_-]{6,})\b|\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])|(?<![A-Za-z0-9/+=])(?=[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=]))(?=[A-Za-z0-9/+=]*[A-Z])(?=[A-Za-z0-9/+=]*[a-z])(?=[A-Za-z0-9/+=]*[0-9])[A-Za-z0-9/+=]{40}/g],
+    ["LOCAL_PATH", /\bfile:\/\/[^\s"'<>()[\]{}`]+/gi],
+    ["LOCAL_PATH", /(?<=["'])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\|\/)[^"'\r\n]+(?=["'])/g],
+    ["LOCAL_PATH", /(?<![\w/])(?:[A-Za-z]:[\\/]|\\\\|\/(?!\/))[^\s"'<>()[\]{}`]+/g],
   ];
   for (const [category, regex] of patterns) {
     for (const match of text.matchAll(regex)) {
       const value = category === "LOCAL_PATH" ? match[0].replace(/[.,;]+$/, "") : match[0];
+      if (category === "LOCAL_PATH" && !isLikelyLocalPath(value)) continue;
       yield { category, value, index: match.index };
     }
   }

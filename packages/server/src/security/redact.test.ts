@@ -30,6 +30,12 @@ test("redacts supported credential classes, quoted cURL flags, and operator path
     ["/Users/sample-operator/synthetic-fixture", "/Users/sample-operator/synthetic-fixture", "LOCAL_PATH"],
     ["/home/sample-operator/synthetic-fixture", "/home/sample-operator/synthetic-fixture", "LOCAL_PATH"],
     ['"C:\\Users\\sample-operator\\file with spaces.txt"', "C:\\Users\\sample-operator\\file with spaces.txt", "LOCAL_PATH"],
+    ["/root/.riftor/secrets.json", "/root/.riftor/secrets.json", "LOCAL_PATH"],
+    ["/private/var/folders/1t/synthetic/T/riftor/loot.txt", "/private/var/folders/1t/synthetic/T/riftor/loot.txt", "LOCAL_PATH"],
+    ["/tmp/riftor-synthetic/creds.txt", "/tmp/riftor-synthetic/creds.txt", "LOCAL_PATH"],
+    ["D:\\work\\loot\\creds.txt", "D:\\work\\loot\\creds.txt", "LOCAL_PATH"],
+    ["\\\\fileserver\\share\\loot\\creds.txt", "\\\\fileserver\\share\\loot\\creds.txt", "LOCAL_PATH"],
+    ["file:///home/operator/loot/secrets.txt", "file:///home/operator/loot/secrets.txt", "LOCAL_PATH"],
   ] as const;
 
   const redactor = new ReportRedactor();
@@ -105,6 +111,107 @@ test("redacts cloud secrets, prefixed keys, Google keys and credentials in URLs"
   expect(redactor.redact("next_token_id=5; the secret sauce; password reset")).toBe(
     "next_token_id=5; the secret sauce; password reset",
   );
+});
+
+test("redacts POSIX roots anywhere, Windows drives, UNC shares and file URLs without over-redacting URLs", () => {
+  const positives = [
+    ["loot saved to /srv/exfil/creds.txt", "/srv/exfil/creds.txt"],
+    ["backup /var/backups/riftor.tar", "/var/backups/riftor.tar"],
+    ["mounted /Volumes/Loot/creds", "/Volumes/Loot/creds"],
+    ["quoted \"C:\\Program Files\\Riftor\\loot file.txt\"", "C:\\Program Files\\Riftor\\loot file.txt"],
+    ["escaped \\\\fileserver\\share\\loot\\creds.txt", "\\\\fileserver\\share\\loot\\creds.txt"],
+    ["open file:///tmp/operator/loot.txt", "file:///tmp/operator/loot.txt"],
+    ["open file://server/share/loot.txt", "file://server/share/loot.txt"],
+  ] as const;
+  const untouched = [
+    "https://app.example.test/home/target",
+    "https://cdn.example.test/assets/v1.5.0/app.js",
+    "GET /api/v1/orders/SAMPLE-1001 HTTP/1.1",
+    "The /admin panel is reachable by any admin user.",
+    "Deployed 2026-12-08T10:00:00Z (build 12/08/2026, v1.5.0, 10:00:00)",
+    "ssh://cache.internal:6379/0",
+    "https://user@target.test/admin",
+    "design=modern layout",
+  ];
+  const redactor = new ReportRedactor();
+  const sanitized = redactor.redact(positives.map(([value]) => value));
+  for (const [index, [, secret]] of positives.entries()) {
+    expect(sanitized[index]).not.toContain(secret);
+    expect(sanitized[index]).toMatch(/\[REDACTED_LOCAL_PATH_[0-9]+\]/);
+  }
+  expect(redactor.redact(untouched)).toEqual(untouched);
+});
+
+test("redacts URL credentials with an empty username and Azure/SAS key material", () => {
+  const fixtures = [
+    ["redis://:supersecretpass@cache.internal", "supersecretpass", "PASSWORD"],
+    ["mongodb://:obvious-fake-mongo-pass@mongo.internal/db", "obvious-fake-mongo-pass", "PASSWORD"],
+    [
+      "DefaultEndpointsProtocol=https;AccountName=fixture;AccountKey=ZmFrZUF6dXJlS2V5MTIzNDU2Nzg5MA==;EndpointSuffix=core.windows.net",
+      "ZmFrZUF6dXJlS2V5MTIzNDU2Nzg5MA==",
+      "API_KEY",
+    ],
+    ["SharedAccessKey=ZmFrZUF6dXJlU2hhcmVkS2V5MTIzNDU2Nzg5MA==", "ZmFrZUF6dXJlU2hhcmVkS2V5MTIzNDU2Nzg5MA==", "API_KEY"],
+    [
+      "https://fixture.blob.core.windows.net/c?sv=2022-11-02&sig=ZmFrZVNhc1NpZ25hdHVyZQ%3D%3D&se=2026-01-01",
+      "ZmFrZVNhc1NpZ25hdHVyZQ%3D%3D",
+      "API_KEY",
+    ],
+  ] as const;
+  const redactor = new ReportRedactor();
+  const sanitized = redactor.redact(fixtures.map(([value]) => value));
+  for (const [index, [, secret, kind]] of fixtures.entries()) {
+    expect(sanitized[index]).not.toContain(secret);
+    expect(sanitized[index]).toMatch(new RegExp("\\[REDACTED_" + kind + "_[0-9]+\\]"));
+  }
+});
+
+test("redacts bare cloud key prefixes and unlabelled AWS secret keys", () => {
+  const awsSecret = ["AbCd", "0123", "EfGh", "4567", "IjKl", "8901", "MnOp", "2345", "QrSt", "6789"].join("");
+  const fixtures = [
+    ["GOCSPX-FAKEONLY1234", "GOCSPX-FAKEONLY1234"],
+    ["whsec_FAKEONLY1234", "whsec_FAKEONLY1234"],
+    ["npm_FAKEONLY1234", "npm_FAKEONLY1234"],
+    ["glpat-FAKEONLY1234", "glpat-FAKEONLY1234"],
+    ["glpat_FAKEONLY1234", "glpat_FAKEONLY1234"],
+    ["the raw key " + awsSecret + " leaked", awsSecret],
+  ] as const;
+  const redactor = new ReportRedactor();
+  const sanitized = redactor.redact(fixtures.map(([value]) => value));
+  for (const [index, [, secret]] of fixtures.entries()) {
+    expect(sanitized[index]).not.toContain(secret);
+    expect(sanitized[index]).toMatch(/\[REDACTED_API_KEY_[0-9]+\]/);
+  }
+});
+
+test("redacts PGP private key blocks and truncated PEM without an END line", () => {
+  const pgp = [
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    "Version: GnuPG v2",
+    "",
+    "lQOYBGFUQ0hFRkFLRUtFWU5FVkVSVVNBQkxF",
+    "=abcd",
+    "-----END PGP PRIVATE KEY BLOCK-----",
+  ].join("\n");
+  const truncated = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowFAKEONLYTRUNCATEDKEYMATERIAL";
+  const redactor = new ReportRedactor();
+  const [sanitizedPgp, sanitizedTruncated] = redactor.redact([pgp, truncated]);
+  expect(sanitizedPgp).toBe("[REDACTED_PRIVATE_KEY_1]");
+  expect(sanitizedTruncated).toBe("[REDACTED_PRIVATE_KEY_2]");
+  const publicKey = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nPUBLIC\n-----END PGP PUBLIC KEY BLOCK-----";
+  expect(redactor.redact(publicKey)).toBe(publicKey);
+});
+
+test("keeps one placeholder per known secret across fields and does not mutate the input", () => {
+  const path = "/root/.riftor/secrets.json";
+  const original = { markdown: `Evidence at ${path}`, json: [path], sarif: { path } };
+  const redactor = new ReportRedactor();
+  const sanitized = redactor.redact(original);
+  expect(sanitized.markdown).toContain("[REDACTED_LOCAL_PATH_1]");
+  expect(sanitized.json[0]).toBe("[REDACTED_LOCAL_PATH_1]");
+  expect(sanitized.sarif.path).toBe("[REDACTED_LOCAL_PATH_1]");
+  expect(original.markdown).toContain(path);
+  expect(redactor.summary).toEqual({ totalReplacements: 3, byCategory: { LOCAL_PATH: 3 } });
 });
 
 test("redacts by default on all formats, enforces the viewer opt-out rule, and preserves stored evidence", async () => {
