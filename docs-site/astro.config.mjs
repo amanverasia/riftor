@@ -15,6 +15,7 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/amanverasia/riftor' }],
       editLink: { baseUrl: 'https://github.com/amanverasia/riftor/edit/main/docs-site/' },
       customCss: ['./src/styles/custom.css'],
+      components: { ThemeSelect: './src/components/ThemeToggle.astro' },
       head: [
         { tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.googleapis.com' } },
         { tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' } },
