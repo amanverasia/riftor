@@ -23,6 +23,9 @@
     // Seconds between client heartbeats (min 900). Raise to shed load and stay on the free tier.
     "HEARTBEAT_INTERVAL_SEC": "900",
     // "1" = acknowledge everything without writing, and back clients off to daily.
-    "INGEST_PAUSED": "0"
+    "INGEST_PAUSED": "0",
+    // Hard cap on D1 rows this Worker writes per UTC day. D1's free limit (100k/day)
+    // is shared by the whole account; 20k leaves 80% for everything else.
+    "WRITE_BUDGET_PER_DAY": "20000"
   }
 }
