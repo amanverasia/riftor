@@ -160,7 +160,7 @@ export function createHttpHandler(deps: RouteDeps) {
     const method = req.method.toUpperCase();
 
     if (path === "/api/health" && method === "GET") {
-      return json({ ok: true, service: "riftor", version: "1.5.0", bindMode: config.bindMode });
+      return json({ ok: true, service: "riftor", version: "1.6.0", bindMode: config.bindMode });
     }
 
     const isApi = path.startsWith("/api/") || path === "/mcp";
