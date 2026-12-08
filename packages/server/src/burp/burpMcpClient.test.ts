@@ -53,14 +53,14 @@ describe("Burp MCP over Streamable HTTP", () => {
 
   afterAll(() => server.stop(true));
 
-  test("lists tools, calls one, and advertises version 1.3.0", async () => {
+  test("lists tools, calls one, and advertises version 1.4.0", async () => {
     const client = new BurpMcpClient({ url });
     const status = await client.getStatus();
     expect(status.configured).toBe(true);
     expect(status.reachable).toBe(true);
     expect(status.transport).toBe("streamable-http");
     expect(status.toolCount).toBe(2);
-    expect(lastInitParams?.clientInfo).toEqual({ name: "riftor", version: "1.3.0" });
+    expect(lastInitParams?.clientInfo).toEqual({ name: "riftor", version: "1.4.0" });
 
     const tools = await client.listTools();
     expect(tools.map((t) => t.name)).toContain("get_proxy_history");
