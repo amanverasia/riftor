@@ -42,6 +42,7 @@ interface FakeGitState {
   ahead: number;
   dirty?: string;
   bunPath?: string | null;
+  buildFails?: boolean;
 }
 
 function fakeDeps(root: string, state: FakeGitState, calls: string[]): UpdateDeps {
@@ -56,8 +57,8 @@ function fakeDeps(root: string, state: FakeGitState, calls: string[]): UpdateDep
       const line = cmd.join(" ");
       calls.push(line);
       switch (line) {
-        case "git rev-parse --is-inside-work-tree":
-          return ok("true\n");
+        case "git rev-parse --git-path riftor-update-pending":
+          return ok(".git/riftor-update-pending\n");
         case "git rev-parse --abbrev-ref HEAD":
           return ok(`${state.branch ?? "main"}\n`);
         case "git rev-parse --abbrev-ref --symbolic-full-name @{u}":
@@ -72,6 +73,7 @@ function fakeDeps(root: string, state: FakeGitState, calls: string[]): UpdateDep
           return ok(`${state.ahead}\t${state.behind}\n`);
         case "git merge --ff-only origin/main":
           state.head = state.newHead ?? state.head;
+          state.behind = 0;
           if (state.newVersion) {
             writeFileSync(join(root, "package.json"), JSON.stringify({ name: "riftor", version: state.newVersion }));
           }
@@ -79,7 +81,7 @@ function fakeDeps(root: string, state: FakeGitState, calls: string[]): UpdateDep
         case "bun install":
           return ok("installed\n");
         case "bun run build":
-          return ok("built\n");
+          return state.buildFails ? bad("fixture build failure") : ok("built\n");
         default:
           return bad(`unexpected command: ${line}`);
       }
@@ -118,12 +120,12 @@ describe("autoUpdateDisabledByEnv", () => {
 });
 
 describe("runUpdate", () => {
-  test("fast-forwards, installs dependencies, builds, and reports the new version", () => {
+  test("fast-forwards, installs dependencies, builds, and reports the new version", async () => {
     const root = makeCheckout("1.0.0");
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", newHead: "bbbbbbb", behind: 2, ahead: 0, newVersion: "1.1.0" };
 
-    const result = runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls));
+    const result = await runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls));
 
     expect(result.updated).toBe(true);
     expect(result.behind).toBe(2);
@@ -139,12 +141,12 @@ describe("runUpdate", () => {
     expect(formatUpdateResult(result)).toContain("Restart `riftor start`");
   });
 
-  test("--check fetches and reports without modifying the checkout", () => {
+  test("--check fetches and reports without modifying the checkout", async () => {
     const root = makeCheckout("1.0.0");
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 3, ahead: 0 };
 
-    const result = runUpdate({ sourceRoot: root, checkOnly: true }, fakeDeps(root, state, calls));
+    const result = await runUpdate({ sourceRoot: root, checkOnly: true }, fakeDeps(root, state, calls));
 
     expect(result.checkedOnly).toBe(true);
     expect(result.updated).toBe(false);
@@ -156,12 +158,12 @@ describe("runUpdate", () => {
     expect(formatUpdateResult(result)).toContain("Run `riftor update`");
   });
 
-  test("does nothing when the checkout is already up to date", () => {
+  test("does nothing when the checkout is already up to date", async () => {
     const root = makeCheckout();
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 0, ahead: 0 };
 
-    const result = runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls));
+    const result = await runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls));
 
     expect(result.updated).toBe(false);
     expect(calls).not.toContain("git merge --ff-only origin/main");
@@ -170,62 +172,112 @@ describe("runUpdate", () => {
     expect(formatUpdateResult(result)).toContain("already up to date");
   });
 
-  test("refuses to pull over uncommitted tracked changes", () => {
+  test("refuses to pull over uncommitted tracked changes", async () => {
     const root = makeCheckout();
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 1, ahead: 0, dirty: " M packages/cli/src/index.ts\n" };
 
-    expect(() => runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(
+    await expect(runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).rejects.toThrow(
       /uncommitted tracked changes[\s\S]*packages\/cli\/src\/index\.ts[\s\S]*stash/,
     );
     expect(calls).not.toContain("git merge --ff-only origin/main");
     expect(calls).not.toContain("bun install");
   });
 
-  test("refuses to update a diverged branch", () => {
+  test("refuses to update a diverged branch", async () => {
     const root = makeCheckout();
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 2, ahead: 1 };
 
-    expect(() => runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(/diverged/);
+    await expect(runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).rejects.toThrow(/diverged/);
     expect(calls).not.toContain("git merge --ff-only origin/main");
   });
 
-  test("requires an upstream and a branch", () => {
+  test("requires an upstream and a branch", async () => {
     const root = makeCheckout();
     const detachedCalls: string[] = [];
     const noUpstreamCalls: string[] = [];
 
-    expect(() =>
+    await expect(
       runUpdate(
         { sourceRoot: root },
         fakeDeps(root, { branch: "HEAD", head: "aaaaaaa", behind: 1, ahead: 0 }, detachedCalls),
       ),
-    ).toThrow(/detached HEAD/);
+    ).rejects.toThrow(/detached HEAD/);
 
-    expect(() =>
+    await expect(
       runUpdate(
         { sourceRoot: root },
         fakeDeps(root, { upstream: null, head: "aaaaaaa", behind: 1, ahead: 0 }, noUpstreamCalls),
       ),
-    ).toThrow(/has no upstream/);
+    ).rejects.toThrow(/has no upstream/);
   });
 
-  test("requires Bun before changing the checkout", () => {
+  test("requires Bun before changing the checkout", async () => {
     const root = makeCheckout();
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 1, ahead: 0, bunPath: null };
 
-    expect(() => runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(/Bun is required/);
+    await expect(runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).rejects.toThrow(/Bun is required/);
     expect(calls).not.toContain("git merge --ff-only origin/main");
   });
 
-  test("--no-build pulls and installs without rebuilding", () => {
+  test("retries a failed rebuild when HEAD already matches the upstream", async () => {
+    const root = makeCheckout();
+    const calls: string[] = [];
+    const state: FakeGitState = { head: "aaaaaaa", newHead: "bbbbbbb", behind: 1, ahead: 0, buildFails: true };
+    const deps = fakeDeps(root, state, calls);
+    const pendingPath = join(root, ".git", "riftor-update-pending");
+
+    await expect(runUpdate({ sourceRoot: root }, deps)).rejects.toThrow(/incomplete[\s\S]*fixture build failure/);
+    expect(state.head).toBe("bbbbbbb");
+    expect(existsSync(pendingPath)).toBe(true);
+    calls.length = 0;
+
+    await runUpdate({ sourceRoot: root, checkOnly: true }, deps);
+    expect(calls).not.toContain("bun run build");
+    expect(existsSync(pendingPath)).toBe(true);
+
+    state.buildFails = false;
+    const result = await runUpdate({ sourceRoot: root }, deps);
+    expect(result.updated).toBe(false);
+    expect(result.built).toBe(true);
+    expect(calls).not.toContain("git merge --ff-only origin/main");
+    expect(existsSync(pendingPath)).toBe(false);
+  });
+
+  test("rejects a second update while the first is rebuilding", async () => {
+    const root = makeCheckout();
+    const state: FakeGitState = { head: "aaaaaaa", newHead: "bbbbbbb", behind: 1, ahead: 0 };
+    const deps = fakeDeps(root, state, []);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = runUpdate({ sourceRoot: root }, {
+      ...deps,
+      async run(cmd, cwd) {
+        if (cmd.join(" ") === "bun run build") {
+          entered.resolve();
+          await release.promise;
+        }
+        return await deps.run(cmd, cwd);
+      },
+    });
+    await Promise.race([entered.promise, first]);
+    try {
+      await expect(runUpdate({ sourceRoot: root }, deps)).rejects.toThrow(/already running/);
+    } finally {
+      release.resolve();
+      await first;
+    }
+    expect(existsSync(join(root, ".git", "riftor-update-pending"))).toBe(false);
+  });
+
+  test("--no-build pulls and installs without rebuilding", async () => {
     const root = makeCheckout("1.0.0");
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", newHead: "bbbbbbb", behind: 1, ahead: 0, newVersion: "2.0.0" };
 
-    const result = runUpdate({ sourceRoot: root, skipBuild: true }, fakeDeps(root, state, calls));
+    const result = await runUpdate({ sourceRoot: root, skipBuild: true }, fakeDeps(root, state, calls));
 
     expect(result.updated).toBe(true);
     expect(result.dependenciesInstalled).toBe(true);

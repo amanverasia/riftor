@@ -49,6 +49,7 @@ import { runTelemetryCommand } from "./telemetry.ts";
 import {
   autoUpdateDisabledByEnv,
   findSourceRoot,
+  PendingUpdateError,
   formatUpdateResult,
   resolveSourceRoot,
   runUpdate,
@@ -113,6 +114,8 @@ Connection options (client commands):
 }
 
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const UPDATE_FETCH_TIMEOUT_MS = 30_000;
+const UPDATE_RELAUNCH_ENV = "RIFTOR_UPDATE_RELAUNCH";
 
 /**
  * Applies a pending source update before the control plane boots, then re-execs
@@ -122,20 +125,27 @@ const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 async function autoUpdateBeforeStart(
   flags: Record<string, string | boolean>,
 ): Promise<string | null> {
+  const relaunched = process.env[UPDATE_RELAUNCH_ENV] === "1";
+  delete process.env[UPDATE_RELAUNCH_ENV];
   if (flags["no-auto-update"] || autoUpdateDisabledByEnv()) return null;
   const root = findSourceRoot(import.meta.dir);
-  if (!root) return null;
+  if (!root || relaunched) return root;
 
   console.log("Checking for Riftor updates…");
   let result: UpdateResult;
   try {
-    result = runUpdate({ sourceRoot: root, log: (line) => console.log(`  ${line}`) });
+    result = await runUpdate({ sourceRoot: root, log: (line) => console.log(`  ${line}`) });
   } catch (err) {
+    if (err instanceof PendingUpdateError) throw err;
     const reason = err instanceof Error ? err.message : String(err);
     console.warn(`[riftor] Auto-update skipped: ${reason.split("\n")[0]}`);
     return root;
   }
   if (!result.updated) {
+    if (result.built) {
+      console.log("  Completed the pending Riftor update.");
+      return root;
+    }
     console.log(`  Up to date (${result.previousVersion}, ${result.previousCommit.slice(0, 7)}).`);
     return root;
   }
@@ -150,11 +160,11 @@ async function autoUpdateBeforeStart(
 /** Replaces this process with a fresh CLI so a pulled checkout is what runs. */
 async function relaunchWithUpdatedCode(): Promise<never> {
   console.log("  Restarting with the updated code…");
-  const child = Bun.spawn([process.execPath, ...process.argv.slice(1), "--no-auto-update"], {
+  const child = Bun.spawn([process.execPath, ...process.argv.slice(1)], {
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",
-    env: process.env,
+    env: { ...process.env, [UPDATE_RELAUNCH_ENV]: "1" },
   });
   const forward = (signal: "SIGINT" | "SIGTERM") => {
     try {
@@ -175,21 +185,31 @@ async function relaunchWithUpdatedCode(): Promise<never> {
  * the operator to restart, which auto-applies the update before boot.
  */
 function startUpdateAvailabilityCheck(sourceRoot: string): () => void {
-  const timer = setInterval(() => {
+  const shutdown = new AbortController();
+  let checking = false;
+  const timer = setInterval(async () => {
+    if (checking) return;
+    checking = true;
     try {
-      const result = runUpdate({ sourceRoot, checkOnly: true });
-      if (result.behind > 0) {
+      const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(UPDATE_FETCH_TIMEOUT_MS)]);
+      const result = await runUpdate({ sourceRoot, checkOnly: true, signal });
+      if (!signal.aborted && result.behind > 0) {
         console.warn(
           `[riftor] Update available: ${result.behind} commit${result.behind === 1 ? "" : "s"} behind ${result.upstream}. ` +
-            "Restart `riftor start` to apply it, or run `riftor update` and restart.",
+            "Restart \`riftor start\` to apply it, or run \`riftor update\` and restart.",
         );
       }
     } catch {
-      // Offline, no upstream, or a detached checkout: keep serving the pinned code.
+      // Offline, no upstream, or a detached checkout.
+    } finally {
+      checking = false;
     }
   }, UPDATE_CHECK_INTERVAL_MS);
   timer.unref?.();
-  return () => clearInterval(timer);
+  return () => {
+    clearInterval(timer);
+    shutdown.abort();
+  };
 }
 
 async function cmdStart(flags: Record<string, string | boolean>) {
@@ -617,7 +637,7 @@ async function cmdDoctor(flags: Record<string, string | boolean>) {
 async function cmdUpdate(flags: Record<string, string | boolean>) {
   assertKnownFlags(flags, ["check", "no-build", "dir"], "riftor update [--check] [--no-build] [--dir <path>]");
   const root = resolveSourceRoot(flagStr(flags, "dir"), [import.meta.dir, process.cwd()]);
-  const result = runUpdate({
+  const result = await runUpdate({
     sourceRoot: root,
     checkOnly: Boolean(flags.check),
     skipBuild: Boolean(flags["no-build"]),

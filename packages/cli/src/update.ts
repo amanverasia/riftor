@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 export interface CommandResult {
@@ -8,7 +9,7 @@ export interface CommandResult {
 }
 
 export interface UpdateDeps {
-  run: (cmd: string[], cwd: string) => CommandResult;
+  run: (cmd: string[], cwd: string, signal?: AbortSignal) => CommandResult | Promise<CommandResult>;
   which: (bin: string) => string | null;
   exists: (path: string) => boolean;
   readFile: (path: string) => string;
@@ -22,6 +23,7 @@ export interface UpdateOptions {
   /** Pull and install dependencies, but skip `bun run build`. */
   skipBuild?: boolean;
   log?: (line: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface UpdateResult {
@@ -40,18 +42,24 @@ export interface UpdateResult {
   built: boolean;
 }
 
-function defaultRun(cmd: string[], cwd: string): CommandResult {
-  const result = Bun.spawnSync(cmd, {
+export class PendingUpdateError extends Error {}
+
+async function defaultRun(cmd: string[], cwd: string, signal?: AbortSignal): Promise<CommandResult> {
+  signal?.throwIfAborted();
+  const child = Bun.spawn(cmd, {
     cwd,
-    stdin: "inherit",
+    stdin: signal ? "ignore" : "inherit",
     stdout: "pipe",
     stderr: "pipe",
+    signal,
+    env: signal ? { ...process.env, GIT_TERMINAL_PROMPT: "0" } : process.env,
   });
-  return {
-    code: result.exitCode ?? 1,
-    stdout: result.stdout ? result.stdout.toString() : "",
-    stderr: result.stderr ? result.stderr.toString() : "",
-  };
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code: code ?? 1, stdout, stderr };
 }
 
 const defaultDeps: UpdateDeps = {
@@ -140,13 +148,14 @@ export function resolveSourceRoot(
   );
 }
 
-function requireSuccess(
+async function requireSuccess(
   deps: UpdateDeps,
   cmd: string[],
   cwd: string,
   label: string,
-): CommandResult {
-  const result = deps.run(cmd, cwd);
+  signal?: AbortSignal,
+): Promise<CommandResult> {
+  const result = await deps.run(cmd, cwd, signal);
   if (result.code !== 0) {
     const detail = (result.stderr.trim() || result.stdout.trim()).split(/\r?\n/).slice(-10).join("\n");
     throw new Error(`${label} failed (exit ${result.code})${detail ? `:\n${detail}` : ""}`);
@@ -167,30 +176,68 @@ function emitOutput(log: (line: string) => void, result: CommandResult): void {
  * be fast-forwardable from its upstream. Nothing here touches a standalone
  * install's files or a running control plane; a restart is required after.
  */
-export function runUpdate(options: UpdateOptions = {}, overrides: Partial<UpdateDeps> = {}): UpdateResult {
+export async function runUpdate(options: UpdateOptions = {}, overrides: Partial<UpdateDeps> = {}): Promise<UpdateResult> {
   const deps: UpdateDeps = { ...defaultDeps, ...overrides };
-  const log = options.log ?? (() => {});
   const root = options.sourceRoot
     ? resolveSourceRoot(options.sourceRoot, [], deps.exists, deps.readFile)
     : resolveSourceRoot(undefined, [process.cwd()], deps.exists, deps.readFile);
 
-  const repoCheck = deps.run(["git", "rev-parse", "--is-inside-work-tree"], root);
-  if (repoCheck.code !== 0) {
-    throw new Error(`${root} is not a git worktree: ${repoCheck.stderr.trim() || repoCheck.stdout.trim()}`);
-  }
+  if (options.checkOnly) return await updateCheckout(root, options, deps);
 
-  const branchResult = requireSuccess(
+  const pendingPath = resolve(root, (await requireSuccess(
+    deps, ["git", "rev-parse", "--git-path", "riftor-update-pending"], root, "Locating update state",
+  )).stdout.trim());
+
+  // Git releases its own locks before install/build. Hold a worktree-local lock
+  // across all three steps, with automatic release if the updater exits.
+  const lock = new Database(`${pendingPath}.sqlite`, { create: true });
+  try {
+    lock.run("PRAGMA busy_timeout = 0");
+    try {
+      lock.run("BEGIN IMMEDIATE");
+    } catch (err) {
+      if (err instanceof Error && "code" in err && err.code === "SQLITE_BUSY") {
+        throw new PendingUpdateError("A Riftor update is already running in this checkout.", { cause: err });
+      }
+      throw err;
+    }
+    return await updateCheckout(root, options, deps, pendingPath);
+  } catch (err) {
+    if (!(err instanceof PendingUpdateError) && deps.exists(pendingPath)) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new PendingUpdateError(
+        `The Riftor update in ${root} is incomplete. Run \`riftor update\` to retry.\n${reason}`,
+        { cause: err },
+      );
+    }
+    throw err;
+  } finally {
+    lock.close();
+  }
+}
+
+async function updateCheckout(
+  root: string,
+  options: UpdateOptions,
+  deps: UpdateDeps,
+  pendingPath?: string,
+): Promise<UpdateResult> {
+  const log = options.log ?? (() => {});
+  const pending = Boolean(pendingPath && deps.exists(pendingPath));
+
+  const branchResult = await requireSuccess(
     deps,
     ["git", "rev-parse", "--abbrev-ref", "HEAD"],
     root,
     "Reading the current branch",
+    options.signal,
   );
   const branch = branchResult.stdout.trim();
   if (!branch || branch === "HEAD") {
     throw new Error("The checkout is on a detached HEAD. Check out a branch that tracks an upstream first.");
   }
 
-  const upstreamResult = deps.run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], root);
+  const upstreamResult = await deps.run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], root, options.signal);
   if (upstreamResult.code !== 0 || !upstreamResult.stdout.trim()) {
     throw new Error(
       `Branch "${branch}" has no upstream. Set one with:\n  git branch --set-upstream-to=origin/${branch} ${branch}`,
@@ -199,7 +246,7 @@ export function runUpdate(options: UpdateOptions = {}, overrides: Partial<Update
   const upstream = upstreamResult.stdout.trim();
 
   if (!options.checkOnly) {
-    const status = deps.run(["git", "status", "--porcelain", "--untracked-files=no"], root);
+    const status = await deps.run(["git", "status", "--porcelain", "--untracked-files=no"], root);
     if (status.code !== 0) {
       throw new Error(`git status failed: ${status.stderr.trim() || status.stdout.trim()}`);
     }
@@ -214,25 +261,27 @@ export function runUpdate(options: UpdateOptions = {}, overrides: Partial<Update
   }
 
   const previousVersion = readPackageVersion(root, deps.readFile);
-  const previousCommit = requireSuccess(
+  const previousCommit = (await requireSuccess(
     deps,
     ["git", "rev-parse", "HEAD"],
     root,
     "Reading the current commit",
-  ).stdout.trim();
+    options.signal,
+  )).stdout.trim();
 
   const remote = upstream.includes("/") ? upstream.slice(0, upstream.indexOf("/")) : "";
   if (remote) {
     log(`Fetching ${remote}…`);
-    requireSuccess(deps, ["git", "fetch", remote, "--prune"], root, `git fetch ${remote}`);
+    await requireSuccess(deps, ["git", "fetch", remote, "--prune"], root, `git fetch ${remote}`, options.signal);
   }
 
-  const counts = requireSuccess(
+  const counts = (await requireSuccess(
     deps,
     ["git", "rev-list", "--left-right", "--count", `HEAD...${upstream}`],
     root,
     "Comparing the checkout with its upstream",
-  ).stdout.trim();
+    options.signal,
+  )).stdout.trim();
   const [aheadRaw = "0", behindRaw = "0"] = counts.split(/\s+/);
   const ahead = Number.parseInt(aheadRaw, 10) || 0;
   const behind = Number.parseInt(behindRaw, 10) || 0;
@@ -253,9 +302,9 @@ export function runUpdate(options: UpdateOptions = {}, overrides: Partial<Update
     built: false,
   };
 
-  if (options.checkOnly || behind === 0) return base;
+  if (!pendingPath || (behind === 0 && !pending)) return base;
 
-  if (ahead > 0) {
+  if (ahead > 0 && behind > 0) {
     throw new Error(
       `Branch "${branch}" has diverged from ${upstream}: ${ahead} local commit(s) and ${behind} upstream commit(s). ` +
         "Rebase or merge the upstream branch manually, then run `riftor update` again.",
@@ -269,39 +318,36 @@ export function runUpdate(options: UpdateOptions = {}, overrides: Partial<Update
     );
   }
 
-  log(`Fast-forwarding ${branch} to ${upstream} (${behind} commit${behind === 1 ? "" : "s"})…`);
-  emitOutput(log, requireSuccess(deps, ["git", "merge", "--ff-only", upstream], root, `git merge ${upstream}`));
-
-  const newCommit = requireSuccess(
-    deps,
-    ["git", "rev-parse", "HEAD"],
-    root,
-    "Reading the updated commit",
-  ).stdout.trim();
-  if (newCommit === previousCommit) {
-    return base;
-  }
-
-  try {
-    log("Installing dependencies (bun install)…");
-    emitOutput(log, requireSuccess(deps, ["bun", "install"], root, "bun install"));
-    if (!options.skipBuild) {
-      log("Rebuilding the extension bundle, server and Web UI…");
-      emitOutput(log, requireSuccess(deps, ["bun", "run", "build"], root, "bun run build"));
+  let newCommit = previousCommit;
+  if (behind > 0) {
+    // Record the pending work before moving HEAD, so an interrupted build can be retried.
+    if (!pending) writeFileSync(pendingPath, "", { flag: "wx" });
+    log(`Fast-forwarding ${branch} to ${upstream} (${behind} commit${behind === 1 ? "" : "s"})…`);
+    try {
+      emitOutput(log, await requireSuccess(deps, ["git", "merge", "--ff-only", upstream], root, `git merge ${upstream}`));
+    } catch (err) {
+      const head = await deps.run(["git", "rev-parse", "HEAD"], root);
+      if (!pending && head.code === 0 && head.stdout.trim() === previousCommit) rmSync(pendingPath);
+      throw err;
     }
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    throw new Error(
-      `Pulled ${behind} commit(s) into ${root}, but the post-update install/build failed. ` +
-        `Fix the error, then run \`bun install && bun run build\` in ${root}.\n${reason}`,
-    );
+    newCommit = (await requireSuccess(deps, ["git", "rev-parse", "HEAD"], root, "Reading the updated commit")).stdout.trim();
+  } else {
+    log("Retrying the incomplete update…");
   }
+
+  log("Installing dependencies (bun install)…");
+  emitOutput(log, await requireSuccess(deps, ["bun", "install"], root, "bun install"));
+  if (!options.skipBuild) {
+    log("Rebuilding the extension bundle, server and Web UI…");
+    emitOutput(log, await requireSuccess(deps, ["bun", "run", "build"], root, "bun run build"));
+  }
+  rmSync(pendingPath);
 
   return {
     ...base,
     newCommit,
     newVersion: readPackageVersion(root, deps.readFile),
-    updated: true,
+    updated: newCommit !== previousCommit,
     dependenciesInstalled: true,
     built: !options.skipBuild,
   };
@@ -321,6 +367,11 @@ export function formatUpdateResult(result: UpdateResult): string {
     const aheadNote =
       result.ahead > 0 ? ` Local branch is ${result.ahead} commit${result.ahead === 1 ? "" : "s"} ahead.` : "";
     return `Riftor is up to date with ${result.upstream} (${result.previousVersion}, ${short(result.previousCommit)}).${aheadNote}`;
+  }
+
+  if (!result.updated && result.dependenciesInstalled) {
+    return result.built ? "Completed the pending Riftor update and rebuilt the artifacts." :
+      "Completed the pending Riftor dependency install (build skipped with --no-build).";
   }
 
   if (!result.updated) {
