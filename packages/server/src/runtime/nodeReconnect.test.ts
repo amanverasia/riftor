@@ -129,15 +129,15 @@ describe("Node reconnect resync and liveness watchdog", () => {
   });
 
   test("heartbeats re-arm the watchdog and keep the node connected", async () => {
-    nodeHub = new NodeHub(stores, wsHub, config, { heartbeatTimeoutMs: 200 });
+    nodeHub = new NodeHub(stores, wsHub, config, { heartbeatTimeoutMs: 500 });
     const sock = connectNode(nodeHub, tokenId);
 
-    await sleep(120);
+    await sleep(250);
     nodeHub.handleMessage(sock.ws, JSON.stringify({ type: "node.heartbeat", capabilities: TEST_CAPS }));
-    await sleep(120); // would have timed out at t=200 without the re-arm
+    await sleep(300); // total 550ms > 500ms: would have timed out without the re-arm
     expect(nodeHub.isConnected(sock.machineId)).toBe(true);
 
-    await sleep(260);
+    await sleep(550);
     expect(nodeHub.isConnected(sock.machineId)).toBe(false);
   });
 
