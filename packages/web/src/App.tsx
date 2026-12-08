@@ -117,13 +117,19 @@ export function App() {
   activeEngagementIdRef.current = activeEngagementId;
   const [snapshot, setSnapshot] = useState<EngagementSnapshot | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
-  const [chainValid, setChainValid] = useState(true);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const [chainValid, setChainValid] = useState<boolean | null>(null);
   const [evidenceBrokenAtId, setEvidenceBrokenAtId] = useState<string | null>(null);
+  const snapshotEngagementRef = useRef<string | null>(null);
+  const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
   const [sessionMessages, setSessionMessages] = useState<SessionMessage[]>([]);
+  const [sessionMessagesLoading, setSessionMessagesLoading] = useState(false);
+  const [sessionMessagesError, setSessionMessagesError] = useState<string | null>(null);
+  const [sessionMessagesReload, setSessionMessagesReload] = useState(0);
   const [liveDeltas, setLiveDeltas] = useState<Record<string, { text: string; thinking: string }>>({});
 
   const [wsState, setWsState] = useState<WsConnectionState>("connecting");
@@ -196,16 +202,22 @@ export function App() {
   const createEngRef = useRef<HTMLFormElement>(null);
   const editEngRef = useRef<HTMLFormElement>(null);
   const deleteEngRef = useRef<HTMLDivElement>(null);
+  const mobileNavRef = useRef<HTMLElement>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  function toggleQuickTheme() {
-    const next: ThemeMode = effectiveTheme === "dark" ? "light" : "dark";
+  // Single source of truth for appearance: the sidebar toggle and Settings both go through here.
+  function changeTheme(next: ThemeMode) {
     setThemeMode(next);
     applyTheme(next);
   }
 
+  function toggleQuickTheme() {
+    changeTheme(effectiveTheme === "dark" ? "light" : "dark");
+  }
+
   const refreshEngagementSnapshot = useCallback(async (engId: string) => {
     setSnapshotLoading(true);
+    setSnapshotError(null);
     try {
       const [snapRes, evRes, brRes] = await Promise.all([
         apiFetch<EngagementSnapshot>(`/api/engagements/${engId}/snapshot`),
@@ -222,6 +234,13 @@ export function App() {
         setEvidenceBrokenAtId(evRes.brokenAtId ?? null);
         setBrowserContexts(brRes.contexts);
         setLastSyncedAt(new Date().toISOString());
+      }
+    } catch (err) {
+      if (activeEngagementIdRef.current === engId) {
+        // Never claim a verified chain when the check itself failed to load.
+        setChainValid(null);
+        setEvidenceBrokenAtId(null);
+        setSnapshotError(err instanceof Error ? err.message : String(err));
       }
     } finally {
       if (activeEngagementIdRef.current === engId) {
@@ -260,6 +279,7 @@ export function App() {
   }, []);
 
   const loadInitialState = useCallback(async () => {
+    setInitialLoadError(null);
     try {
       const [meRes, state, brStatusRes] = await Promise.all([
         apiFetch<{ principal: AuthPrincipal }>("/api/auth/me").catch(() => null),
@@ -292,6 +312,8 @@ export function App() {
         clearAuthToken();
         setTokenReady(false);
         setAuthError("Invalid or expired operator token.");
+      } else {
+        setInitialLoadError(err instanceof Error ? err.message : String(err));
       }
     }
   }, []);
@@ -550,8 +572,19 @@ export function App() {
     if (!tokenReady || !activeEngagementId) {
       setSnapshot(null);
       setSnapshotLoading(false);
+      setSnapshotError(null);
+      setChainValid(null);
       setEvidenceBrokenAtId(null);
+      snapshotEngagementRef.current = null;
       return;
+    }
+    if (snapshotEngagementRef.current !== activeEngagementId) {
+      // Switching engagements: never show the previous engagement's snapshot or chain verdict.
+      snapshotEngagementRef.current = activeEngagementId;
+      setSnapshot(null);
+      setSnapshotError(null);
+      setChainValid(null);
+      setEvidenceBrokenAtId(null);
     }
     void refreshEngagementSnapshot(activeEngagementId);
     if (pendingUrlSessionRef.current) return; // resolved once sessions load (below)
@@ -620,12 +653,29 @@ export function App() {
   useEffect(() => {
     if (!tokenReady || !activeSessionId) {
       setSessionMessages([]);
+      setSessionMessagesError(null);
+      setSessionMessagesLoading(false);
       return;
     }
-    void apiFetch<{ messages: SessionMessage[] }>(`/api/sessions/${activeSessionId}/messages`).then((r) =>
-      setSessionMessages(r.messages),
-    );
-  }, [tokenReady, activeSessionId]);
+    let active = true;
+    // Clear immediately so the previous session's transcript never flashes in the pane.
+    setSessionMessages([]);
+    setSessionMessagesError(null);
+    setSessionMessagesLoading(true);
+    apiFetch<{ messages: SessionMessage[] }>(`/api/sessions/${activeSessionId}/messages`)
+      .then((r) => {
+        if (active) setSessionMessages(r.messages);
+      })
+      .catch((err) => {
+        if (active) setSessionMessagesError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setSessionMessagesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tokenReady, activeSessionId, sessionMessagesReload]);
 
   async function createEngagement(e: React.FormEvent) {
     e.preventDefault();
@@ -720,9 +770,18 @@ export function App() {
     }
   }
 
+  // Declared before the token gate so the modal/drawer hooks below always run in the same order.
+  const activeEngagement =
+    snapshot?.engagement ?? engagements.find((e) => e.id === activeEngagementId) ?? null;
+
+  useModalFocus(showCreateEng, createEngRef);
+  useModalFocus(showEditEng && Boolean(activeEngagement), editEngRef);
+  useModalFocus(showDeleteEng && Boolean(activeEngagement), deleteEngRef);
+  useModalFocus(mobileMenuOpen, mobileNavRef, () => setMobileMenuOpen(false));
+
   if (!tokenReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas p-4">
+      <div className="flex min-h-dvh items-center justify-center bg-canvas p-4">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -776,12 +835,6 @@ export function App() {
   const otherPendingCount = approvals.filter(
     (a) => a.status === "pending" && Boolean(activeEngagementId) && a.engagementId !== activeEngagementId,
   ).length;
-  const activeEngagement =
-    snapshot?.engagement ?? engagements.find((e) => e.id === activeEngagementId) ?? null;
-
-  useModalFocus(showCreateEng, createEngRef);
-  useModalFocus(showEditEng && Boolean(activeEngagement), editEngRef);
-  useModalFocus(showDeleteEng && Boolean(activeEngagement), deleteEngRef);
 
   const isReadOnly = principal?.role === "viewer";
   const isAdmin = principal?.role === "admin";
@@ -908,12 +961,22 @@ export function App() {
   const tailscaleView = <AccessTailscaleView engagements={engagements} principal={principal} />;
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-canvas text-ink lg:flex-row">
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-canvas text-ink lg:flex-row">
+      {/* Mobile nav scrim: click-away closes the drawer; Escape is handled by useModalFocus. */}
+      {mobileMenuOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileMenuOpen(false)}
+          className="fixed inset-0 z-40 bg-black/45 backdrop-blur-xs lg:hidden"
+        />
+      )}
       {/* Sidebar */}
       <aside
+        ref={mobileNavRef}
+        aria-label="Primary navigation"
         className={`${
-          mobileMenuOpen ? "fixed inset-0 z-40 flex" : "hidden"
-        } w-64 shrink-0 flex-col border-r border-border bg-sidebar lg:static lg:flex`}
+          mobileMenuOpen ? "fixed inset-y-0 left-0 z-50 flex shadow-2xl" : "hidden"
+        } w-64 max-w-[85vw] shrink-0 flex-col border-r border-border bg-sidebar lg:static lg:flex lg:max-w-none lg:shadow-none`}
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -1103,6 +1166,7 @@ export function App() {
           <button
             type="button"
             aria-label="Open navigation menu"
+            aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen(true)}
             className="text-ink-2"
           >
@@ -1176,6 +1240,21 @@ export function App() {
         )}
 
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-6">
+          {initialLoadError && (initialStateLoaded || activeEngagement) && (
+            <div
+              role="alert"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface px-4 py-2.5 text-xs text-danger"
+            >
+              <span className="min-w-0 break-words">Could not load workspace state: {initialLoadError}</span>
+              <button
+                type="button"
+                onClick={() => void loadInitialState()}
+                className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           <Suspense fallback={<TabFallback />}>
             {!activeEngagement && activeTab === "machines" ? (
             machinesView
@@ -1188,11 +1267,35 @@ export function App() {
               isAdmin={isAdmin}
               canImport={canDeleteEngagement}
               readOnly={isReadOnly}
+              themeMode={themeMode}
+              onThemeChange={changeTheme}
               onEngagementImported={(eng) => {
                 adoptEngagement(eng);
                 setActiveTab("dashboard");
               }}
             />
+          ) : !activeEngagement && !initialStateLoaded ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-ink-muted">
+              {initialLoadError ? (
+                <>
+                  <p className="max-w-md break-words text-danger">
+                    Could not load workspace state: {initialLoadError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void loadInitialState()}
+                    className="rounded-lg border border-border bg-surface px-3 py-1.5 font-semibold text-ink hover:bg-surface-hover"
+                  >
+                    Retry
+                  </button>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-5 w-5 animate-spin text-ink-muted" />
+                  Loading workspace…
+                </>
+              )}
+            </div>
           ) : !activeEngagement ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <Crosshair className="h-10 w-10 text-accent/70" />
@@ -1255,6 +1358,9 @@ export function App() {
                   approvals={approvals}
                   chainValid={chainValid}
                   brokenAtId={evidenceBrokenAtId}
+                  snapshotLoading={snapshotLoading}
+                  snapshotError={snapshotError}
+                  onRetrySnapshot={() => void refreshEngagementSnapshot(activeEngagement.id)}
                   readOnly={isReadOnly}
                   onNavigateTab={handleNavigate}
                   onOpenSession={(sid) => {
@@ -1278,6 +1384,9 @@ export function App() {
                   sessions={sessions}
                   activeSessionId={activeSessionId}
                   messages={sessionMessages}
+                  messagesLoading={sessionMessagesLoading}
+                  messagesError={sessionMessagesError}
+                  onRetryMessages={() => setSessionMessagesReload((n) => n + 1)}
                   liveDeltas={liveDeltas}
                   readOnly={isReadOnly}
                   initialSessionFilter={opsSessionFilter}
@@ -1327,9 +1436,46 @@ export function App() {
               )}
               {(activeTab === "scope" || activeTab === "findings" || activeTab === "methodology") &&
                 !snapshot &&
-                snapshotLoading && (
+                (snapshotLoading ? (
                   <div className="flex h-full items-center justify-center text-xs text-ink-muted">
                     Loading engagement state...
+                  </div>
+                ) : snapshotError ? (
+                  <div
+                    role="alert"
+                    className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-danger"
+                  >
+                    <p className="max-w-md break-words">Could not load engagement state: {snapshotError}</p>
+                    <button
+                      type="button"
+                      onClick={() => void refreshEngagementSnapshot(activeEngagement.id)}
+                      className="rounded-lg border border-border bg-surface px-3 py-1.5 font-semibold text-ink hover:bg-surface-hover"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex h-full items-center justify-center text-xs text-ink-muted">
+                    No engagement state available yet.
+                  </div>
+                ))}
+              {(activeTab === "scope" || activeTab === "findings" || activeTab === "methodology") &&
+                snapshot &&
+                snapshotError && (
+                  <div
+                    role="alert"
+                    className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface px-4 py-2.5 text-xs text-danger"
+                  >
+                    <span className="min-w-0 break-words">
+                      Could not refresh engagement data: {snapshotError}. Showing the last loaded state.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void refreshEngagementSnapshot(activeEngagement.id)}
+                      className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+                    >
+                      Retry
+                    </button>
                   </div>
                 )}
               {activeTab === "scope" && snapshot && (
@@ -1410,6 +1556,8 @@ export function App() {
                   isAdmin={isAdmin}
                   canImport={canDeleteEngagement}
                   readOnly={isReadOnly}
+                  themeMode={themeMode}
+                  onThemeChange={changeTheme}
                   onEngagementImported={(eng) => {
                     adoptEngagement(eng);
                     setActiveTab("dashboard");

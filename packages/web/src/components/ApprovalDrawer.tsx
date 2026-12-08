@@ -26,6 +26,7 @@ export function ApprovalDrawer({
 }: Props) {
   const [inputValues, setInputValues] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [resolveErrors, setResolveErrors] = useState<Record<string, string>>({});
   const panelRef = useRef<HTMLDivElement>(null);
   useModalFocus(open, panelRef);
 
@@ -63,12 +64,23 @@ export function ApprovalDrawer({
   ) {
     if (readOnly) return;
     setBusyId(id);
+    setResolveErrors((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     try {
       const res = await apiFetch<{ approval: ApprovalRequest }>(`/api/approvals/${id}/resolve`, {
         method: "POST",
         body: JSON.stringify({ approved, value, allowHostForEngagement }),
       });
       onResolved(res.approval);
+    } catch (err) {
+      setResolveErrors((prev) => ({
+        ...prev,
+        [id]: err instanceof Error ? err.message : String(err),
+      }));
     } finally {
       setBusyId(null);
     }
@@ -147,6 +159,15 @@ export function ApprovalDrawer({
                   <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface p-2.5 font-mono text-xs text-ink">
                     {a.message}
                   </pre>
+
+                  {resolveErrors[a.id] && (
+                    <p
+                      role="alert"
+                      className="break-words rounded-lg border border-danger/40 bg-danger-surface px-2.5 py-1.5 text-[11px] text-danger"
+                    >
+                      Could not resolve this gate: {resolveErrors[a.id]}. It is still pending — retry below.
+                    </p>
+                  )}
 
                   {readOnly ? (
                     <div className="rounded-lg border border-border bg-surface px-3 py-2 text-xs text-ink-2">

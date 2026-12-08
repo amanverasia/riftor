@@ -1,0 +1,104 @@
+import { Database } from "bun:sqlite";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { WsHub } from "../api/wsHub.ts";
+import type { RiftorConfig } from "../config.ts";
+import { migrateSchema } from "../db/database.ts";
+import { RiftorStores } from "../db/stores.ts";
+import { SessionManager, type SessionTurnResult } from "./sessionManager.ts";
+
+describe("node session reconciliation glue", () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "riftor-reconcile-test-"));
+  const db = new Database(":memory:");
+  migrateSchema(db);
+  const stores = new RiftorStores(db, tmpDir);
+  const wsHub = { broadcast: () => {} } as unknown as WsHub;
+  const config = { dataDir: tmpDir, port: 0 } as unknown as RiftorConfig;
+  const sm = new SessionManager(stores, wsHub, config);
+
+  const engagement = stores.createEngagement({
+    name: "Reconcile Engagement",
+    scope: { target: "reconcile.test", inScope: ["reconcile.test"], outOfScope: [], mode: "strict" },
+  });
+  const machine = stores.addMachine({ name: "reconcile-node", kind: "remote_daemon" });
+
+  function newSession(title: string) {
+    return stores.createSessionRecord({
+      engagementId: engagement.id,
+      machineId: machine.id,
+      provider: "pi",
+      role: "red_teamer",
+      title,
+      workdir: "/tmp",
+    });
+  }
+
+  function adoptRuntime(sessionId: string): { idleListeners: Array<(res: SessionTurnResult) => void> } {
+    const rt = {
+      kind: "remote_node" as const,
+      machineId: machine.id,
+      sessionToken: "tok_fixture",
+      lastTurnError: null,
+      completedTurns: 0,
+      lastCompletedResult: null,
+      idleListeners: [] as Array<(res: SessionTurnResult) => void>,
+    };
+    (sm as unknown as { runtimes: Map<string, unknown> }).runtimes.set(sessionId, rt);
+    return rt;
+  }
+
+  function reconcile(result: {
+    machineId: string;
+    reattachedSessionIds: string[];
+    lostSessionIds: string[];
+  }) {
+    (sm as unknown as { handleSessionsReconciled: (r: typeof result) => void }).handleSessionsReconciled(result);
+  }
+
+  afterAll(() => {
+    db.close();
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("lost sessions are torn down, their approvals expired, and idle waiters released", () => {
+    const session = newSession("Lost session");
+    const rt = adoptRuntime(session.id);
+    const results: SessionTurnResult[] = [];
+    rt.idleListeners.push((res) => results.push(res));
+    const approval = stores.createApproval({
+      engagementId: engagement.id,
+      sessionId: session.id,
+      machineId: machine.id,
+      kind: "out_of_scope",
+      title: "Gate",
+      message: "Pending on a lost session",
+    });
+
+    reconcile({ machineId: machine.id, reattachedSessionIds: [], lostSessionIds: [session.id] });
+
+    expect(results).toEqual([{ ok: false, error: "machine_offline" }]);
+    expect((sm as unknown as { runtimes: Map<string, unknown> }).runtimes.has(session.id)).toBe(false);
+    expect(stores.getApproval(approval.id)?.status).toBe("expired");
+  });
+
+  test("reattached sessions are re-adopted so incoming frames are accepted", () => {
+    const session = newSession("Reattached session");
+    (sm as unknown as { retiredRuntimeSessions: Set<string> }).retiredRuntimeSessions.add(session.id);
+
+    reconcile({ machineId: machine.id, reattachedSessionIds: [session.id], lostSessionIds: [] });
+
+    expect((sm as unknown as { runtimes: Map<string, unknown> }).runtimes.has(session.id)).toBe(true);
+    expect((sm as unknown as { retiredRuntimeSessions: Set<string> }).retiredRuntimeSessions.has(session.id)).toBe(false);
+  });
+
+  test("reattached terminal sessions are not re-adopted", () => {
+    const session = newSession("Settled session");
+    stores.updateSessionState(session.id, { status: "settled" });
+
+    reconcile({ machineId: machine.id, reattachedSessionIds: [session.id], lostSessionIds: [] });
+
+    expect((sm as unknown as { runtimes: Map<string, unknown> }).runtimes.has(session.id)).toBe(false);
+  });
+});

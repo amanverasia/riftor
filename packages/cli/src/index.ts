@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type {
-  AccessRole,
   AccessTokenRecord,
   AgentSession,
   ApprovalRequest,
@@ -17,118 +18,116 @@ import type {
 import {
   configureTailscaleServe,
   getTailscaleStatus,
-  loadConfig,
   resolveTelemetryStatus,
   startRiftorNodeDaemon,
   startRiftorServer,
 } from "@riftor/server";
+import {
+  assertKnownFlags,
+  flagStr,
+  parseCliArgs,
+  parseExpiresHours,
+  parsePort,
+  parseRole,
+  parseScopeMode,
+} from "./args.ts";
+import { apiRequest, normalizeBaseUrl, resolveClientTarget, type ClientTarget } from "./client.ts";
+import { formatDoctorReport, runDoctor, summarizeDoctor } from "./doctor.ts";
+import {
+  formatApprovalLine,
+  formatEngagementLine,
+  formatMachineLine,
+  formatNodeTokenLine,
+  formatSessionLine,
+  formatShareTokenLine,
+  jsonList,
+  summarizeStatus,
+  type StateSnapshot,
+} from "./output.ts";
+import { RIFTOR_VERSION, versionLine } from "./version.ts";
 
-interface ParsedFlags {
-  positional: string[];
-  flags: Record<string, string | boolean>;
+/** Flags every client command understands. `--json` is added per read command. */
+const CONN_FLAGS = ["url", "data-dir", "port", "host", "token", "timeout"] as const;
+
+function resolveClientConn(flags: Record<string, string | boolean>): ClientTarget {
+  return resolveClientTarget({ flags });
 }
 
-const BOOLEAN_FLAGS = new Set(["tailscale", "serve", "no-open", "help", "no-auth", "refresh", "json"]);
-
-function parseCliArgs(argv: string[]): ParsedFlags {
-  const positional: string[] = [];
-  const flags: Record<string, string | boolean> = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (!arg.startsWith("--")) {
-      positional.push(arg);
-      continue;
-    }
-    const eq = arg.indexOf("=");
-    if (eq > 0) {
-      flags[arg.slice(2, eq)] = arg.slice(eq + 1);
-      continue;
-    }
-    const key = arg.slice(2);
-    if (BOOLEAN_FLAGS.has(key)) {
-      flags[key] = true;
-      continue;
-    }
-    const next = argv[i + 1];
-    if (next && !next.startsWith("--")) {
-      flags[key] = next;
-      i++;
-    } else {
-      flags[key] = true;
-    }
-  }
-  return { positional, flags };
+function printJson(value: unknown): void {
+  console.log(JSON.stringify(value, null, 2));
 }
 
-function flagStr(flags: Record<string, string | boolean>, key: string): string | undefined {
-  const v = flags[key];
-  return typeof v === "string" ? v : undefined;
-}
-
-function resolveClientConn(flags: Record<string, string | boolean>) {
-  const cfg = loadConfig({
-    dataDir: flagStr(flags, "data-dir"),
-    port: flagStr(flags, "port") ? Number(flagStr(flags, "port")) : undefined,
-    host: flagStr(flags, "host"),
-  });
-  const baseUrl = (flagStr(flags, "url") || `http://${cfg.host === "0.0.0.0" ? "127.0.0.1" : cfg.host}:${cfg.port}`).replace(/\/+$/, "");
-  return { baseUrl, token: cfg.authToken, cfg };
-}
-
-async function apiReq<T>(
-  conn: { baseUrl: string; token: string },
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<T> {
-  const res = await fetch(`${conn.baseUrl}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${conn.token}`,
-      "Content-Type": "application/json",
-    },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    throw new Error(String(data.error || `HTTP ${res.status}`));
-  }
-  return data as T;
+function wantsJson(flags: Record<string, string | boolean>): boolean {
+  return Boolean(flags.json);
 }
 
 function printHelp() {
-  console.log(`Riftor — Multi-Machine Red-Team Harness & Mission Control
+  console.log(`Riftor ${RIFTOR_VERSION} — Multi-Machine Red-Team Harness & Mission Control
 
 Usage:
+  riftor --version
   riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
-  riftor status
-  riftor tailscale
+  riftor doctor [--json]
+  riftor status [--json]
+  riftor tailscale [--json]
+  riftor sessions list [--json]
   riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
-  riftor share list
+  riftor share list [--json]
   riftor share revoke <tokenId>
   riftor node join <url> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]
   riftor node token create <label> [--expires-hours 168]
-  riftor node token list
+  riftor node token list [--json]
   riftor node token revoke <tokenId>
-  riftor engagements list
+  riftor engagements list [--json]
   riftor engagements create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible]
   riftor engagements seed-sample
   riftor engagements export <engagementId> [--out <file.json>]
   riftor engagements import <file.json>
-  riftor machines list
-  riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor]
+  riftor machines list [--json]
+  riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
   riftor machines probe <machineId> [--no-auth] [--refresh] [--json]   (readiness diagnostics)
   riftor attach <sessionId>
-  riftor approvals [approve <id> | deny <id>]`);
+  riftor approvals [approve <id> | deny <id>] [--json]
+
+Connection options (client commands):
+  --url <url>          Control plane base URL, e.g. http://127.0.0.1:4777
+  --host <host>        Control plane host (default 127.0.0.1)
+  --port <port>        Control plane port (default 4777)
+  --token <token>      Auth token (default: RIFTOR_AUTH_TOKEN or ~/.riftor/config.json)
+  --data-dir <dir>     Data directory holding config.json (default ~/.riftor)
+  --timeout <seconds>  Request timeout (default 15)
+
+  Read-only commands never create ~/.riftor/config.json; only \`riftor start\` does.`);
 }
 
 async function cmdStart(flags: Record<string, string | boolean>) {
-  const port = flagStr(flags, "port") ? Number(flagStr(flags, "port")) : undefined;
+  assertKnownFlags(
+    flags,
+    ["port", "host", "data-dir", "no-open", "tailscale", "serve"],
+    "riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]",
+  );
+  const port = parsePort(flags.port);
   const host = flagStr(flags, "host");
   const dataDir = flagStr(flags, "data-dir");
   const noOpen = Boolean(flags["no-open"]);
   const tailscale = Boolean(flags.tailscale);
   const serve = Boolean(flags.serve);
+
+  if (tailscale || serve) {
+    const ts = await getTailscaleStatus(port ?? 4777, "tailscale");
+    if (!ts.installed) {
+      console.warn(
+        "Warning: --tailscale/--serve requested, but the Tailscale CLI was not found. " +
+          "Riftor will still start, but remote Tailscale access will not work. " +
+          "Install Tailscale (https://tailscale.com/download) or drop the flag for local-only access.",
+      );
+    } else if (!ts.running) {
+      console.warn(
+        `Warning: --tailscale/--serve requested, but Tailscale is not running (state: ${ts.backendState}). ` +
+          "Run `tailscale up` first. Riftor will still start, but remote Tailscale access will not work.",
+      );
+    }
+  }
 
   const srv = await startRiftorServer({ port, host, dataDir, tailscale: tailscale || serve });
   const localMachine = srv.stores.listMachines().find((m) => m.kind === "local");
@@ -195,40 +194,57 @@ async function cmdStart(flags: Record<string, string | boolean>) {
 }
 
 async function cmdStatus(flags: Record<string, string | boolean>) {
+  assertKnownFlags(flags, [...CONN_FLAGS, "json"], "riftor status [--json]");
   const conn = resolveClientConn(flags);
-  const state = await apiReq<{
-    engagements: Engagement[];
-    machines: Machine[];
-    sessions: AgentSession[];
-    approvals: ApprovalRequest[];
-  }>(conn, "GET", "/api/state");
+  const state = await apiRequest<StateSnapshot>(conn, "GET", "/api/state");
 
-  const pendingApprovals = state.approvals.filter((a) => a.status === "pending");
+  if (wantsJson(flags)) {
+    printJson(summarizeStatus(conn.baseUrl, state));
+    return;
+  }
+
+  const summary = summarizeStatus(conn.baseUrl, state);
   console.log(`Riftor @ ${conn.baseUrl}`);
-  console.log(`  Engagements: ${state.engagements.length}`);
-  console.log(`  Machines:    ${state.machines.length} (${state.machines.filter((m) => m.status === "online").length} online)`);
-  console.log(`  Sessions:    ${state.sessions.length} (${state.sessions.filter((s) => s.status === "working").length} working, ${state.sessions.filter((s) => s.status === "blocked").length} blocked)`);
-  console.log(`  Approvals:   ${pendingApprovals.length} pending`);
+  console.log(`  Engagements: ${summary.engagements}`);
+  console.log(`  Machines:    ${summary.machines.total} (${summary.machines.online} online)`);
+  console.log(
+    `  Sessions:    ${summary.sessions.total} (${summary.sessions.working} working, ${summary.sessions.blocked} blocked)`,
+  );
+  console.log(`  Approvals:   ${summary.approvals.pending} pending`);
 }
 
+const ENGAGEMENTS_USAGE =
+  "riftor engagements list | create <name> --target <host> [--in-scope a,b] [--out-of-scope c] [--mode strict|flexible] | seed-sample | export <engagementId> [--out <file.json>] | import <file.json>";
+
 async function cmdEngagements(args: string[], flags: Record<string, string | boolean>) {
-  const conn = resolveClientConn(flags);
   const sub = args[0] || "list";
+  const subFlags: Record<string, readonly string[]> = {
+    list: ["json"],
+    create: ["target", "in-scope", "out-of-scope", "mode"],
+    export: ["out"],
+  };
+  assertKnownFlags(flags, [...CONN_FLAGS, ...(subFlags[sub] ?? [])], ENGAGEMENTS_USAGE);
+  const conn = resolveClientConn(flags);
   if (sub === "list") {
-    const { engagements } = await apiReq<{ engagements: Engagement[] }>(conn, "GET", "/api/engagements");
+    const { engagements } = await apiRequest<{ engagements: Engagement[] }>(conn, "GET", "/api/engagements");
+    if (wantsJson(flags)) {
+      printJson(jsonList("engagements", engagements));
+      return;
+    }
     for (const e of engagements) {
-      console.log(`${e.id}  ${e.name}  [${e.scope.target}]  (${e.scope.mode} / ${e.noiseProfile})`);
+      console.log(formatEngagementLine(e));
     }
     return;
   }
   if (sub === "create") {
     const name = args[1];
     if (!name) throw new Error("Usage: riftor engagements create <name> --target <host>");
-    const target = flagStr(flags, "target") || name;
+    const target = flagStr(flags, "target");
+    if (!target) throw new Error("Usage: riftor engagements create <name> --target <host>");
     const inScope = (flagStr(flags, "in-scope") || target).split(",").map((s) => s.trim()).filter(Boolean);
     const outOfScope = (flagStr(flags, "out-of-scope") || "").split(",").map((s) => s.trim()).filter(Boolean);
-    const mode = flagStr(flags, "mode") === "flexible" ? "flexible" : "strict";
-    const { engagement } = await apiReq<{ engagement: Engagement }>(conn, "POST", "/api/engagements", {
+    const mode = parseScopeMode(flags.mode);
+    const { engagement } = await apiRequest<{ engagement: Engagement }>(conn, "POST", "/api/engagements", {
       name,
       scope: { target, inScope, outOfScope, mode },
     });
@@ -236,7 +252,7 @@ async function cmdEngagements(args: string[], flags: Record<string, string | boo
     return;
   }
   if (sub === "seed-sample") {
-    const { engagement } = await apiReq<{ engagement: Engagement }>(
+    const { engagement } = await apiRequest<{ engagement: Engagement }>(
       conn,
       "POST",
       "/api/engagements/sample",
@@ -248,7 +264,7 @@ async function cmdEngagements(args: string[], flags: Record<string, string | boo
   if (sub === "export") {
     const id = args[1];
     if (!id) throw new Error("Usage: riftor engagements export <engagementId> [--out <file.json>]");
-    const archive = await apiReq<{ engagement: Engagement; chainValid: boolean; evidence: unknown[] }>(
+    const archive = await apiRequest<{ engagement: Engagement; chainValid: boolean; evidence: unknown[] }>(
       conn,
       "GET",
       `/api/engagements/${encodeURIComponent(id)}/archive`,
@@ -264,7 +280,7 @@ async function cmdEngagements(args: string[], flags: Record<string, string | boo
     const file = args[1];
     if (!file) throw new Error("Usage: riftor engagements import <file.json>");
     const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    const res = await apiReq<{
+    const res = await apiRequest<{
       engagement: Engagement;
       remapped: boolean;
       chainValid: boolean;
@@ -308,14 +324,26 @@ function printReadiness(r: MachineReadiness): void {
   }
 }
 
+const MACHINES_USAGE =
+  "riftor machines list | add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth] | probe <machineId> [--no-auth] [--refresh] [--json]";
+
 async function cmdMachines(args: string[], flags: Record<string, string | boolean>) {
-  const conn = resolveClientConn(flags);
   const sub = args[0] || "list";
+  const subFlags: Record<string, readonly string[]> = {
+    list: ["json"],
+    add: ["ssh", "port", "identity", "workdir", "no-auth"],
+    probe: ["no-auth", "refresh", "json"],
+  };
+  assertKnownFlags(flags, [...CONN_FLAGS, ...(subFlags[sub] ?? [])], MACHINES_USAGE);
+  const conn = resolveClientConn(flags);
   if (sub === "list") {
-    const { machines } = await apiReq<{ machines: Machine[] }>(conn, "GET", "/api/machines");
+    const { machines } = await apiRequest<{ machines: Machine[] }>(conn, "GET", "/api/machines");
+    if (wantsJson(flags)) {
+      printJson(jsonList("machines", machines));
+      return;
+    }
     for (const m of machines) {
-      const kali = m.capabilities.isKali ? " [Kali]" : "";
-      console.log(`${m.id}  ${m.name}${kali}  kind=${m.kind}  status=${m.status}  tools=${m.capabilities.tools.length}`);
+      console.log(formatMachineLine(m));
     }
     return;
   }
@@ -323,16 +351,16 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
     const name = args[1];
     const sshTarget = flagStr(flags, "ssh");
     if (!name || !sshTarget) throw new Error("Usage: riftor machines add <name> --ssh <user@host>");
-    const { machine } = await apiReq<{ machine: Machine }>(conn, "POST", "/api/machines", {
+    const { machine } = await apiRequest<{ machine: Machine }>(conn, "POST", "/api/machines", {
       name,
       kind: "ssh",
       sshTarget,
-      sshPort: flagStr(flags, "port") ? Number(flagStr(flags, "port")) : 22,
+      sshPort: parsePort(flags.port) ?? 22,
       sshIdentityFile: flagStr(flags, "identity"),
       remoteWorkdir: flagStr(flags, "workdir"),
     });
     console.log(`Added machine ${machine.id} (${machine.sshTarget}). Checking readiness...`);
-    const res = await apiReq<{ machine: Machine; readiness: MachineReadiness }>(
+    const res = await apiRequest<{ machine: Machine; readiness: MachineReadiness }>(
       conn,
       "POST",
       `/api/machines/${machine.id}/readiness`,
@@ -344,7 +372,7 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
   if (sub === "probe") {
     const id = args[1];
     if (!id) throw new Error("Usage: riftor machines probe <machineId> [--no-auth] [--refresh] [--json]");
-    const res = await apiReq<{ machine: Machine; readiness: MachineReadiness }>(conn, "POST", `/api/machines/${id}/readiness`, {
+    const res = await apiRequest<{ machine: Machine; readiness: MachineReadiness }>(conn, "POST", `/api/machines/${id}/readiness`, {
       checkAuth: !flags["no-auth"],
       refresh: Boolean(flags.refresh),
     });
@@ -362,32 +390,43 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
 }
 
 async function cmdApprovals(args: string[], flags: Record<string, string | boolean>) {
-  const conn = resolveClientConn(flags);
   const sub = args[0];
-  if (sub === "approve" || sub === "deny") {
+  const isResolve = sub === "approve" || sub === "deny";
+  assertKnownFlags(
+    flags,
+    isResolve ? CONN_FLAGS : [...CONN_FLAGS, "json"],
+    "riftor approvals [approve <id> | deny <id>] [--json]",
+  );
+  const conn = resolveClientConn(flags);
+  if (isResolve) {
     const id = args[1];
     if (!id) throw new Error(`Usage: riftor approvals ${sub} <approvalId>`);
-    const { approval } = await apiReq<{ approval: ApprovalRequest }>(conn, "POST", `/api/approvals/${id}/resolve`, {
+    const { approval } = await apiRequest<{ approval: ApprovalRequest }>(conn, "POST", `/api/approvals/${id}/resolve`, {
       approved: sub === "approve",
     });
     console.log(`${approval.id} -> ${approval.status}`);
     return;
   }
-  const { approvals } = await apiReq<{ approvals: ApprovalRequest[] }>(conn, "GET", "/api/approvals?status=pending");
+  const { approvals } = await apiRequest<{ approvals: ApprovalRequest[] }>(conn, "GET", "/api/approvals?status=pending");
+  if (wantsJson(flags)) {
+    printJson(jsonList("approvals", approvals));
+    return;
+  }
   if (approvals.length === 0) {
     console.log("No pending approvals.");
     return;
   }
   for (const a of approvals) {
-    console.log(`${a.id}  [${a.kind}]  session=${a.sessionId}  ${a.title}: ${a.message}`);
+    console.log(formatApprovalLine(a));
   }
 }
 
 async function cmdAttach(args: string[], flags: Record<string, string | boolean>) {
+  assertKnownFlags(flags, CONN_FLAGS, "riftor attach <sessionId>");
   const sessionId = args[0];
   if (!sessionId) throw new Error("Usage: riftor attach <sessionId>");
   const conn = resolveClientConn(flags);
-  const { messages } = await apiReq<{ messages: SessionMessage[] }>(
+  const { messages } = await apiRequest<{ messages: SessionMessage[] }>(
     conn,
     "GET",
     `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
@@ -416,19 +455,74 @@ async function cmdAttach(args: string[], flags: Record<string, string | boolean>
     if (!trimmed) continue;
     if (trimmed === "/quit" || trimmed === "/exit") break;
     if (trimmed === "/abort") {
-      await apiReq(conn, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/abort`);
+      await apiRequest(conn, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/abort`);
       console.log("[aborted]");
       continue;
     }
-    await apiReq(conn, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/prompt`, { message: trimmed });
+    await apiRequest(
+      conn,
+      "POST",
+      `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      { message: trimmed },
+      { timeoutMs: flags.timeout !== undefined ? conn.timeoutMs : null },
+    );
   }
   ws.close();
   rl.close();
 }
 
-async function cmdTailscale(flags: Record<string, string | boolean>) {
+async function cmdSessions(args: string[], flags: Record<string, string | boolean>) {
+  const sub = args[0] || "list";
+  const usage = "riftor sessions list [--json]";
+  assertKnownFlags(flags, [...CONN_FLAGS, "json"], usage);
+  if (sub !== "list") throw new Error(`Unknown sessions subcommand: ${sub}\nUsage: ${usage}`);
   const conn = resolveClientConn(flags);
-  const ts = await apiReq<TailscaleStatus>(conn, "GET", "/api/tailscale/status");
+  const { sessions } = await apiRequest<{ sessions: AgentSession[] }>(conn, "GET", "/api/sessions");
+  if (wantsJson(flags)) {
+    printJson(jsonList("sessions", sessions));
+    return;
+  }
+  if (sessions.length === 0) {
+    console.log("No sessions.");
+    return;
+  }
+  for (const s of sessions) {
+    console.log(formatSessionLine(s));
+  }
+}
+
+async function cmdDoctor(flags: Record<string, string | boolean>) {
+  assertKnownFlags(flags, [...CONN_FLAGS, "json"], "riftor doctor [--json]");
+  const dataDir = resolve(flagStr(flags, "data-dir") || process.env.RIFTOR_DATA_DIR || join(homedir(), ".riftor"));
+  const rawUrl = flagStr(flags, "url");
+  const parsedUrl = rawUrl ? new URL(normalizeBaseUrl(rawUrl)) : undefined;
+  const host = parsedUrl?.hostname ?? flagStr(flags, "host") ?? process.env.RIFTOR_HOST ?? "127.0.0.1";
+  const port = parsedUrl
+    ? parsedUrl.port
+      ? Number(parsedUrl.port)
+      : parsedUrl.protocol === "https:"
+        ? 443
+        : 80
+    : (parsePort(flags.port) ?? 4777);
+
+  const checks = await runDoctor({ dataDir, host, port });
+  const summary = summarizeDoctor(checks);
+  if (wantsJson(flags)) {
+    printJson({ checks, summary });
+  } else {
+    console.log(formatDoctorReport(checks));
+  }
+  if (!summary.ok) process.exitCode = 1;
+}
+
+async function cmdTailscale(flags: Record<string, string | boolean>) {
+  assertKnownFlags(flags, [...CONN_FLAGS, "json"], "riftor tailscale [--json]");
+  const conn = resolveClientConn(flags);
+  const ts = await apiRequest<TailscaleStatus>(conn, "GET", "/api/tailscale/status");
+  if (wantsJson(flags)) {
+    printJson(ts);
+    return;
+  }
   console.log(`Tailscale installed=${ts.installed} running=${ts.running} state=${ts.backendState} bindMode=${ts.bindMode}`);
   if (ts.self) {
     console.log(`  Self: ${ts.self.hostName} (${ts.self.dnsName}) IPs: ${ts.self.ips.join(", ")}`);
@@ -442,31 +536,39 @@ async function cmdTailscale(flags: Record<string, string | boolean>) {
   }
 }
 
+const SHARE_USAGE =
+  "riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24] | riftor share list | riftor share revoke <tokenId>";
+
 async function cmdShare(args: string[], flags: Record<string, string | boolean>) {
-  const conn = resolveClientConn(flags);
   const sub = args[0] || "list";
+  const allowed =
+    sub === "create" ? [...CONN_FLAGS, "role", "engagement", "expires-hours"] : sub === "list" ? [...CONN_FLAGS, "json"] : CONN_FLAGS;
+  assertKnownFlags(flags, allowed, SHARE_USAGE);
+  const conn = resolveClientConn(flags);
   if (sub === "list") {
-    const { tokens } = await apiReq<{ tokens: AccessTokenRecord[] }>(conn, "GET", "/api/access/tokens");
+    const { tokens } = await apiRequest<{ tokens: AccessTokenRecord[] }>(conn, "GET", "/api/access/tokens");
+    if (wantsJson(flags)) {
+      printJson(jsonList("tokens", tokens));
+      return;
+    }
     for (const t of tokens) {
-      const status = t.revokedAt ? "REVOKED" : t.expiresAt ? `exp=${t.expiresAt}` : "active";
-      console.log(`${t.id}  ${t.tokenPrefix}…  [${t.role}]  ${t.label}  eng=${t.engagementId || "*"}  ${status}`);
+      console.log(formatShareTokenLine(t));
     }
     return;
   }
   if (sub === "create") {
     const label = args[1] || "tailscale-user";
-    const roleRaw = flagStr(flags, "role") || "operator";
-    const role: AccessRole = roleRaw === "admin" || roleRaw === "viewer" ? roleRaw : "operator";
+    const role = parseRole(flags.role);
     const engagementId = flagStr(flags, "engagement");
-    const expiresInHours = flagStr(flags, "expires-hours") ? Number(flagStr(flags, "expires-hours")) : undefined;
+    const expiresInHours = parseExpiresHours(flags["expires-hours"]);
 
-    const { record, rawToken } = await apiReq<{ record: AccessTokenRecord; rawToken: string }>(
+    const { record, rawToken } = await apiRequest<{ record: AccessTokenRecord; rawToken: string }>(
       conn,
       "POST",
       "/api/access/tokens",
       { label, role, engagementId, expiresInHours },
     );
-    const ts = await apiReq<TailscaleStatus>(conn, "GET", "/api/tailscale/status").catch(() => null);
+    const ts = await apiRequest<TailscaleStatus>(conn, "GET", "/api/tailscale/status").catch(() => null);
     console.log(`Created access token ${record.id} (${record.label}, role=${record.role})`);
     console.log(`  Token:         ${rawToken}`);
     if (ts?.reachableUrls.tailscaleDns) {
@@ -484,7 +586,7 @@ async function cmdShare(args: string[], flags: Record<string, string | boolean>)
   if (sub === "revoke") {
     const id = args[1];
     if (!id) throw new Error("Usage: riftor share revoke <tokenId>");
-    await apiReq(conn, "DELETE", `/api/access/tokens/${encodeURIComponent(id)}`);
+    await apiRequest(conn, "DELETE", `/api/access/tokens/${encodeURIComponent(id)}`);
     console.log(`Revoked token ${id}`);
     return;
   }
@@ -494,6 +596,11 @@ async function cmdShare(args: string[], flags: Record<string, string | boolean>)
 async function cmdNode(args: string[], flags: Record<string, string | boolean>) {
   const sub = args[0];
   if (sub === "join") {
+    assertKnownFlags(
+      flags,
+      ["url", "token", "name", "workdir", "machine-id"],
+      "riftor node join <controlPlaneUrl> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]",
+    );
     const url = args[1] || flagStr(flags, "url");
     const token = flagStr(flags, "token");
     if (!url || !token) {
@@ -526,20 +633,28 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
   }
 
   if (sub === "token") {
-    const conn = resolveClientConn(flags);
     const tokSub = args[1] || "list";
+    assertKnownFlags(
+      flags,
+      tokSub === "create" ? [...CONN_FLAGS, "expires-hours"] : tokSub === "list" ? [...CONN_FLAGS, "json"] : CONN_FLAGS,
+      "riftor node token create <label> [--expires-hours 168] | riftor node token list [--json] | riftor node token revoke <tokenId>",
+    );
+    const conn = resolveClientConn(flags);
     if (tokSub === "list") {
-      const { tokens } = await apiReq<{ tokens: NodeJoinTokenRecord[] }>(conn, "GET", "/api/nodes/tokens");
+      const { tokens } = await apiRequest<{ tokens: NodeJoinTokenRecord[] }>(conn, "GET", "/api/nodes/tokens");
+      if (wantsJson(flags)) {
+        printJson(jsonList("tokens", tokens));
+        return;
+      }
       for (const t of tokens) {
-        const status = t.revokedAt ? "REVOKED" : t.expiresAt ? `exp=${t.expiresAt}` : "active";
-        console.log(`${t.id}  ${t.tokenPrefix}…  ${t.label}  machine=${t.machineId || "pending"}  ${status}`);
+        console.log(formatNodeTokenLine(t));
       }
       return;
     }
     if (tokSub === "create") {
       const label = args[2] || "remote-node";
-      const expiresInHours = flagStr(flags, "expires-hours") ? Number(flagStr(flags, "expires-hours")) : undefined;
-      const res = await apiReq<{
+      const expiresInHours = parseExpiresHours(flags["expires-hours"]);
+      const res = await apiRequest<{
         record: NodeJoinTokenRecord;
         rawToken: string;
         joinUrl: string;
@@ -553,7 +668,7 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
     if (tokSub === "revoke") {
       const id = args[2];
       if (!id) throw new Error("Usage: riftor node token revoke <tokenId>");
-      await apiReq(conn, "DELETE", `/api/nodes/tokens/${encodeURIComponent(id)}`);
+      await apiRequest(conn, "DELETE", `/api/nodes/tokens/${encodeURIComponent(id)}`);
       console.log(`Revoked node token ${id}`);
       return;
     }
@@ -568,14 +683,25 @@ async function main() {
   const cmd = positional[0];
   const rest = positional.slice(1);
 
-  if (!cmd || cmd === "help" || flags.help) {
+  if (flags.version || cmd === "version") {
+    console.log(versionLine());
+    return;
+  }
+  if (flags.help) {
+    printHelp();
+    return;
+  }
+  if (!cmd || cmd === "help") {
+    assertKnownFlags(flags, [], "riftor help");
     printHelp();
     return;
   }
 
   if (cmd === "start") return await cmdStart(flags);
+  if (cmd === "doctor") return await cmdDoctor(flags);
   if (cmd === "status") return await cmdStatus(flags);
   if (cmd === "tailscale") return await cmdTailscale(flags);
+  if (cmd === "sessions") return await cmdSessions(rest, flags);
   if (cmd === "share") return await cmdShare(rest, flags);
   if (cmd === "node") return await cmdNode(rest, flags);
   if (cmd === "engagements") return await cmdEngagements(rest, flags);
