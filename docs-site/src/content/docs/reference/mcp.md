@@ -15,7 +15,7 @@ Content-Type: application/json
 
 It speaks JSON-RPC 2.0 over Streamable HTTP and answers `initialize`, `tools/list` and `tools/call`. The `notifications/initialized` notification gets an empty `204`.
 
-Requests need an unpinned access token or the master token. Engagement-pinned tokens and session tokens get `403` on `/mcp`. A `viewer` token cannot `POST`, so it cannot use `/mcp` either.
+Use the master token or an access token that is not pinned to an engagement. Engagement-pinned access tokens get `403` on `/mcp`. A `viewer` token cannot `POST`, so it cannot use `/mcp` either. The tools take an `engagementId`, so they work across engagements.
 
 ```sh
 curl -s http://127.0.0.1:4777/mcp \

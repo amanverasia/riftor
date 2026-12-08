@@ -67,7 +67,7 @@ The orchestrator uses both:
 ## Trust boundaries and guardrails
 
 1. **Scope matching.** Boundary-anchored, with exclusions evaluated first. See [Scope and approvals](/guides/scope-and-approvals/).
-2. **Approval bridge.** When the extension finds an out-of-scope host, an unlisted host in strict mode or a dangerous command, it asks for confirmation. The session manager intercepts the request, marks the session `blocked`, stores an approval and broadcasts it. Resolving it allows once, allows the host for the engagement, or denies.
+2. **Approval bridge.** When the extension finds an out-of-scope host, an unlisted host in strict mode or a dangerous command in a shell, Caido or probe call, it asks for confirmation (the network tools refuse such hosts outright). The session manager intercepts the request, marks the session `blocked`, stores an approval and broadcasts it. Resolving it allows once, allows the host for the engagement, or denies.
 3. **Untrusted output framing.** Output from `riftor_http`, `riftor_recon` and `riftor_burp` is wrapped in `<<<RIFTOR_UNTRUSTED_<nonce> ...>>>` delimiters, with collision sanitization, so the model treats target content as data.
 4. **Evidence chain.** Each receipt is hashed together with the previous one. See [Evidence chain](/concepts/evidence-chain/).
 5. **Secret isolation.** The operator token is in `config.json` and integration tokens are in `secrets.json` or the environment, both mode `0600`. They are never hardcoded and never returned over REST. See [Configuration files](/reference/configuration/).

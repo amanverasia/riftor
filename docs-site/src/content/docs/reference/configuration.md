@@ -22,7 +22,10 @@ Treat the whole data directory as sensitive. The database holds raw requests, re
 
 ### If a file is corrupt
 
-Riftor never silently discards a broken `config.json` or `secrets.json`. It copies the file to `<name>.corrupt-<timestamp>` and refuses to continue (for `config.json`, it does **not** mint a new token). Fix the JSON, or delete the file on purpose to start over. Deleting `config.json` makes existing Mission Control links and access tokens stop working.
+Riftor never silently discards a broken `config.json` or `secrets.json`. It copies the file to `<name>.corrupt-<timestamp>` first.
+
+- **`config.json`:** Riftor refuses to start and does **not** mint a new token. Fix the JSON, or delete the file on purpose to start over. Deleting it makes existing Mission Control links and access tokens stop working.
+- **`secrets.json`:** Riftor starts, prints a warning with the backup path, and runs without the stored credentials until you restore the backup or fix the file.
 
 ## `config.json`
 

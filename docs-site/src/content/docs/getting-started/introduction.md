@@ -12,7 +12,7 @@ It is a TypeScript and Bun project. It stores everything in a local SQLite datab
 - **A control plane.** One daemon (`riftor start`) serves the Mission Control web UI, a REST API, a WebSocket stream and an [MCP endpoint](/reference/mcp/).
 - **Agents on any machine.** Run sessions locally, or on a remote box that [joins outbound](/guides/remote-nodes/) over Tailscale or any network. An SSH fallback exists for hosts where you cannot install Riftor.
 - **A shared engagement.** Scope rules, an asset graph, an exploration graph, a 140-item OWASP and business-logic methodology checklist, findings and evidence all live in one place and are visible to every session.
-- **Guardrails.** A scope matcher and a dangerous-command gate run before an agent touches the network. Out-of-scope or risky actions pause for an [operator approval](/guides/scope-and-approvals/).
+- **Guardrails.** A scope matcher and a dangerous-command gate run before an agent touches the network. Out-of-scope or risky shell commands pause for an [operator approval](/guides/scope-and-approvals/), and the network tools refuse out-of-scope targets outright.
 - **Evidence and reports.** HTTP exchanges, Caido requests, screenshots and PoC artifacts are linked into a [SHA-256 chain](/concepts/evidence-chain/). Findings go through [human review](/guides/findings-review/) and export as [redacted reports](/guides/reports/).
 
 ## How the pieces fit

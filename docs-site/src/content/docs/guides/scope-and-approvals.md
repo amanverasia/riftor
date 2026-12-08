@@ -3,7 +3,7 @@ title: Scope and approvals
 description: How engagement scope is matched, which actions pause for approval, and how to resolve them.
 ---
 
-Every engagement has a scope. Before an agent runs a network command or sends a request, the Riftor extension checks the target host against that scope. Anything outside it, and anything dangerous, pauses for a human.
+Every engagement has a scope. Before an agent runs a network command or sends a request, the Riftor extension checks the target host against that scope. Depending on the tool, a target outside scope either pauses for a human or is refused outright, and dangerous commands pause for a human.
 
 ## Defining scope
 
@@ -33,20 +33,32 @@ Each host gets one of three verdicts: `in_scope`, `out_of_scope` or `unlisted` (
 | Verdict | `strict` | `flexible` |
 | --- | --- | --- |
 | `in_scope` | allowed | allowed |
-| `unlisted` | asks the operator | allowed |
-| `out_of_scope` | asks the operator | asks the operator |
+| `unlisted` | stopped | allowed |
+| `out_of_scope` | stopped | stopped |
 
-`strict` is the default.
+`strict` is the default. "Stopped" means one of two things, depending on the tool.
 
-Scope checks cover shell commands, `riftor_http` and `riftor_recon`, Caido senders, [Burp calls](/guides/burp-caido/) and every navigation and subresource request of the [Riftor Browser](/guides/browser/). Burp and Browser checks do not exempt loopback addresses.
+## Where checks run
+
+**Operator prompt.** Before the agent runs a `bash` command, a Caido sender tool (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`) or `riftor_probe`, the extension checks the target host. If the verdict is "stopped", the session pauses and asks you, as described [below](#the-approval-flow). In bash commands, loopback addresses and the OSINT infrastructure hosts are skipped. If no operator interface is available to ask, the call is blocked.
+
+**Hard block.** The tools `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp` and `riftor_browser` check the host again inside the tool and refuse with a `BLOCKED` error. There is no prompt here. To let the agent continue, add the host to the engagement's in-scope list (for example from an earlier **Allow Host for Engagement**, or in **Attack Surface**). `riftor_burp` scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks every non-OSINT host.
+
+The [Riftor Browser](/guides/browser/) is additionally guarded on the control plane: it blocks out-of-scope requests, blocks private, loopback and metadata addresses unless they are explicitly in scope, and in strict mode blocks top-level navigation to unlisted hosts.
 
 ## Dangerous commands
 
-Some commands need approval regardless of scope. The extension flags destructive deletes at the filesystem root or home, `mkfs` and `dd` to a device, fork bombs, flood or DoS utilities (`--flood`, `hping3`, `slowloris`) and high-rate `masscan`.
+Separately from scope, the extension asks for approval before running a `bash` command that matches one of these rules:
+
+- destructive `rm -rf` at the filesystem root, `*` or the home directory
+- filesystem format or wipe (`mkfs`, or `dd` writing to a device)
+- a fork bomb
+- a network flood or DoS utility (`--flood`, `hping3`, `slowloris`)
+- `masscan` at a rate above 5000 packets per second
 
 ## The approval flow
 
-When a check fails, the extension asks the control plane for a decision. The session moves to `blocked`, an approval is stored and broadcast, and it shows up in the Attention Queue and the approval drawer. Approvals have a kind: `out_of_scope`, `dangerous_command`, `budget_limit`, `browser_install`, or an agent-initiated `agent_confirm`, `agent_select` or `agent_input`.
+When a prompt-path check fails, the session moves to `blocked`, an approval is stored and broadcast, and it shows up in the Attention Queue and the approval drawer. Approvals have a kind: `out_of_scope`, `dangerous_command`, `budget_limit`, `browser_install`, or an agent-initiated `agent_confirm`, `agent_select` or `agent_input`.
 
 For scope approvals you choose:
 

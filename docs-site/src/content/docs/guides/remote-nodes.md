@@ -27,7 +27,7 @@ In **Node Fleet**, or from the CLI:
 riftor node token create office-kali --expires-hours 168
 ```
 
-The command prints the token (`rfn_...`) and a ready-to-run join command. The default expiry is 168 hours. Only the SHA-256 digest of a token is stored. Creating tokens needs an `admin` token.
+The command prints the token (`rfn_...`) and a ready-to-run join command. The CLI help lists 168 hours as the default expiry. Only the SHA-256 digest of a token is stored. Creating tokens needs an `admin` token.
 
 ### 3. Join from the remote machine
 
@@ -78,4 +78,4 @@ Riftor stages the extension on the host and starts the agent over SSH with a rev
 
 ## Tailscale helpers
 
-`riftor tailscale` prints the Tailscale state, your reachable URLs and online peers. Online peers also appear in the **Machines** view with a one-click prefill for adding an SSH worker.
+`riftor tailscale` prints the Tailscale state, your reachable URLs and online peers. Online peers also appear in **Node Fleet** with a one-click prefill for adding an SSH worker.

@@ -34,7 +34,7 @@ ssh -N -L 9876:127.0.0.1:9876 kali
 
 ### Safety
 
-- Every call is scope-checked. Riftor scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks each non-OSINT host, with no loopback exemption.
+- Every call is scope-checked, with no loopback exemption. Riftor scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks each non-OSINT host. An out-of-scope host is refused, not prompted.
 - Output returned to the agent is truncated and wrapped in untrusted nonce delimiters.
 - `viewer` tokens get `403` on tool calls. Engagement-pinned tokens and session tokens cannot override the engagement.
 
@@ -48,8 +48,8 @@ In **Settings**, set the Caido URL (default `http://127.0.0.1:8080`) and a Caido
 
 ### Use
 
-- Browse recent requests and filter them from the Caido view.
+- Browse and filter recent Caido requests in Mission Control.
 - Attach a request to an engagement, optionally to a finding, as a `caido_request` evidence receipt with its raw request, raw response and a generated curl command. It joins the [evidence chain](/concepts/evidence-chain/).
-- When an agent uses Caido sender tools (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`), the extension scope-checks the target hosts first.
+- When an agent uses Caido sender tools (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`), the extension scope-checks the target hosts first and asks you before allowing an out-of-scope or strict-unlisted one.
 
 Changing Caido settings needs an `admin` token.

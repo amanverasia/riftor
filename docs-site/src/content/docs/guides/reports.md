@@ -58,4 +58,4 @@ The MCP tool `riftor_report_export` always returns a redacted report.
 
 ## Integrity line
 
-Reports include whether the engagement's evidence chain verified when the report was generated. See [Evidence chain](/concepts/evidence-chain/).
+The Markdown and JSON reports include whether the engagement's evidence chain verified when the report was generated. See [Evidence chain](/concepts/evidence-chain/).

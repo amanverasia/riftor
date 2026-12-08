@@ -40,7 +40,7 @@ You see the result in several places:
 
 - the Dashboard **Attention Queue** raises an evidence integrity alert
 - [`riftor doctor`](/reference/cli/#riftor-doctor) verifies the chain for every engagement
-- every [report](/guides/reports/) states whether the stored chain verified
+- [Markdown and JSON reports](/guides/reports/) state whether the stored chain verified
 - `riftor_evidence_list` over [MCP](/reference/mcp/) returns the status
 - [archive import](/guides/archives/) recomputes the chain and refuses a broken archive
 

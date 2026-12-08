@@ -65,7 +65,7 @@ riftor attach <sessionId>
 
 ## 5. Handle approvals
 
-When an agent wants to hit an unlisted host or run a risky command, the session blocks and an approval appears in Mission Control. You can also resolve it from the CLI:
+When an agent wants to run a shell command against an unlisted or out-of-scope host, or run a risky command, the session blocks and an approval appears in Mission Control. You can also resolve it from the CLI:
 
 ```sh
 riftor approvals

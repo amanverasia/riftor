@@ -3,7 +3,7 @@ title: Access and RBAC
 description: The master token, access tokens with admin, operator and viewer roles, and session tokens.
 ---
 
-Every API, WebSocket and MCP request needs a token. Send it as `Authorization: Bearer <token>`, or as a `token` query parameter (the web UI and `riftor attach` use this for the WebSocket). Requests with no valid token get `401`.
+Every API, WebSocket and MCP request needs a token, except `GET /api/health` and the static Web UI files. Send it as `Authorization: Bearer <token>`, or as a `token` query parameter (the web UI and `riftor attach` use this for the WebSocket). Requests with no valid token get `401`.
 
 ## Token types
 
@@ -55,7 +55,7 @@ riftor share revoke <tokenId>
 
 ### Engagement-pinned tokens
 
-A token with an `engagementId` can only touch that engagement. Requests for another engagement get `403`, state and WebSocket updates are filtered to that engagement, it cannot call the global `/mcp` endpoint, and it cannot create new engagements unless it is `admin`.
+A token with an `engagementId` can only touch that engagement. Requests for another engagement get `403`, state and WebSocket updates are filtered to that engagement, it gets `403` on the global `/mcp` endpoint, and it cannot create new engagements unless it is `admin`.
 
 ## Session tokens
 
@@ -63,8 +63,7 @@ Each spawned agent session gets an ephemeral `RIFTOR_SESSION_TOKEN`, bound to it
 
 A session token:
 
-- works only on its own engagement's routes and on `/api/agent/*`
-- cannot call the global `/mcp` endpoint
+- works only on its own engagement's routes, on `/api/agent/*` and on `/mcp`
 - cannot make human review decisions. Findings an agent creates are always `needs_review`, and editing an approved finding's content sends it back to review.
 
 ## Who am I
