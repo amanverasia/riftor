@@ -45,6 +45,7 @@ export * from "./browser/browserHub.ts";
 export * from "./mcp/mcpServer.ts";
 export * from "./telemetry/settings.ts";
 export * from "./telemetry/heartbeat.ts";
+export * from "./telemetry/rollup.ts";
 export * from "./telemetry/sender.ts";
 
 export interface RiftorServerHandle {
