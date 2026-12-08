@@ -70,6 +70,13 @@ bun run riftor start  # Start built control plane locally
 - **Deploys are automatic:** Cloudflare Workers Builds deploys Worker `riftor-site` on every push to `main` that touches `site/*`, `install.sh` or the root `package.json`. Nothing to run after merging. `cd site && npm run deploy` is only a manual fallback.
 - **Cloudflare Web Analytics is allowed.** Keep `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src` in `site/public/_headers`.
 
+## Documentation site (`docs-site/`)
+
+- `docs-site/` is the docs.riftor.dev Astro Starlight site. It uses npm, not Bun, and sits outside the Bun workspace. Pages are Markdown in `docs-site/src/content/docs/`; the sidebar lives in `docs-site/astro.config.mjs`. CI is `.github/workflows/docs-site.yml`, and the build fails on broken internal links.
+- **User-facing CLI, API, or UI changes must update the matching docs.riftor.dev page in `docs-site/` in the same PR.**
+- **Deploys are automatic:** Cloudflare Workers Builds deploys Worker `riftor-docs` on every push to `main` that touches `docs-site/*`. Nothing to run after merging. `cd docs-site && npm run deploy` is only a manual fallback.
+- Keep `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src` in `docs-site/public/_headers`. Do not name files in `docs-site/` `*.test.ts` or `*.test.js`, or the root `bun test` will pick them up.
+
 ## Parallel Collaboration Guidelines
 
 Check open GitHub issues and labels in `amanverasia/riftor` before picking up work (all `P0`/`P1` Mission Control and Finding Review tracks from `TODO.md` have landed on `main`). When starting parallel workstreams, read each issue's **Handoff Status & Conflict Boundaries** and **Locked-In Decisions** sections so concurrent branches stay conflict-free.

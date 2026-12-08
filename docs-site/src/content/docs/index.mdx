@@ -1,0 +1,36 @@
+---
+title: Riftor documentation
+description: Guides and reference for Riftor, the multi-machine red-team agent harness and Mission Control.
+template: splash
+hero:
+  tagline: Run red-team agents across your machines from one Mission Control, with a shared scope and a tamper-evident evidence trail.
+  actions:
+    - text: Get started
+      link: /getting-started/introduction/
+      icon: right-arrow
+      variant: primary
+    - text: CLI reference
+      link: /reference/cli/
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<CardGrid>
+  <Card title="Install" icon="download">
+    Homebrew, a checksum-verified shell installer, release binaries, or build from source. See [Install](/getting-started/install/).
+  </Card>
+  <Card title="First engagement" icon="rocket">
+    Start the control plane, open Mission Control and launch a session. See [Quickstart](/getting-started/quickstart/).
+  </Card>
+  <Card title="Remote machines" icon="laptop">
+    Join a Kali box or VPS with one outbound command. See [Remote nodes](/guides/remote-nodes/).
+  </Card>
+  <Card title="Evidence you can trust" icon="approve-check">
+    Every receipt sits in a SHA-256 chain. See [Evidence chain](/concepts/evidence-chain/).
+  </Card>
+</CardGrid>
+
+:::caution[Authorized use only]
+Riftor is for authorized security assessments, penetration testing and bug bounty research within explicitly approved scopes. You are responsible for getting authorization before you test any target.
+:::

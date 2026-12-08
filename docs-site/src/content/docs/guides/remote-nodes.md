@@ -1,0 +1,81 @@
+---
+title: Remote nodes
+description: Run agents on other machines with riftor node join, Tailscale, or an SSH fallback.
+---
+
+Riftor can run sessions on machines other than the one hosting the control plane. There are two ways to connect them. Prefer `riftor node join`.
+
+## Node join (outbound relay)
+
+The remote machine runs a small daemon that opens an **outbound** WebSocket to the control plane at `/ws/node`. You need no SSH keys and no inbound ports on the remote box, so it works behind NAT. The daemon reconnects automatically.
+
+### 1. Expose the control plane
+
+Start the control plane so the remote machine can reach it. Over Tailscale:
+
+```sh
+riftor start --tailscale
+```
+
+`--tailscale` binds `0.0.0.0` and rejects any request that does not come from loopback or a Tailscale address (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) with HTTP `403`. Add `--serve` to also publish HTTPS through `tailscale serve`. Without Tailscale, point the node at any URL it can reach, but be careful: the control plane is only as private as the network path.
+
+### 2. Mint a node join token
+
+In **Node Fleet**, or from the CLI:
+
+```sh
+riftor node token create office-kali --expires-hours 168
+```
+
+The command prints the token (`rfn_...`) and a ready-to-run join command. The CLI help lists 168 hours as the default expiry. Only the SHA-256 digest of a token is stored. Creating tokens needs an `admin` token.
+
+### 3. Join from the remote machine
+
+Install Riftor there (the standalone binary is enough, Bun is not needed), then run:
+
+```sh
+riftor node join http://your-host.your-tailnet.ts.net:4777 --token <rfn_token> --name office-kali
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--token <rfn_...>` | Required. The join token. |
+| `--name <label>` | Machine name shown in Mission Control. |
+| `--workdir <dir>` | Working directory on the node. Default in the help text is `~/.riftor-node`. |
+| `--machine-id <id>` | Reuse a specific machine id. |
+
+The daemon downloads the current extension bundle from the control plane, verifies which local tools actually run, and reports them. Mission Control then lists the machine in **Node Fleet** and the planner can dispatch workers there.
+
+Manage tokens with `riftor node token list` and `riftor node token revoke <tokenId>`.
+
+### Network drops
+
+Remote `omp` and `pi` sessions keep running locally on the node through brief network or Tailscale drops. When a node disconnects, Mission Control shows a `machine_offline` warning right away. If the node comes back within the grace window the warning clears. After the window (60 seconds by default) it escalates. With a [webhook](/guides/webhooks/) configured, you get a `machine.offline` alert.
+
+### Readiness checks
+
+Before you launch on a machine, probe it:
+
+```sh
+riftor machines probe <machineId>
+```
+
+The report says whether the machine is `READY`, `DEGRADED` (can launch, with warnings) or `BLOCKED`, which providers are installed and signed in, and whether sign-in has expired, with numbered remediation steps. It exits non-zero when blocked. Add `--no-auth` to skip the sign-in check, `--refresh` to bypass cached results and `--json` for machine-readable output.
+
+Riftor runs each tool it finds to confirm it works, so a broken binary (for example the wrong `httpx`) is not advertised to agents.
+
+## SSH fallback
+
+For a host where you cannot install Riftor, register it as an agentless SSH machine:
+
+```sh
+riftor machines add kali-lab --ssh user@host --port 22 --identity ~/.ssh/id_ed25519 --workdir /tmp/riftor
+```
+
+Riftor stages the extension on the host and starts the agent over SSH with a reverse tunnel (`-R`) so the extension can call back to the control plane. After adding, it runs the same readiness check. Pass `--no-auth` to skip the sign-in probe. Adding a machine needs an `admin` token.
+
+`riftor machines list` shows every machine.
+
+## Tailscale helpers
+
+`riftor tailscale` prints the Tailscale state, your reachable URLs and online peers. Online peers also appear in **Node Fleet** with a one-click prefill for adding an SSH worker.

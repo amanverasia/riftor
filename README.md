@@ -4,6 +4,8 @@
 
 Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https://github.com/pingdotgg/t3code) and [Herdr](https://github.com/herdrdev/herdr)) with a structured offensive security engine (inspired by [ARTEX](https://github.com/BaaRai/ARTEX)). It drives your existing **`omp`**, **`pi`**, and **ACP** agents locally and over SSH from one Mission Control UI and CLI daemon — sharing a single engagement scope, Asset & Exploration graphs, OWASP methodology tracker, Caido proxy history, and tamper-evident SHA-256 evidence vault.
 
+**Full documentation: [https://docs.riftor.dev](https://docs.riftor.dev)**
+
 ---
 
 ## Core Capabilities

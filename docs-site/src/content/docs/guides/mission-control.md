@@ -1,0 +1,40 @@
+---
+title: Mission Control tour
+description: The sections of the Mission Control web UI and what each one is for.
+---
+
+Mission Control is the web UI served by the control plane. Open the tokenized URL that `riftor start` prints. It has two themes, **Paper Light** (the default) and **Warm Ink Dark**, plus a System mode that follows your OS.
+
+The sidebar groups the app into engagement views and infrastructure views.
+
+## Engagement views
+
+| View | What it shows |
+| --- | --- |
+| **Dashboard** | The overview. An **Attention Queue** lists pending approvals, blocked sessions, disconnected workers, evidence integrity alerts and findings awaiting review, each with a reason and a link to the item. Cards below summarize sessions, coverage and finding review, and show live fleet health. |
+| **Ops Console** | Live sessions and their transcripts, grouped and searchable, with Markdown rendering. Send prompts, switch model or thinking level, and abort or stop a session. |
+| **Browser** | The [Riftor Browser](/guides/browser/): a live mirror of the agent's headless Chromium, with interactive login and saved auth profiles. |
+| **Activity** | A searchable timeline of what happened in the engagement. Filters are kept in the URL, so you can link to a view. |
+| **Attack Surface** | The scope rules and the Asset Graph (root domains, subdomains, IPs, CIDRs, services, apps, endpoints, parameters) with coverage states `untested`, `in_progress`, `tested` and `out_of_scope`. |
+| **Findings** | The searchable [review queue](/guides/findings-review/), side-by-side evidence comparison, duplicate detection and merge, and report preview and export. |
+| **Methodology** | The 140-item OWASP and business-logic checklist, auto-ticked as agents work. |
+
+## Infrastructure views
+
+| View | What it shows |
+| --- | --- |
+| **Node Fleet** | Local and remote machines, their verified tools, readiness diagnostics and node join tokens. See [Remote nodes](/guides/remote-nodes/). |
+| **Tailscale & Access** | Tailscale status and URLs, plus issuing and revoking [access tokens](/reference/access-rbac/). |
+| **Settings** | Optional integrations ([Caido, Burp](/guides/burp-caido/)), OSINT keys, [webhooks](/guides/webhooks/) and [usage data](/reference/telemetry/). |
+
+## Approvals
+
+Approvals open in a drawer from anywhere in the app. Each shows the session, the host or command, and the choices: **Allow Once**, **Allow Host for Engagement** or **Deny**. Press `Escape` to dismiss drawers and dialogs. The approval records which operator decided.
+
+## Roles in the UI
+
+The UI follows your token. A `viewer` token sees a `Viewer · read-only` indicator and no mutating controls. See [Access and RBAC](/reference/access-rbac/).
+
+## Connection status
+
+A status label in the header reads `Live`, `Connecting...`, `Reconnecting...` or `Disconnected`, so you can tell when the live stream drops.
