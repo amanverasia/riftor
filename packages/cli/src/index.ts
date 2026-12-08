@@ -46,7 +46,14 @@ import {
   type StateSnapshot,
 } from "./output.ts";
 import { runTelemetryCommand } from "./telemetry.ts";
-import { autoUpdateDisabledByEnv, formatUpdateResult, findSourceRoot, resolveSourceRoot, runUpdate } from "./update.ts";
+import {
+  autoUpdateDisabledByEnv,
+  findSourceRoot,
+  formatUpdateResult,
+  resolveSourceRoot,
+  runUpdate,
+  type UpdateResult,
+} from "./update.ts";
 import { RIFTOR_VERSION, versionLine } from "./version.ts";
 
 /** Flags every client command understands. `--json` is added per read command. */
@@ -120,20 +127,23 @@ async function autoUpdateBeforeStart(
   if (!root) return null;
 
   console.log("Checking for Riftor updates…");
+  let result: UpdateResult;
   try {
-    const result = runUpdate({ sourceRoot: root, log: (line) => console.log(`  ${line}`) });
-    if (!result.updated) {
-      console.log(`  Up to date (${result.previousVersion}, ${result.previousCommit.slice(0, 7)}).`);
-      return root;
-    }
-    console.log(
-      `  Updated ${result.previousVersion} → ${result.newVersion} (${result.behind} commit${result.behind === 1 ? "" : "s"}).`,
-    );
-    await relaunchWithUpdatedCode();
+    result = runUpdate({ sourceRoot: root, log: (line) => console.log(`  ${line}`) });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     console.warn(`[riftor] Auto-update skipped: ${reason.split("\n")[0]}`);
+    return root;
   }
+  if (!result.updated) {
+    console.log(`  Up to date (${result.previousVersion}, ${result.previousCommit.slice(0, 7)}).`);
+    return root;
+  }
+  console.log(
+    `  Updated ${result.previousVersion} → ${result.newVersion} (${result.behind} commit${result.behind === 1 ? "" : "s"}).`,
+  );
+  // Let a relaunch failure abort startup: new assets with old server code is worse.
+  await relaunchWithUpdatedCode();
   return root;
 }
 
