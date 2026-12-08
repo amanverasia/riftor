@@ -125,7 +125,7 @@ Telemetry is on by default. Turn it off via `riftor telemetry off`, in **Setting
 
 ```text
 riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
-riftor upgrade [--check] [--no-build] [--dir <path>]
+riftor update [--check] [--no-build] [--dir <path>]
 riftor status
 riftor tailscale
 riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]

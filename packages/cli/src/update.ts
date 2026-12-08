@@ -7,14 +7,14 @@ export interface CommandResult {
   stderr: string;
 }
 
-export interface UpgradeDeps {
+export interface UpdateDeps {
   run: (cmd: string[], cwd: string) => CommandResult;
   which: (bin: string) => string | null;
   exists: (path: string) => boolean;
   readFile: (path: string) => string;
 }
 
-export interface UpgradeOptions {
+export interface UpdateOptions {
   /** A directory inside the Riftor source checkout. Defaults to searching from the cwd. */
   sourceRoot?: string;
   /** Fetch and report the pending commits without changing the checkout. */
@@ -24,7 +24,7 @@ export interface UpgradeOptions {
   log?: (line: string) => void;
 }
 
-export interface UpgradeResult {
+export interface UpdateResult {
   root: string;
   branch: string;
   upstream: string;
@@ -54,14 +54,14 @@ function defaultRun(cmd: string[], cwd: string): CommandResult {
   };
 }
 
-const defaultDeps: UpgradeDeps = {
+const defaultDeps: UpdateDeps = {
   run: defaultRun,
   which: (bin) => Bun.which(bin),
   exists: existsSync,
   readFile: (path) => readFileSync(path, "utf8"),
 };
 
-function readPackageVersion(root: string, readFile: UpgradeDeps["readFile"]): string {
+function readPackageVersion(root: string, readFile: UpdateDeps["readFile"]): string {
   try {
     const parsed = JSON.parse(readFile(join(root, "package.json"))) as { version?: unknown };
     return typeof parsed.version === "string" && parsed.version.length > 0 ? parsed.version : "unknown";
@@ -76,8 +76,8 @@ function readPackageVersion(root: string, readFile: UpgradeDeps["readFile"]): st
  */
 export function findSourceRoot(
   startDir: string,
-  exists: UpgradeDeps["exists"] = existsSync,
-  readFile: UpgradeDeps["readFile"] = defaultDeps.readFile,
+  exists: UpdateDeps["exists"] = existsSync,
+  readFile: UpdateDeps["readFile"] = defaultDeps.readFile,
 ): string | null {
   let dir = resolve(startDir);
   while (true) {
@@ -96,15 +96,15 @@ export function findSourceRoot(
 }
 
 /**
- * Resolves the checkout to upgrade. An explicit `--dir` must point inside one;
+ * Resolves the checkout to update. An explicit `--dir` must point inside one;
  * otherwise the first candidate that belongs to a checkout wins (the CLI source
  * directory first, then the current working directory for standalone binaries).
  */
 export function resolveSourceRoot(
   explicitDir: string | undefined,
   candidates: readonly string[],
-  exists: UpgradeDeps["exists"] = existsSync,
-  readFile: UpgradeDeps["readFile"] = defaultDeps.readFile,
+  exists: UpdateDeps["exists"] = existsSync,
+  readFile: UpdateDeps["readFile"] = defaultDeps.readFile,
 ): string {
   if (explicitDir) {
     const target = resolve(explicitDir);
@@ -123,14 +123,14 @@ export function resolveSourceRoot(
   }
 
   throw new Error(
-    "Could not find a Riftor source checkout. `riftor upgrade` upgrades a git clone of the repository; " +
-      "standalone installs upgrade by re-running the installer or `brew upgrade --formula riftor`. " +
+    "Could not find a Riftor source checkout. `riftor update` updates a git clone of the repository; " +
+      "standalone installs update by re-running the installer or `brew upgrade --formula riftor`. " +
       "Pass --dir <path> to point at a checkout.",
   );
 }
 
 function requireSuccess(
-  deps: UpgradeDeps,
+  deps: UpdateDeps,
   cmd: string[],
   cwd: string,
   label: string,
@@ -149,15 +149,15 @@ function emitOutput(log: (line: string) => void, result: CommandResult): void {
 }
 
 /**
- * Upgrades a Riftor source checkout:
+ * Updates a Riftor source checkout:
  * verify repo/branch/upstream -> fast-forward -> `bun install` -> `bun run build`.
  *
  * The working tree must have no uncommitted tracked changes, and the branch must
  * be fast-forwardable from its upstream. Nothing here touches a standalone
  * install's files or a running control plane; a restart is required after.
  */
-export function runUpgrade(options: UpgradeOptions = {}, overrides: Partial<UpgradeDeps> = {}): UpgradeResult {
-  const deps: UpgradeDeps = { ...defaultDeps, ...overrides };
+export function runUpdate(options: UpdateOptions = {}, overrides: Partial<UpdateDeps> = {}): UpdateResult {
+  const deps: UpdateDeps = { ...defaultDeps, ...overrides };
   const log = options.log ?? (() => {});
   const root = options.sourceRoot
     ? resolveSourceRoot(options.sourceRoot, [], deps.exists, deps.readFile)
@@ -196,8 +196,8 @@ export function runUpgrade(options: UpgradeOptions = {}, overrides: Partial<Upgr
     if (dirty) {
       const shown = dirty.split(/\r?\n/).slice(0, 6).join("\n");
       throw new Error(
-        `Refusing to upgrade: the working tree has uncommitted tracked changes.\n${shown}\n` +
-          "Commit or stash them, then run `riftor upgrade` again.",
+        `Refusing to update: the working tree has uncommitted tracked changes.\n${shown}\n` +
+          "Commit or stash them, then run `riftor update` again.",
       );
     }
   }
@@ -226,7 +226,7 @@ export function runUpgrade(options: UpgradeOptions = {}, overrides: Partial<Upgr
   const ahead = Number.parseInt(aheadRaw, 10) || 0;
   const behind = Number.parseInt(behindRaw, 10) || 0;
 
-  const base: UpgradeResult = {
+  const base: UpdateResult = {
     root,
     branch,
     upstream,
@@ -247,7 +247,7 @@ export function runUpgrade(options: UpgradeOptions = {}, overrides: Partial<Upgr
   if (ahead > 0) {
     throw new Error(
       `Branch "${branch}" has diverged from ${upstream}: ${ahead} local commit(s) and ${behind} upstream commit(s). ` +
-        "Rebase or merge the upstream branch manually, then run `riftor upgrade` again.",
+        "Rebase or merge the upstream branch manually, then run `riftor update` again.",
     );
   }
 
@@ -281,7 +281,7 @@ export function runUpgrade(options: UpgradeOptions = {}, overrides: Partial<Upgr
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(
-      `Pulled ${behind} commit(s) into ${root}, but the post-upgrade install/build failed. ` +
+      `Pulled ${behind} commit(s) into ${root}, but the post-update install/build failed. ` +
         `Fix the error, then run \`bun install && bun run build\` in ${root}.\n${reason}`,
     );
   }
@@ -296,7 +296,7 @@ export function runUpgrade(options: UpgradeOptions = {}, overrides: Partial<Upgr
   };
 }
 
-export function formatUpgradeResult(result: UpgradeResult): string {
+export function formatUpdateResult(result: UpdateResult): string {
   const short = (commit: string) => (commit ? commit.slice(0, 7) : "unknown");
 
   if (result.checkedOnly) {
@@ -304,7 +304,7 @@ export function formatUpgradeResult(result: UpgradeResult): string {
       return (
         `Update available: ${result.previousVersion} (${short(result.previousCommit)}) → ` +
         `${result.behind} new commit${result.behind === 1 ? "" : "s"} on ${result.upstream}.\n` +
-        "Run `riftor upgrade` to pull and rebuild."
+        "Run `riftor update` to pull and rebuild."
       );
     }
     const aheadNote =
@@ -321,7 +321,7 @@ export function formatUpgradeResult(result: UpgradeResult): string {
   }
 
   return [
-    `Riftor upgraded: ${result.previousVersion} (${short(result.previousCommit)}) → ${result.newVersion} (${short(result.newCommit)})`,
+    `Riftor updated: ${result.previousVersion} (${short(result.previousCommit)}) → ${result.newVersion} (${short(result.newCommit)})`,
     `  Source: ${result.root}`,
     `  Branch: ${result.branch} ← ${result.upstream} (${result.behind} commit${result.behind === 1 ? "" : "s"})`,
     `  Build:  ${result.built ? "extension bundle, server and Web UI rebuilt" : "skipped (--no-build)"}`,

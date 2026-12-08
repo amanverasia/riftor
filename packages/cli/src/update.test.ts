@@ -4,17 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   findSourceRoot,
-  formatUpgradeResult,
+  formatUpdateResult,
   resolveSourceRoot,
-  runUpgrade,
+  runUpdate,
   type CommandResult,
-  type UpgradeDeps,
-} from "./upgrade.ts";
+  type UpdateDeps,
+} from "./update.ts";
 
 let dir: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "riftor-cli-upgrade-"));
+  dir = mkdtempSync(join(tmpdir(), "riftor-cli-update-"));
 });
 
 afterEach(() => {
@@ -43,7 +43,7 @@ interface FakeGitState {
   bunPath?: string | null;
 }
 
-function fakeDeps(root: string, state: FakeGitState, calls: string[]): UpgradeDeps {
+function fakeDeps(root: string, state: FakeGitState, calls: string[]): UpdateDeps {
   const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
   const bad = (stderr: string): CommandResult => ({ code: 1, stdout: "", stderr });
 
@@ -101,13 +101,13 @@ describe("findSourceRoot", () => {
   });
 });
 
-describe("runUpgrade", () => {
+describe("runUpdate", () => {
   test("fast-forwards, installs dependencies, builds, and reports the new version", () => {
     const root = makeCheckout("1.0.0");
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", newHead: "bbbbbbb", behind: 2, ahead: 0, newVersion: "1.1.0" };
 
-    const result = runUpgrade({ sourceRoot: root }, fakeDeps(root, state, calls));
+    const result = runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls));
 
     expect(result.updated).toBe(true);
     expect(result.behind).toBe(2);
@@ -120,7 +120,7 @@ describe("runUpgrade", () => {
     expect(calls).toContain("git merge --ff-only origin/main");
     expect(calls.indexOf("git merge --ff-only origin/main")).toBeLessThan(calls.indexOf("bun install"));
     expect(calls.indexOf("bun install")).toBeLessThan(calls.indexOf("bun run build"));
-    expect(formatUpgradeResult(result)).toContain("Restart `riftor start`");
+    expect(formatUpdateResult(result)).toContain("Restart `riftor start`");
   });
 
   test("--check fetches and reports without modifying the checkout", () => {
@@ -128,7 +128,7 @@ describe("runUpgrade", () => {
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 3, ahead: 0 };
 
-    const result = runUpgrade({ sourceRoot: root, checkOnly: true }, fakeDeps(root, state, calls));
+    const result = runUpdate({ sourceRoot: root, checkOnly: true }, fakeDeps(root, state, calls));
 
     expect(result.checkedOnly).toBe(true);
     expect(result.updated).toBe(false);
@@ -137,7 +137,7 @@ describe("runUpgrade", () => {
     expect(calls).not.toContain("git merge --ff-only origin/main");
     expect(calls).not.toContain("bun install");
     expect(calls).not.toContain("bun run build");
-    expect(formatUpgradeResult(result)).toContain("Run `riftor upgrade`");
+    expect(formatUpdateResult(result)).toContain("Run `riftor update`");
   });
 
   test("does nothing when the checkout is already up to date", () => {
@@ -145,13 +145,13 @@ describe("runUpgrade", () => {
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 0, ahead: 0 };
 
-    const result = runUpgrade({ sourceRoot: root }, fakeDeps(root, state, calls));
+    const result = runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls));
 
     expect(result.updated).toBe(false);
     expect(calls).not.toContain("git merge --ff-only origin/main");
     expect(calls).not.toContain("bun install");
     expect(calls).not.toContain("bun run build");
-    expect(formatUpgradeResult(result)).toContain("already up to date");
+    expect(formatUpdateResult(result)).toContain("already up to date");
   });
 
   test("refuses to pull over uncommitted tracked changes", () => {
@@ -159,19 +159,19 @@ describe("runUpgrade", () => {
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 1, ahead: 0, dirty: " M packages/cli/src/index.ts\n" };
 
-    expect(() => runUpgrade({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(
+    expect(() => runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(
       /uncommitted tracked changes[\s\S]*packages\/cli\/src\/index\.ts[\s\S]*stash/,
     );
     expect(calls).not.toContain("git merge --ff-only origin/main");
     expect(calls).not.toContain("bun install");
   });
 
-  test("refuses to upgrade a diverged branch", () => {
+  test("refuses to update a diverged branch", () => {
     const root = makeCheckout();
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 2, ahead: 1 };
 
-    expect(() => runUpgrade({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(/diverged/);
+    expect(() => runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(/diverged/);
     expect(calls).not.toContain("git merge --ff-only origin/main");
   });
 
@@ -181,14 +181,14 @@ describe("runUpgrade", () => {
     const noUpstreamCalls: string[] = [];
 
     expect(() =>
-      runUpgrade(
+      runUpdate(
         { sourceRoot: root },
         fakeDeps(root, { branch: "HEAD", head: "aaaaaaa", behind: 1, ahead: 0 }, detachedCalls),
       ),
     ).toThrow(/detached HEAD/);
 
     expect(() =>
-      runUpgrade(
+      runUpdate(
         { sourceRoot: root },
         fakeDeps(root, { upstream: null, head: "aaaaaaa", behind: 1, ahead: 0 }, noUpstreamCalls),
       ),
@@ -200,7 +200,7 @@ describe("runUpgrade", () => {
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", behind: 1, ahead: 0, bunPath: null };
 
-    expect(() => runUpgrade({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(/Bun is required/);
+    expect(() => runUpdate({ sourceRoot: root }, fakeDeps(root, state, calls))).toThrow(/Bun is required/);
     expect(calls).not.toContain("git merge --ff-only origin/main");
   });
 
@@ -209,13 +209,13 @@ describe("runUpgrade", () => {
     const calls: string[] = [];
     const state: FakeGitState = { head: "aaaaaaa", newHead: "bbbbbbb", behind: 1, ahead: 0, newVersion: "2.0.0" };
 
-    const result = runUpgrade({ sourceRoot: root, skipBuild: true }, fakeDeps(root, state, calls));
+    const result = runUpdate({ sourceRoot: root, skipBuild: true }, fakeDeps(root, state, calls));
 
     expect(result.updated).toBe(true);
     expect(result.dependenciesInstalled).toBe(true);
     expect(result.built).toBe(false);
     expect(calls).toContain("bun install");
     expect(calls).not.toContain("bun run build");
-    expect(formatUpgradeResult(result)).toContain("skipped (--no-build)");
+    expect(formatUpdateResult(result)).toContain("skipped (--no-build)");
   });
 });

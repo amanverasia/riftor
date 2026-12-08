@@ -46,7 +46,7 @@ import {
   type StateSnapshot,
 } from "./output.ts";
 import { runTelemetryCommand } from "./telemetry.ts";
-import { formatUpgradeResult, resolveSourceRoot, runUpgrade } from "./upgrade.ts";
+import { formatUpdateResult, resolveSourceRoot, runUpdate } from "./update.ts";
 import { RIFTOR_VERSION, versionLine } from "./version.ts";
 
 /** Flags every client command understands. `--json` is added per read command. */
@@ -71,7 +71,7 @@ Usage:
   riftor --version
   riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open]
   riftor doctor [--json]
-  riftor upgrade [--check] [--no-build] [--dir <path>]
+  riftor update [--check] [--no-build] [--dir <path>]
   riftor status [--json]
   riftor tailscale [--json]
   riftor sessions list [--json]
@@ -522,16 +522,16 @@ async function cmdDoctor(flags: Record<string, string | boolean>) {
   if (!summary.ok) process.exitCode = 1;
 }
 
-async function cmdUpgrade(flags: Record<string, string | boolean>) {
-  assertKnownFlags(flags, ["check", "no-build", "dir"], "riftor upgrade [--check] [--no-build] [--dir <path>]");
+async function cmdUpdate(flags: Record<string, string | boolean>) {
+  assertKnownFlags(flags, ["check", "no-build", "dir"], "riftor update [--check] [--no-build] [--dir <path>]");
   const root = resolveSourceRoot(flagStr(flags, "dir"), [import.meta.dir, process.cwd()]);
-  const result = runUpgrade({
+  const result = runUpdate({
     sourceRoot: root,
     checkOnly: Boolean(flags.check),
     skipBuild: Boolean(flags["no-build"]),
     log: (line) => console.log(line),
   });
-  console.log(formatUpgradeResult(result));
+  console.log(formatUpdateResult(result));
 }
 
 async function cmdTailscale(flags: Record<string, string | boolean>) {
@@ -718,7 +718,7 @@ async function main() {
 
   if (cmd === "start") return await cmdStart(flags);
   if (cmd === "doctor") return await cmdDoctor(flags);
-  if (cmd === "upgrade") return await cmdUpgrade(flags);
+  if (cmd === "update") return await cmdUpdate(flags);
   if (cmd === "status") return await cmdStatus(flags);
   if (cmd === "tailscale") return await cmdTailscale(flags);
   if (cmd === "sessions") return await cmdSessions(rest, flags);
