@@ -2,6 +2,15 @@
 
 Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline), `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging), `v1.2.0` capabilities (analyst workflow, runtime budget enforcement, remote credential diagnostics, webhook routing, and modular UI components), `v1.3.0` capabilities (Playwright E2E smoke CI and package-manager distribution), and `v1.4.0` capabilities (hardened scope matching, RBAC-hardened Burp MCP bridge with a 140-item methodology catalog, and the unified lazy-provisioned Riftor Browser with live mirror, interactive login, and per-engagement auth profiles), `v1.5.0` capabilities (safe-by-default `riftor_probe` injection probing for SQL, NoSQL, LFI, SSRF, command, SSTI, and CRLF with class-specific oracles and negative controls), and `v1.6.0` capabilities (opt-out anonymous usage telemetry with an informational first-run notice, 15-minute heartbeats, daily per-model rollups, and a private free-tier Cloudflare collector with edge rate limiting and a D1 write budget) have landed on `main`. See **Next · Field dogfooding** below for upcoming work.
 
+## P0 · docs.riftor.dev documentation site
+
+The **Docs** links on riftor.dev (top nav, mobile nav, and footer in [site/src/pages/index.astro](site/src/pages/index.astro)) point at GitHub README anchors (`#readme`, `#quickstart`, `#cli-reference`, and so on). Replace them with a proper docs site at `docs.riftor.dev`.
+
+- [ ] **Stand up `docs.riftor.dev`.** Add a docs site to the monorepo (for example Astro Starlight under `docs-site/`, outside the Bun workspace like `site/`). Serve it on Cloudflare Workers Static Assets with a `docs.riftor.dev` custom domain, and add a Workers Builds trigger that auto-deploys on push to `main`, matching `riftor-site`. Give it a CI build check like `.github/workflows/site.yml`.
+- [ ] **Write the core pages.** Cover install (Homebrew, `install.sh`, binaries), quickstart, CLI reference, Mission Control tour, remote nodes (`riftor node join`, Tailscale, SSH fallback), runtimes (`omp`, `pi`, ACP), scope and approvals, the Riftor Browser and Burp MCP bridge, findings review and report exports and redaction, RBAC and access tokens, telemetry and opt-out, and architecture (from [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). Make docs the source of truth and trim the README to an overview that links to them.
+- [ ] **Point riftor.dev at the docs.** Swap the Docs nav and footer links in `site/` to `https://docs.riftor.dev/...` pages. Allow nothing new in the site CSP unless needed.
+- [ ] **Keep docs current.** Add a contributor rule to `AGENTS.md` that user-facing CLI, API, or UI changes update the matching docs page in the same PR.
+
 ## What the comparison showed (`ee560d4` baseline)
 
 | Area | NeuroSploit | Riftor today |
