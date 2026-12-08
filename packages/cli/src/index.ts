@@ -14,6 +14,7 @@ import type {
   ServerWsEvent,
   SessionMessage,
   TailscaleStatus,
+  TelemetryPreview,
 } from "@riftor/contracts";
 import {
   configureTailscaleServe,
@@ -44,6 +45,7 @@ import {
   summarizeStatus,
   type StateSnapshot,
 } from "./output.ts";
+import { runTelemetryCommand } from "./telemetry.ts";
 import { RIFTOR_VERSION, versionLine } from "./version.ts";
 
 /** Flags every client command understands. `--json` is added per read command. */
@@ -88,6 +90,7 @@ Usage:
   riftor machines probe <machineId> [--no-auth] [--refresh] [--json]   (readiness diagnostics)
   riftor attach <sessionId>
   riftor approvals [approve <id> | deny <id>] [--json]
+  riftor telemetry [status|on|off|preview] [--json]
 
 Connection options (client commands):
   --url <url>          Control plane base URL, e.g. http://127.0.0.1:4777
@@ -161,7 +164,9 @@ async function cmdStart(flags: Record<string, string | boolean>) {
   console.log(`  Data Directory:  ${srv.config.dataDir}`);
   const telemetry = resolveTelemetryStatus({ dataDir: srv.config.dataDir }).status;
   if (telemetry.active) {
-    console.log("  Usage Data:      anonymous usage counts on (heartbeat + daily per-model totals) · turn off in Settings or with DO_NOT_TRACK=1");
+    console.log(
+      "  Usage Data:      anonymous usage counts on (heartbeat + daily per-model totals) · turn off via `riftor telemetry off`, Settings, or DO_NOT_TRACK=1",
+    );
   } else if (telemetry.reason === "disabled_by_env" || telemetry.reason === "disabled_by_setting") {
     console.log("  Usage Data:      off");
   }
@@ -708,6 +713,11 @@ async function main() {
   if (cmd === "machines") return await cmdMachines(rest, flags);
   if (cmd === "approvals") return await cmdApprovals(rest, flags);
   if (cmd === "attach") return await cmdAttach(rest, flags);
+  if (cmd === "telemetry") {
+    return await runTelemetryCommand(rest, flags, CONN_FLAGS, {
+      fetchPreview: () => apiRequest<TelemetryPreview>(resolveClientConn(flags), "GET", "/api/settings/telemetry/preview"),
+    });
+  }
 
   printHelp();
   process.exitCode = 1;

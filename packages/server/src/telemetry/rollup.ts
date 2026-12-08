@@ -159,6 +159,10 @@ export function pendingRollupDays(lastSentDay: string | undefined, now: Date): s
 
 type Row = { provider: string; model: string | null; n: number };
 
+function hasTable(db: Database, name: string): boolean {
+  return Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+}
+
 /**
  * Aggregates one complete UTC day. Only counts leave this function: model ids go
  * through the closed-set normalizer, and no text, id, path or name is selected.
@@ -264,27 +268,29 @@ export function buildRollup(db: Database, installId: string, day: string, versio
     if (row) row.costUsd = Math.round(cents) / 100;
   }
 
-  const tokenRows = db
-    .query(
-      `SELECT provider, model,
-              COUNT(DISTINCT session_id) AS reporting,
-              COALESCE(SUM(input_tokens), 0) AS input,
-              COALESCE(SUM(output_tokens), 0) AS output,
-              COALESCE(SUM(cache_read_tokens), 0) AS cacheRead,
-              COALESCE(SUM(cache_write_tokens), 0) AS cacheWrite
-       FROM telemetry_token_daily
-       WHERE day = ?
-       GROUP BY provider, model`,
-    )
-    .all(day) as Array<{
-    provider: string;
-    model: string;
-    reporting: number;
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-  }>;
+  const tokenRows = hasTable(db, "telemetry_token_daily")
+    ? (db
+        .query(
+          `SELECT provider, model,
+                  COUNT(DISTINCT session_id) AS reporting,
+                  COALESCE(SUM(input_tokens), 0) AS input,
+                  COALESCE(SUM(output_tokens), 0) AS output,
+                  COALESCE(SUM(cache_read_tokens), 0) AS cacheRead,
+                  COALESCE(SUM(cache_write_tokens), 0) AS cacheWrite
+           FROM telemetry_token_daily
+           WHERE day = ?
+           GROUP BY provider, model`,
+        )
+        .all(day) as Array<{
+        provider: string;
+        model: string;
+        reporting: number;
+        input: number;
+        output: number;
+        cacheRead: number;
+        cacheWrite: number;
+      }>)
+    : [];
   for (const r of tokenRows) {
     const row = rowFor(r.provider, r.model);
     if (!row) continue;
@@ -308,9 +314,11 @@ export function buildRollup(db: Database, installId: string, day: string, versio
   const reportsGenerated = Object.fromEntries(
     TELEMETRY_REPORT_FORMATS.map((f) => [f, { redacted: 0, unredacted: 0 }]),
   ) as Record<TelemetryReportFormat, TelemetryReportCounts>;
-  const counters = db
-    .query("SELECT key, count FROM telemetry_counters WHERE day = ? AND key LIKE 'report.%'")
-    .all(day) as Array<{ key: string; count: number }>;
+  const counters = hasTable(db, "telemetry_counters")
+    ? (db
+        .query("SELECT key, count FROM telemetry_counters WHERE day = ? AND key LIKE 'report.%'")
+        .all(day) as Array<{ key: string; count: number }>)
+    : [];
   for (const c of counters) {
     const [, format, mode] = c.key.split(".");
     if (!TELEMETRY_REPORT_FORMATS.includes(format as TelemetryReportFormat)) continue;

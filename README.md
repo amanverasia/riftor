@@ -119,7 +119,7 @@ Release builds of the control plane send anonymous usage counts. Remote nodes (`
 
 Never sent: targets, hostnames, IPs, scope, finding text, evidence, severities, reports, prompts, agent output, credentials, file paths, engagement names or ids, or operator identities.
 
-Telemetry is on by default. Turn it off in **Settings → Usage data** (admins), or set `DO_NOT_TRACK=1` or `RIFTOR_TELEMETRY=0`, which override the setting. **Settings → Usage data → Show exactly what's sent** displays the next payload. The setting lives in `~/.riftor/telemetry.json`; if that file can't be read, nothing is sent.
+Telemetry is on by default. Turn it off via `riftor telemetry off`, in **Settings → Usage data** (admins), or by setting `DO_NOT_TRACK=1` or `RIFTOR_TELEMETRY=0` (which override the setting). Run `riftor telemetry preview` or open **Settings → Usage data → Show exactly what's sent** to inspect the next payload. The setting lives in `~/.riftor/telemetry.json`; if that file can't be read, nothing is sent.
 
 ## CLI Reference
 
@@ -144,6 +144,7 @@ riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] 
 riftor machines probe <machineId> [--no-auth] [--refresh] [--json]
 riftor attach <sessionId>
 riftor approvals [approve <id> | deny <id>]
+riftor telemetry [status|on|off|preview] [--json]
 ```
 
 ---
