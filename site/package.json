@@ -1,0 +1,27 @@
+{
+  "name": "riftor-website",
+  "type": "module",
+  "version": "0.0.1",
+  "description": "Website for the Riftor cybersecurity assessment harness",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/amanverasia/riftor-website.git"
+  },
+  "homepage": "https://riftor.dev",
+  "private": true,
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "postinstall": "node scripts/patch-http-cache-semantics.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "4.3.3",
+    "astro": "7.3.5",
+    "tailwindcss": "4.3.3"
+  },
+  "devDependencies": {
+    "http-cache-semantics": "4.3.0"
+  }
+}
