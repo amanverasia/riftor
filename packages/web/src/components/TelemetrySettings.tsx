@@ -6,8 +6,8 @@ import { apiFetch } from "../api.ts";
 const SENT = [
   "Riftor version, OS and CPU type, install method",
   "How many agent sessions are running and remote nodes are online (in ranges like 2–5)",
-  "Once a day, per runtime and model: sessions started and settled, their cost, agent findings logged, and how many reviews were approved, rejected or sent back",
-  "Once a day: how many reports were generated, by format and redacted or not",
+  "Once a day, per runtime and model: sessions started and settled, their cost and token counts, agent findings logged, and how many reviews were approved, rejected or sent back",
+  "Once a day: how many reports were generated (by format and redacted or not), and how many injection probes were run by class (SQLi, SSRF, LFI, etc.)",
   "A random install id that is replaced every 30 days",
 ];
 

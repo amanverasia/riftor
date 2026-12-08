@@ -6,7 +6,10 @@
  * never smuggle engagement data (targets, findings, paths, names) out.
  */
 
+import { PROBE_CLASSES, type ProbeClass } from "./probeRules.ts";
+
 export const TELEMETRY_SCHEMA_VERSION = 1 as const;
+export const TELEMETRY_ROLLUP_SCHEMA_VERSION = 2 as const;
 
 export const DEFAULT_TELEMETRY_ENDPOINT = "https://telemetry.riftor.dev";
 
@@ -95,7 +98,7 @@ export function normalizeTelemetryArch(arch: string): TelemetryArch {
 
 function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   const actual = Object.keys(value);
-  return actual.length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(value, k));
+  return actual.length === keys.length && keys.every((k) => Object.hasOwn(value, k));
 }
 
 /** Strict allowlist validator: exact key set, enum values, bounded strings. */
@@ -118,7 +121,7 @@ export function isValidTelemetryHeartbeat(value: unknown): value is TelemetryHea
   );
 }
 
-// ── Daily rollup (PR B of #59) ──────────────────────────────────────────────
+// ── Daily rollup (PR B + Rollup v2 of #59) ──────────────────────────────────
 //
 // Window rule (the ingest Worker relies on this): each rollup covers exactly one
 // complete UTC day, `day`, and every count is bucketed by when the fact happened
@@ -127,7 +130,7 @@ export function isValidTelemetryHeartbeat(value: unknown): value is TelemetryHea
 // per-install dedupe — which matters because install ids rotate every 30 days.
 
 /** Bump when the disclosure text changes so admins see the notice again. */
-export const TELEMETRY_NOTICE_VERSION = 2;
+export const TELEMETRY_NOTICE_VERSION = 3;
 
 export const TELEMETRY_MAX_MODEL_ROWS = 64;
 
@@ -135,7 +138,11 @@ export type TelemetryProvider = "omp" | "pi" | "acp";
 
 export type TelemetryReportFormat = "markdown" | "hackerone" | "json" | "sarif" | "html" | "pdf";
 
-export interface TelemetryModelRow {
+export type TelemetryProbeClass = ProbeClass;
+
+export const TELEMETRY_PROBE_CLASSES: readonly TelemetryProbeClass[] = PROBE_CLASSES;
+
+export interface TelemetryModelRowV1 {
   provider: TelemetryProvider;
   /** Canonical model id from `normalizeTelemetryModel`, or "other" / "unreported". */
   model: string;
@@ -153,13 +160,35 @@ export interface TelemetryModelRow {
   reviewsNeedMoreEvidence: number;
 }
 
+export interface TelemetryModelRow extends TelemetryModelRowV1 {
+  /** Distinct sessions that reported token usage for this model on this UTC day. */
+  sessionsReportingUsage: number;
+  /** Token deltas reported on this UTC day. */
+  tokensInput: number;
+  tokensOutput: number;
+  tokensCacheRead: number;
+  tokensCacheWrite: number;
+}
+
 export interface TelemetryReportCounts {
   redacted: number;
   unredacted: number;
 }
 
-export interface TelemetryRollup {
+export interface TelemetryRollupV1 {
   schemaVersion: typeof TELEMETRY_SCHEMA_VERSION;
+  kind: "rollup";
+  installId: string;
+  version: string;
+  /** The complete UTC day covered, YYYY-MM-DD. */
+  day: string;
+  models: TelemetryModelRowV1[];
+  /** Report generations (previews and downloads) by format. */
+  reportsGenerated: Record<TelemetryReportFormat, TelemetryReportCounts>;
+}
+
+export interface TelemetryRollup {
+  schemaVersion: typeof TELEMETRY_ROLLUP_SCHEMA_VERSION;
   kind: "rollup";
   installId: string;
   version: string;
@@ -168,7 +197,11 @@ export interface TelemetryRollup {
   models: TelemetryModelRow[];
   /** Report generations (previews and downloads) by format. */
   reportsGenerated: Record<TelemetryReportFormat, TelemetryReportCounts>;
+  /** Injection-probe runs on this UTC day, by probe class. */
+  probesRun: Record<TelemetryProbeClass, number>;
 }
+
+export type TelemetryRollupPayload = TelemetryRollupV1 | TelemetryRollup;
 
 export const TELEMETRY_REPORT_FORMATS: readonly TelemetryReportFormat[] = [
   "markdown",
@@ -224,7 +257,11 @@ function isCount(v: unknown): boolean {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1_000_000_000;
 }
 
-const MODEL_ROW_KEYS = [
+function isTokenCount(v: unknown): boolean {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1_000_000_000_000;
+}
+
+const MODEL_ROW_V1_KEYS = [
   "provider",
   "model",
   "sessionsStarted",
@@ -235,13 +272,23 @@ const MODEL_ROW_KEYS = [
   "reviewsRejected",
   "reviewsNeedMoreEvidence",
 ] as const;
-const ROLLUP_KEYS = ["schemaVersion", "kind", "installId", "version", "day", "models", "reportsGenerated"] as const;
+const MODEL_ROW_V2_KEYS = [
+  ...MODEL_ROW_V1_KEYS,
+  "sessionsReportingUsage",
+  "tokensInput",
+  "tokensOutput",
+  "tokensCacheRead",
+  "tokensCacheWrite",
+] as const;
+const ROLLUP_V1_KEYS = ["schemaVersion", "kind", "installId", "version", "day", "models", "reportsGenerated"] as const;
+const ROLLUP_V2_KEYS = [...ROLLUP_V1_KEYS, "probesRun"] as const;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-function isValidModelRow(value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const r = value as Record<string, unknown>;
-  if (!hasExactKeys(r, MODEL_ROW_KEYS)) return false;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function hasValidModelBase(r: Record<string, unknown>): boolean {
   const model = r.model;
   return (
     PROVIDERS.includes(r.provider as TelemetryProvider) &&
@@ -261,41 +308,88 @@ function isValidModelRow(value: unknown): boolean {
   );
 }
 
-/** Strict allowlist validator for the daily rollup. */
-export function isValidTelemetryRollup(value: unknown): value is TelemetryRollup {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  if (!hasExactKeys(v, ROLLUP_KEYS)) return false;
-  if (
-    v.schemaVersion !== TELEMETRY_SCHEMA_VERSION ||
-    v.kind !== "rollup" ||
-    typeof v.installId !== "string" ||
-    !TELEMETRY_INSTALL_ID_RE.test(v.installId) ||
-    typeof v.version !== "string" ||
-    !VERSION_RE.test(v.version) ||
-    typeof v.day !== "string" ||
-    !DAY_RE.test(v.day) ||
-    Number.isNaN(Date.parse(`${v.day}T00:00:00Z`))
-  ) {
-    return false;
-  }
-  if (!Array.isArray(v.models) || v.models.length > TELEMETRY_MAX_MODEL_ROWS || !v.models.every(isValidModelRow)) {
-    return false;
-  }
+function isValidModelRowV1(value: unknown): boolean {
+  return isPlainObject(value) && hasExactKeys(value, MODEL_ROW_V1_KEYS) && hasValidModelBase(value);
+}
+
+function isValidModelRowV2(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    hasExactKeys(value, MODEL_ROW_V2_KEYS) &&
+    hasValidModelBase(value) &&
+    isCount(value.sessionsReportingUsage) &&
+    isTokenCount(value.tokensInput) &&
+    isTokenCount(value.tokensOutput) &&
+    isTokenCount(value.tokensCacheRead) &&
+    isTokenCount(value.tokensCacheWrite)
+  );
+}
+
+function hasValidRollupHeader(v: Record<string, unknown>, schemaVersion: number): boolean {
+  return (
+    v.schemaVersion === schemaVersion &&
+    v.kind === "rollup" &&
+    typeof v.installId === "string" &&
+    TELEMETRY_INSTALL_ID_RE.test(v.installId) &&
+    typeof v.version === "string" &&
+    VERSION_RE.test(v.version) &&
+    typeof v.day === "string" &&
+    DAY_RE.test(v.day) &&
+    !Number.isNaN(Date.parse(`${v.day}T00:00:00Z`))
+  );
+}
+
+function hasUniqueModels(models: readonly TelemetryModelRowV1[]): boolean {
   const seen = new Set<string>();
-  for (const row of v.models as TelemetryModelRow[]) {
+  for (const row of models) {
     const key = `${row.provider}/${row.model}`;
     if (seen.has(key)) return false;
     seen.add(key);
   }
-  const reports = v.reportsGenerated;
-  if (!reports || typeof reports !== "object" || Array.isArray(reports)) return false;
-  const r = reports as Record<string, unknown>;
-  if (!hasExactKeys(r, TELEMETRY_REPORT_FORMATS)) return false;
+  return true;
+}
+
+function hasValidReportsGenerated(reports: unknown): boolean {
+  if (!isPlainObject(reports) || !hasExactKeys(reports, TELEMETRY_REPORT_FORMATS)) return false;
   return TELEMETRY_REPORT_FORMATS.every((f) => {
-    const c = r[f];
-    if (!c || typeof c !== "object" || Array.isArray(c)) return false;
-    const cc = c as Record<string, unknown>;
-    return hasExactKeys(cc, ["redacted", "unredacted"]) && isCount(cc.redacted) && isCount(cc.unredacted);
+    const c = reports[f];
+    return isPlainObject(c) && hasExactKeys(c, ["redacted", "unredacted"]) && isCount(c.redacted) && isCount(c.unredacted);
   });
+}
+
+function hasValidProbesRun(probes: unknown): boolean {
+  return (
+    isPlainObject(probes) &&
+    hasExactKeys(probes, TELEMETRY_PROBE_CLASSES) &&
+    TELEMETRY_PROBE_CLASSES.every((c) => isCount(probes[c]))
+  );
+}
+
+/** Strict allowlist validator for legacy v1 daily rollups (still sent by v1.6.0 installs). */
+export function isValidTelemetryRollupV1(value: unknown): value is TelemetryRollupV1 {
+  if (!isPlainObject(value) || !hasExactKeys(value, ROLLUP_V1_KEYS)) return false;
+  if (!hasValidRollupHeader(value, TELEMETRY_SCHEMA_VERSION)) return false;
+  if (!Array.isArray(value.models) || value.models.length > TELEMETRY_MAX_MODEL_ROWS || !value.models.every(isValidModelRowV1)) {
+    return false;
+  }
+  return hasUniqueModels(value.models as TelemetryModelRowV1[]) && hasValidReportsGenerated(value.reportsGenerated);
+}
+
+/** Strict allowlist validator for Rollup v2. */
+export function isValidTelemetryRollup(value: unknown): value is TelemetryRollup {
+  if (!isPlainObject(value) || !hasExactKeys(value, ROLLUP_V2_KEYS)) return false;
+  if (!hasValidRollupHeader(value, TELEMETRY_ROLLUP_SCHEMA_VERSION)) return false;
+  if (!Array.isArray(value.models) || value.models.length > TELEMETRY_MAX_MODEL_ROWS || !value.models.every(isValidModelRowV2)) {
+    return false;
+  }
+  return (
+    hasUniqueModels(value.models as TelemetryModelRow[]) &&
+    hasValidReportsGenerated(value.reportsGenerated) &&
+    hasValidProbesRun(value.probesRun)
+  );
+}
+
+/** Accepts either Rollup v1 or Rollup v2 (used by the ingest Worker). */
+export function isValidTelemetryRollupPayload(value: unknown): value is TelemetryRollupPayload {
+  return isValidTelemetryRollup(value) || isValidTelemetryRollupV1(value);
 }

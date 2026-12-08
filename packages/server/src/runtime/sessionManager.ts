@@ -19,6 +19,7 @@ import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import { loadSecrets } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { recordSessionTokenUsage } from "../telemetry/rollup.ts";
 import { AcpClient, type AcpServerRequest } from "./acpClient.ts";
 import { classifySessionError } from "./errorClassifier.ts";
 import type { NodeHub, NodeSessionReconciliation } from "./nodeHub.ts";
@@ -1102,9 +1103,20 @@ export class SessionManager {
   /** Records cumulative usage reported by the runtime's `get_session_stats`. */
   private applySessionStats(sessionId: string, data: unknown): void {
     const stats = parseSessionStats(data);
-    if (stats.costUsd === undefined) return;
-    const updated = this.stores.updateSessionState(sessionId, { costUsd: stats.costUsd });
-    if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+    if (stats.costUsd !== undefined) {
+      const updated = this.stores.updateSessionState(sessionId, { costUsd: stats.costUsd });
+      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
+    }
+    if (stats.tokens !== undefined) {
+      const session = this.stores.getSession(sessionId);
+      if (session) {
+        try {
+          recordSessionTokenUsage(this.stores.db, session, stats.tokens);
+        } catch {
+          // never fail turn handling over telemetry bookkeeping
+        }
+      }
+    }
   }
 
   private handleAcpNotification(

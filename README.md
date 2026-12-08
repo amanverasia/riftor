@@ -114,7 +114,7 @@ Riftor never embeds API keys in source code. Configure optional OSINT keys (`SHO
 Release builds of the control plane send anonymous usage counts. Remote nodes (`riftor node join`) and the agent extension never send anything.
 
 - **Heartbeat, every 15 minutes:** Riftor version, OS and CPU type, install method, and how many sessions are running and remote nodes are online (in ranges).
-- **Daily summary, once per finished UTC day:** per runtime and model, the sessions started and settled, their summed cost, agent findings logged, and review decisions (approved, rejected, needs more evidence); plus report generations by format and whether they were redacted. Model names outside a fixed list of public models are sent as `other`. The synthetic sample engagement and manual findings are left out.
+- **Daily summary, once per finished UTC day:** per runtime and model, the sessions started and settled, their summed cost and token counts (input, output, cache read/write), agent findings logged, and review decisions (approved, rejected, needs more evidence); plus report generations by format and whether they were redacted, and injection-probe runs by class (`sqli`, `nosql`, `lfi`, `ssrf`, `cmd`, `ssti`, `crlf`). Model names outside a fixed list of public models are sent as `other`. The synthetic sample engagement and manual findings are left out.
 - Both carry a random install id that is replaced every 30 days.
 
 Never sent: targets, hostnames, IPs, scope, finding text, evidence, severities, reports, prompts, agent output, credentials, file paths, engagement names or ids, or operator identities.
