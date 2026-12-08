@@ -49,6 +49,7 @@ import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts"
 import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
 import { useModalFocus } from "./lib/useModalFocus.ts";
 import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
+import { TelemetryNoticeBanner } from "./components/TelemetrySettings.tsx";
 
 const AccessTailscaleView = lazy(() =>
   import("./components/AccessTailscaleView.tsx").then((m) => ({ default: m.AccessTailscaleView })),
@@ -1154,6 +1155,8 @@ export function App() {
             </button>
           </div>
         )}
+
+        <TelemetryNoticeBanner isAdmin={isAdmin && !principal?.engagementId} onOpenSettings={() => setActiveTab("settings")} />
 
         {activePendingApprovals.length > 0 && (
           <div className="flex items-center justify-between gap-3 border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn">

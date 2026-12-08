@@ -15,6 +15,7 @@ import { SessionManager } from "./runtime/sessionManager.ts";
 import { probeLocalMachine } from "./runtime/sshTransport.ts";
 import { ActivityRecorder } from "./activity/activityRecorder.ts";
 import { WebhookNotifier } from "./network/webhookNotifier.ts";
+import { TelemetrySender, type TelemetrySenderOptions } from "./telemetry/sender.ts";
 
 export * from "./config.ts";
 export * from "./db/archive.ts";
@@ -42,6 +43,9 @@ export * from "./browser/browserProfiles.ts";
 export * from "./browser/browserManager.ts";
 export * from "./browser/browserHub.ts";
 export * from "./mcp/mcpServer.ts";
+export * from "./telemetry/settings.ts";
+export * from "./telemetry/heartbeat.ts";
+export * from "./telemetry/sender.ts";
 
 export interface RiftorServerHandle {
   config: RiftorConfig;
@@ -55,6 +59,7 @@ export interface RiftorServerHandle {
   orchestrator: EngagementOrchestrator;
   caido: CaidoClient;
   burp: BurpMcpClient;
+  telemetry: TelemetrySender | null;
   stop: () => void;
 }
 
@@ -68,6 +73,8 @@ export async function startRiftorServer(
     tailscale: boolean;
     bindMode: BindMode;
     browserManagerOptions: Partial<BrowserManagerOptions>;
+    /** Telemetry sender overrides (tests inject fetch/release). `false` disables it entirely. */
+    telemetry: Partial<Omit<TelemetrySenderOptions, "dataDir" | "stores">> | false;
   }> = {},
 ): Promise<RiftorServerHandle> {
   const config = loadConfig(overrides);
@@ -238,7 +245,16 @@ export async function startRiftorServer(
   config.port = boundPort;
   sessionManager.setServerPort(boundPort);
 
+  // Anonymous usage heartbeat (issue #59). Only schedules in release binaries;
+  // source checkouts and tests never send. Remote nodes never reach this code.
+  const telemetry =
+    overrides.telemetry === false
+      ? null
+      : new TelemetrySender({ dataDir: config.dataDir, stores, ...(overrides.telemetry ?? {}) });
+  telemetry?.start();
+
   const stop = () => {
+    telemetry?.stop();
     void browserHub.shutdown();
     nodeHub.disconnectAll();
     sessionManager.stopAll();
@@ -259,6 +275,7 @@ export async function startRiftorServer(
     orchestrator,
     caido,
     burp,
+    telemetry,
     stop,
   };
 }

@@ -107,6 +107,14 @@ Riftor never embeds API keys in source code. Configure optional OSINT keys (`SHO
 
 ---
 
+## Usage Data (Telemetry)
+
+Release builds of the control plane send an anonymous heartbeat every 5 minutes: Riftor version, OS and CPU type, install method, and how many sessions are running and remote nodes are online (in ranges). It includes a random install id that is replaced every 30 days. Remote nodes (`riftor node join`) and the agent extension never send anything.
+
+Never sent: targets, hostnames, IPs, scope, finding text, evidence, severities, reports, prompts, agent output, credentials, file paths, engagement names or ids, or operator identities.
+
+Telemetry is on by default. Turn it off in **Settings → Usage data** (admins), or set `DO_NOT_TRACK=1` or `RIFTOR_TELEMETRY=0`, which override the setting. **Settings → Usage data → Show exactly what's sent** displays the next payload. The setting lives in `~/.riftor/telemetry.json`; if that file can't be read, nothing is sent.
+
 ## CLI Reference
 
 ```text
