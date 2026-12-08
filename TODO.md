@@ -76,4 +76,4 @@ Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source a
 ## Next · Field dogfooding
 
 - [ ] **Dogfood `v1.3` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, finding review, and HTML/PDF handoff, capturing real-world friction.
-- [x] **Update `Formula/riftor.rb` on `main` after `v1.4.0` release assets publish.** Regenerate committed `Formula/riftor.rb` from the published `v1.4.0` `SHA256SUMS.txt` via `scripts/generate-homebrew-formula.ts` so `main` tracks the latest release checksums.
+- [x] **Update `Formula/riftor.rb` on `main` after `v1.5.0` release assets publish.** Regenerate committed `Formula/riftor.rb` from the published `v1.5.0` `SHA256SUMS.txt` via `scripts/generate-homebrew-formula.ts` so `main` tracks the latest release checksums.
