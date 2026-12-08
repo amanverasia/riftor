@@ -347,7 +347,7 @@ function renderSarif({ engagement, findings, evidence }: ReportContext): string 
           tool: {
             driver: {
               name: "Riftor",
-              version: "1.5.0",
+              version: "1.6.0",
               informationUri: "https://github.com/amanverasia/riftor",
               rules,
             },
