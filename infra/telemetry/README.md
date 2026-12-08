@@ -1,0 +1,67 @@
+# Riftor telemetry ingest Worker
+
+Cloudflare Worker + D1 that receives the anonymous usage data described in
+[issue #59](https://github.com/amanverasia/riftor/issues/59) and the main README
+("Usage data"). It lives in this public repo so anyone can audit what happens to
+the data after it leaves a control plane.
+
+**Nothing here is public-facing beyond the two ingest endpoints.** There is no
+dashboard, no CORS, no public read endpoint, and no `*.workers.dev` URL.
+
+| Route | Access | Purpose |
+| --- | --- | --- |
+| `POST /v1/heartbeat` | anyone | Heartbeat from a release control plane. Replies `{ "intervalSec": N }`. |
+| `POST /v1/rollup` | anyone | Daily rollup. One per install per finished UTC day; repeats are ignored. |
+| `GET /v1/stats` | `Authorization: Bearer $STATS_TOKEN` | Private aggregate stats (live, DAU/WAU/MAU, mixes, 30-day model and report totals). |
+| `GET /healthz` | anyone | Liveness. |
+
+Payloads must pass the same strict validators the client uses
+(`packages/contracts/src/telemetry.ts`). The request IP, headers and body are never
+stored or logged, and request logs (`observability`) are off.
+
+## Free tier
+
+Designed to stay inside the Cloudflare free plan (100k Worker requests/day shared
+by the whole account, D1 100k rows written / 5M rows read per day, 5 cron
+triggers per account).
+
+- **Heartbeat every 15 minutes** (client default). An install running all day sends
+  96; a typical 8-hour day about 32.
+- **~1 D1 row written per heartbeat.** Tables are `WITHOUT ROWID` with no secondary
+  indexes, and the daily-active row uses `INSERT OR IGNORE`, so only the first
+  heartbeat of the day writes it.
+- **No cron trigger.** About 1 heartbeat in 2000 prunes rows older than 90 days.
+- **Remote throttle without a release.** Raise `HEARTBEAT_INTERVAL_SEC` (900 to
+  86400) in `wrangler.jsonc` and redeploy. Clients follow it, but never send faster
+  than their own 15-minute default.
+- **Kill switch.** `INGEST_PAUSED = "1"` acknowledges everything without touching
+  D1 and backs clients off to one heartbeat a day.
+- If the free limits are hit anyway, Cloudflare rejects requests until midnight UTC.
+  Clients drop failed sends silently. On the free plan there is no overage billing.
+
+> [!WARNING]
+> The 100k requests/day is per **account**, shared with every other Worker on it. If
+> telemetry ever gets close, raise `HEARTBEAT_INTERVAL_SEC` first. Check usage under
+> Workers & Pages → Overview.
+
+## Deploy
+
+```bash
+cd infra/telemetry
+bunx wrangler@4 d1 migrations apply riftor-telemetry --remote   # schema (idempotent)
+bunx wrangler@4 deploy
+bunx wrangler@4 secret put STATS_TOKEN                           # >= 24 chars, e.g. openssl rand -hex 32
+```
+
+## Read stats
+
+```bash
+curl -s -H "Authorization: Bearer $(cat ~/.config/riftor/telemetry-stats-token)" \
+  https://telemetry.riftor.dev/v1/stats | jq
+```
+
+## Tests
+
+`src/worker.test.ts` runs in the root `bun test`, using a bun:sqlite stand-in for
+D1 and the real control-plane `TelemetrySender` end to end. `tsc -p infra/telemetry`
+is part of the root `bun run typecheck`.

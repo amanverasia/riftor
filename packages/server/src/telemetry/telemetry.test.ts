@@ -335,6 +335,6 @@ describe("telemetry routes", () => {
     const preview = (await res.json()) as TelemetryPreview;
     expect(isValidTelemetryHeartbeat(preview.heartbeat)).toBe(true);
     expect(preview.heartbeat.installMethod).toBe("source");
-    expect(preview.intervalSec).toBe(300);
+    expect(preview.intervalSec).toBe(900);
   });
 });
