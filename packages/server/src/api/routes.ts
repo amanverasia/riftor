@@ -189,13 +189,17 @@ export function createHttpHandler(deps: RouteDeps) {
       return errJson("Unauthorized", 401);
     }
 
-    // Session-scoped tokens can only touch their own engagement or /api/agent/* or /mcp
+    // Session-scoped tokens can only touch their own engagement or /api/agent/*.
+    // The global /mcp endpoint is operator-only: agent sessions get MCP tools through the extension.
     if (sessionCtx && !principal) {
+      if (path === "/mcp") {
+        return errJson("Forbidden: session tokens cannot access global /mcp", 403);
+      }
       const engMatch = path.match(/^\/api\/engagements\/([^/]+)/);
       if (engMatch && decodeURIComponent(engMatch[1]!) !== sessionCtx.engagementId) {
         return errJson("Forbidden: token scoped to another engagement", 403);
       }
-      if (!engMatch && !path.startsWith("/api/agent/") && path !== "/mcp") {
+      if (!engMatch && !path.startsWith("/api/agent/")) {
         return errJson("Forbidden: operator token required", 403);
       }
     }
@@ -277,8 +281,13 @@ export function createHttpHandler(deps: RouteDeps) {
           engagementId?: string;
           expiresInHours?: number;
         }>(req);
-        const role: AccessRole =
-          body.role === "admin" || body.role === "viewer" ? body.role : "operator";
+        if (body.role !== undefined && body.role !== "admin" && body.role !== "operator" && body.role !== "viewer") {
+          return errJson("role must be one of: admin, operator, viewer", 400);
+        }
+        if (body.expiresInHours !== undefined && (!Number.isFinite(body.expiresInHours) || body.expiresInHours <= 0)) {
+          return errJson("expiresInHours must be a positive number", 400);
+        }
+        const role: AccessRole = body.role ?? "operator";
         const created = stores.createAccessToken({
           label: body.label || "tailscale-user",
           role,
@@ -298,7 +307,9 @@ export function createHttpHandler(deps: RouteDeps) {
       // ── MCP Endpoint ──
       if (path === "/mcp" && method === "POST") {
         const body = await readJsonBody(req);
-        const rpcRes = await mcpServer.handleJsonRpc(body);
+        // Defense in depth: an engagement-scoped principal is pinned to its engagement
+        // inside every MCP tool, even though /mcp is already operator-only above.
+        const rpcRes = await mcpServer.handleJsonRpc(body, { engagementId: principal?.engagementId });
         if (!rpcRes) return new Response(null, { status: 204 });
         return json(rpcRes);
       }
@@ -390,6 +401,9 @@ export function createHttpHandler(deps: RouteDeps) {
         if (!eng) return errJson("Engagement not found", 404);
 
         if (sub === "" && method === "PATCH") {
+          if (sessionCtx) {
+            return errJson("Forbidden: session tokens cannot modify engagement settings", 403);
+          }
           const body = await readJsonBody<{
             name?: string;
             noiseProfile?: NoiseProfile;
@@ -406,7 +420,7 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "" && method === "DELETE") {
-          if (principal?.engagementId) {
+          if (!principal || principal.engagementId) {
             return errJson("Forbidden: unscoped operator or admin required to delete engagement", 403);
           }
           for (const s of stores.listSessions(engId)) {
@@ -430,6 +444,9 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "scope" && method === "PUT") {
+          if (sessionCtx) {
+            return errJson("Forbidden: session tokens cannot modify engagement scope", 403);
+          }
           const body = await readJsonBody<Partial<Scope>>(req);
           const nextScope: Scope = {
             ...eng.scope,
@@ -474,9 +491,13 @@ export function createHttpHandler(deps: RouteDeps) {
 
         const assetIdMatch = sub.match(/^assets\/([^/]+)$/);
         if (assetIdMatch && method === "PATCH") {
+          const assetId = decodeURIComponent(assetIdMatch[1]!);
+          if (!stores.listAssets(engId).some((a) => a.id === assetId)) {
+            return errJson("Asset not found", 404);
+          }
           const body = await readJsonBody<{ coverageStatus?: AssetCoverageStatus }>(req);
           if (!body.coverageStatus) return errJson("coverageStatus required");
-          const asset = stores.updateAssetCoverage(decodeURIComponent(assetIdMatch[1]!), body.coverageStatus);
+          const asset = stores.updateAssetCoverage(assetId, body.coverageStatus);
           if (!asset) return errJson("Asset not found", 404);
           wsHub.broadcast({ type: "asset.upserted", asset });
           return json({ asset });
@@ -512,8 +533,12 @@ export function createHttpHandler(deps: RouteDeps) {
 
         const expIdMatch = sub.match(/^exploration\/([^/]+)$/);
         if (expIdMatch && method === "PATCH") {
+          const nodeId = decodeURIComponent(expIdMatch[1]!);
+          if (!stores.listExploration(engId).some((n) => n.id === nodeId)) {
+            return errJson("Exploration node not found", 404);
+          }
           const body = await readJsonBody<{ status?: ExplorationNodeStatus; detail?: string }>(req);
-          const node = stores.updateExplorationNode(decodeURIComponent(expIdMatch[1]!), body);
+          const node = stores.updateExplorationNode(nodeId, body);
           if (!node) return errJson("Exploration node not found", 404);
           wsHub.broadcast({ type: "exploration.upserted", node });
           return json({ node });
@@ -750,6 +775,9 @@ export function createHttpHandler(deps: RouteDeps) {
         const noteIdMatch = sub.match(/^notes\/([^/]+)$/);
         if (noteIdMatch && method === "DELETE") {
           const noteId = decodeURIComponent(noteIdMatch[1]!);
+          if (!stores.listNotes(engId).some((n) => n.id === noteId)) {
+            return errJson("Note not found", 404);
+          }
           if (!stores.deleteNote(noteId)) return errJson("Note not found", 404);
           wsHub.broadcast({ type: "note.deleted", engagementId: engId, noteId });
           return json({ ok: true });
@@ -812,6 +840,9 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "scans" && method === "POST") {
+          if (sessionCtx) {
+            return errJson("Forbidden: session tokens cannot start scans", 403);
+          }
           const body = await readJsonBody<{
             target?: string;
             scanType?: "quick" | "baseline" | "full";
@@ -845,6 +876,9 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "orchestrators" && method === "POST") {
+          if (sessionCtx) {
+            return errJson("Forbidden: session tokens cannot start orchestrators", 403);
+          }
           const body = await readJsonBody<{
             role?: "orchestrator" | "red_teamer" | "report_maker" | "planner";
             goal?: string;
@@ -1121,6 +1155,9 @@ export function createHttpHandler(deps: RouteDeps) {
         }>(req);
         const engagementId = sessionCtx?.engagementId || body.engagementId;
         if (!engagementId || !body.task) return errJson("engagementId and task are required");
+        if (principal?.engagementId && engagementId !== principal.engagementId) {
+          return errJson("Forbidden: token restricted to another engagement", 403);
+        }
         const session = await sessionManager.createSession({
           engagementId,
           parentSessionId: sessionCtx?.sessionId || body.parentSessionId,
@@ -1382,6 +1419,9 @@ export function createHttpHandler(deps: RouteDeps) {
       }
       if (path === "/api/nodes/tokens" && method === "POST") {
         const body = await readJsonBody<{ label?: string; expiresInHours?: number }>(req);
+        if (body.expiresInHours !== undefined && (!Number.isFinite(body.expiresInHours) || body.expiresInHours <= 0)) {
+          return errJson("expiresInHours must be a positive number", 400);
+        }
         const created = stores.createNodeToken({
           label: body.label || "remote-node",
           expiresInHours: body.expiresInHours,
@@ -1396,7 +1436,7 @@ export function createHttpHandler(deps: RouteDeps) {
             joinUrl;
         }
         const safeName = created.record.label.replace(/[^a-zA-Z0-9._-]/g, "-") || "remote-node";
-        const joinCommand = `bun run riftor node join ${joinUrl} --token ${created.rawToken} --name ${safeName}`;
+        const joinCommand = `riftor node join ${joinUrl} --token ${created.rawToken} --name ${safeName}`;
         return json({ ...created, joinUrl, joinCommand }, 201);
       }
       const nodeTokDel = path.match(/^\/api\/nodes\/tokens\/([^/]+)$/);
