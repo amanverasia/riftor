@@ -19,6 +19,10 @@ Chromium is provisioned lazily. Riftor looks for a Chromium-based browser alread
 
 To set Chromium up ahead of time, pick the **Full** profile in the [shell installer](/getting-started/install/#shell-installer), or run [`riftor browser install`](/reference/cli/#riftor-browser) on the machine. It writes to `~/.riftor/browser-runtime` (or `$RIFTOR_DATA_DIR/browser-runtime`). Both the control plane and `riftor node join` daemons on that machine pick it up. `riftor browser status` shows which runtime will be used.
 
+Chrome for Testing does not publish checksums, so managed installs use a Chrome for Testing version pinned in each Riftor release. The `chrome-headless-shell` ZIP is downloaded only from its official Google Storage HTTPS URL, with redirects refused, and its SHA-256 is checked against the digest shipped with Riftor before extraction. A mismatch deletes the download and stops the install. Supported platforms are macOS (arm64, x64) and Linux x64. Elsewhere, set `RIFTOR_BROWSER_PATH` to a local browser.
+
+To install the latest Stable instead of the pinned version, set `RIFTOR_ALLOW_UNVERIFIED_CHROMIUM=1` in the environment of the process doing the install. This applies to the CLI, the Full shell installer, and installs requested through Mission Control. The download then skips SHA-256 verification unless that version happens to be pinned, and Riftor logs a warning. The HTTPS URL restriction still applies.
+
 The browser process starts with a scrubbed environment. Control-plane tokens, Caido and Burp secrets, OSINT keys and provider API keys are never passed to Chromium. Idle browser contexts close after 10 minutes.
 
 ## The agent tool

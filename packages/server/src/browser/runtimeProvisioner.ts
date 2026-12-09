@@ -12,6 +12,7 @@ import {
 import { homedir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import type { BrowserInstallProgress, BrowserRuntimeSource } from "@riftor/contracts";
+import { CHROMIUM_PINS, PINNED_CHROMIUM_VERSION, type ChromiumPins } from "./chromiumPins.ts";
 
 export type BrowserPlatformKey = "mac-arm64" | "mac-x64" | "linux64";
 
@@ -84,6 +85,15 @@ export interface InstallBrowserOptions {
   fetchImpl?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
   extractZip?: (archivePath: string, destinationDir: string) => Promise<void>;
   onProgress?: (progress: BrowserInstallProgress) => void;
+  /** Dependency override for offline tests. */
+  chromiumPins?: ChromiumPins;
+  /**
+   * Version to install directly (skipping the Stable metadata lookup) when it
+   * has a SHA-256 pin for this platform. Defaults to `PINNED_CHROMIUM_VERSION`
+   * unless test pins are injected; `null` always resolves the latest Stable.
+   */
+  pinnedVersion?: string | null;
+  env?: Record<string, string | undefined>;
 }
 
 const DEFAULT_CFT_METADATA_URL =
@@ -334,19 +344,49 @@ export async function installManagedChromium(
   const metadataUrl = opts.metadataUrl ?? DEFAULT_CFT_METADATA_URL;
   const report = (progress: BrowserInstallProgress) => opts.onProgress?.(progress);
 
-  mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+  const pins = opts.chromiumPins ?? CHROMIUM_PINS;
+  const allowUnverified = (opts.env ?? process.env).RIFTOR_ALLOW_UNVERIFIED_CHROMIUM === "1";
+  const pinnedVersion =
+    opts.pinnedVersion !== undefined ? opts.pinnedVersion : opts.chromiumPins ? null : PINNED_CHROMIUM_VERSION;
+  // Default path (#141): install the pinned version, whose archive digests are
+  // checked into the repo. Resolving the moving latest Stable is only done when
+  // no pin exists for this platform or the operator opted into unverified installs.
+  const usePinned = Boolean(pinnedVersion && !allowUnverified && pins[pinnedVersion]?.[platformKey]);
+  const { version, expectedSha256 } = usePinned
+    ? { version: pinnedVersion as string, expectedSha256: pins[pinnedVersion as string]?.[platformKey] }
+    : await resolveLatestStable();
+  const archiveUrl = `https://storage.googleapis.com/chrome-for-testing-public/${version}/${platformKey}/chrome-headless-shell-${platformKey}.zip`;
 
-  report({ stage: "resolving", percent: 5, detail: `Fetching Chrome for Testing metadata (${platformKey})` });
-  const metaRes = await fetchImpl(metadataUrl);
-  if (!metaRes.ok) {
-    throw new Error(`Failed to fetch Chrome for Testing metadata: HTTP ${metaRes.status}`);
+  if (expectedSha256 === undefined) {
+    if (!allowUnverified) {
+      throw new Error(
+        `No trusted SHA-256 pin for Chromium ${version} (${platformKey}). Set RIFTOR_BROWSER_PATH to a local browser, or explicitly opt in with RIFTOR_ALLOW_UNVERIFIED_CHROMIUM=1.`,
+      );
+    }
+    console.warn(`Warning: Installing Chromium ${version} (${platformKey}) without SHA-256 verification (RIFTOR_ALLOW_UNVERIFIED_CHROMIUM=1).`);
+  } else if (!/^[a-f\d]{64}$/i.test(expectedSha256)) {
+    throw new Error(`Invalid SHA-256 pin for Chromium ${version} (${platformKey}).`);
   }
-  const meta = (await metaRes.json()) as CftMetadataPayload;
-  const stable = meta.channels?.Stable;
-  const version = stable?.version?.trim();
-  const downloadEntry = stable?.downloads?.["chrome-headless-shell"]?.find((d) => d.platform === platformKey);
-  if (!version || !/^[0-9A-Za-z._-]+$/.test(version) || !downloadEntry?.url) {
-    throw new Error(`Chrome for Testing Stable metadata missing chrome-headless-shell for ${platformKey}`);
+
+  async function resolveLatestStable(): Promise<{ version: string; expectedSha256: string | undefined }> {
+    report({ stage: "resolving", percent: 5, detail: `Fetching Chrome for Testing metadata (${platformKey})` });
+    const metaRes = await fetchImpl(metadataUrl, { redirect: "error" });
+    if (!metaRes.ok) {
+      throw new Error(`Failed to fetch Chrome for Testing metadata: HTTP ${metaRes.status}`);
+    }
+    const meta = (await metaRes.json()) as CftMetadataPayload;
+    const stable = meta.channels?.Stable;
+    const stableVersion = stable?.version;
+    const downloadEntry = stable?.downloads?.["chrome-headless-shell"]?.find((d) => d.platform === platformKey);
+    if (typeof stableVersion !== "string" || !/^\d+(\.\d+){3}$/.test(stableVersion) || !downloadEntry?.url) {
+      throw new Error(`Chrome for Testing Stable metadata missing chrome-headless-shell for ${platformKey}`);
+    }
+
+    const expectedUrl = `https://storage.googleapis.com/chrome-for-testing-public/${stableVersion}/${platformKey}/chrome-headless-shell-${platformKey}.zip`;
+    if (downloadEntry.url !== expectedUrl) {
+      throw new Error(`Unexpected Chromium archive URL. Expected the official Google Storage HTTPS URL for ${stableVersion} (${platformKey}).`);
+    }
+    return { version: stableVersion, expectedSha256: pins[stableVersion]?.[platformKey as BrowserPlatformKey] };
   }
 
   const stagingDir = join(runtimeDir, `.staging-${randomUUID()}`);
@@ -356,7 +396,7 @@ export async function installManagedChromium(
 
   try {
     report({ stage: "downloading", percent: 15, detail: `Downloading Chrome for Testing ${version} (${platformKey})` });
-    const dlRes = await fetchImpl(downloadEntry.url);
+    const dlRes = await fetchImpl(archiveUrl, { redirect: "error" });
     if (!dlRes.ok) {
       throw new Error(`Failed to download Chromium archive: HTTP ${dlRes.status}`);
     }
@@ -397,6 +437,15 @@ export async function installManagedChromium(
     } else {
       const buf = new Uint8Array(await dlRes.arrayBuffer());
       await Bun.write(archivePath, buf);
+    }
+
+    if (expectedSha256 !== undefined) {
+      // The archive was just buffered in memory to write it, so hashing it whole is fine.
+      const hasher = new Bun.CryptoHasher("sha256");
+      hasher.update(await Bun.file(archivePath).arrayBuffer());
+      if (hasher.digest("hex") !== expectedSha256.toLowerCase()) {
+        throw new Error(`Chromium archive SHA-256 mismatch for ${version} (${platformKey}).`);
+      }
     }
 
     report({ stage: "extracting", percent: 80, detail: "Extracting chrome-headless-shell archive" });
