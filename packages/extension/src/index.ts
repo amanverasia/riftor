@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   assertSafeTarget,
   classifyProbeResult,
@@ -113,9 +113,41 @@ function shq(value: string): string {
   return String(value).replace(/'/g, "'\\''");
 }
 
-function wrapUntrusted(text: string, nonce: string, source: string): string {
-  const safeText = text.replaceAll(`END_RIFTOR_UNTRUSTED_${nonce}`, "END_RIFTOR_UNTRUSTED_REDACTED");
-  return `<<<RIFTOR_UNTRUSTED_${nonce} source="${source}">>>\n${safeText}\n<<<END_RIFTOR_UNTRUSTED_${nonce}>>>`;
+const MAX_UNTRUSTED_SOURCE_LENGTH = 256;
+
+/**
+ * `source` is embedded inside the quoted framing attribute, where a quote,
+ * newline, or angle bracket would let untrusted text break out of the frame
+ * and forge a delimiter. Strip those characters (and other control chars),
+ * then cap the length.
+ */
+function sanitizeUntrustedSource(source: string): string {
+  const cleaned = String(source)
+    .replace(/[\u0000-\u001F\u007F"]/g, "")
+    .replace(/[<>]/g, "")
+    .trim()
+    .slice(0, MAX_UNTRUSTED_SOURCE_LENGTH);
+  return cleaned || "unknown";
+}
+
+export function wrapUntrusted(text: string, nonce: string, source: string): string {
+  // Neutralize both the START and END markers inside the content: a forged
+  // START could make the model treat following attacker text as a fresh,
+  // trusted frame, and a forged END could terminate the real frame early.
+  // Replacing the shared `RIFTOR_UNTRUSTED_<nonce>` core covers both (the
+  // END marker contains it as a substring). Repeat until stable so a marker
+  // reassembled by an overlapping/nested embedding is also defused; the
+  // `next === safeText` guard stops the degenerate nonce === "REDACTED" case.
+  let safeText = text;
+  const startMarker = `RIFTOR_UNTRUSTED_${nonce}`;
+  const endMarker = `END_RIFTOR_UNTRUSTED_${nonce}`;
+  while (safeText.includes(startMarker)) {
+    const next = safeText.replaceAll(endMarker, "END_RIFTOR_UNTRUSTED_REDACTED").replaceAll(startMarker, "RIFTOR_UNTRUSTED_REDACTED");
+    if (next === safeText) break;
+    safeText = next;
+  }
+  const safeSource = sanitizeUntrustedSource(source);
+  return `<<<RIFTOR_UNTRUSTED_${nonce} source="${safeSource}">>>\n${safeText}\n<<<END_RIFTOR_UNTRUSTED_${nonce}>>>`;
 }
 
 function truncateText(text: string, maxChars = 24000): string {
@@ -137,13 +169,17 @@ export interface ScopedHttpRequest {
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
-/** Headers that must never cross a host boundary on a redirect. */
+/** Headers that must never cross an origin boundary on a redirect. */
 const SENSITIVE_REDIRECT_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
   "proxy-authorization",
   "cookie",
   "x-api-key",
   "x-auth-token",
+  "x-access-token",
+  "x-session-token",
+  "x-csrf-token",
+  "x-xsrf-token",
   "api-key",
 ]);
 
@@ -198,7 +234,11 @@ export function planRedirectHop(
 
   assertInScope(nextUrl.hostname);
 
-  const crossHost = nextUrl.hostname.toLowerCase() !== new URL(current.url).hostname.toLowerCase();
+  // Cross-origin means the full origin (scheme + host + port) changed, not
+  // just the hostname: an https -> http downgrade or a port change on the
+  // same host is a different origin and must not receive credentials.
+  // `URL.origin` normalizes default ports, so :443 on https stays same-origin.
+  const crossOrigin = nextUrl.origin !== new URL(current.url).origin;
   let method = current.method;
   let body = current.body;
   let headers = [...current.headers];
@@ -208,9 +248,9 @@ export function planRedirectHop(
     method = method.toUpperCase() === "HEAD" ? "HEAD" : "GET";
     body = undefined;
   }
-  if (crossHost) {
+  if (crossOrigin) {
     headers = headers.filter((h) => !SENSITIVE_REDIRECT_HEADERS.has(headerName(h)));
-    // A body can carry credentials or state-changing intent; never replay it to another host.
+    // A body can carry credentials or state-changing intent; never replay it to another origin.
     body = undefined;
   }
   if (body === undefined) {
@@ -225,7 +265,7 @@ export function planRedirectHop(
     method,
     headers,
     body,
-    cookie: crossHost ? undefined : current.cookie,
+    cookie: crossOrigin ? undefined : current.cookie,
   };
 }
 
@@ -265,6 +305,65 @@ export function buildScopedCurlCommand(
   if (req.body) cmd += ` -d '${shq(req.body)}'`;
   cmd += ` '${shq(req.url)}'`;
   return cmd;
+}
+
+/**
+ * Resolve an agent-supplied report output path and verify it stays inside
+ * the workspace. The final absolute path is checked with `path.relative`
+ * (rejecting `..`-prefixed or absolute results, which also defeats
+ * sibling-prefix tricks), then the deepest existing ancestor of the
+ * destination's parent is realpath'd so a symlinked directory inside the
+ * workspace cannot smuggle the write outside it. A pre-existing symlink at
+ * the destination itself is likewise refused. Returns the absolute path.
+ */
+export async function resolveWorkspaceWritePath(workspaceRoot: string, requestedPath: string): Promise<string> {
+  const root = resolve(workspaceRoot);
+  const requested = String(requestedPath ?? "").trim();
+  if (!requested) throw new Error("Report output path must not be empty.");
+  const full = resolve(root, requested);
+  const rel = relative(root, full);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`Blocked report output path outside workspace: ${requested}`);
+  }
+
+  let rootReal = root;
+  try {
+    rootReal = await realpath(root);
+  } catch {
+    // The workspace may not exist yet; fall back to the lexical root.
+  }
+  const rootPrefix = root.endsWith(sep) ? root : `${root}${sep}`;
+
+  let existingDir = dirname(full);
+  let existingReal: string | null = null;
+  for (;;) {
+    try {
+      existingReal = await realpath(existingDir);
+      break;
+    } catch {
+      const parent = dirname(existingDir);
+      if (parent === existingDir) break;
+      existingDir = parent;
+    }
+  }
+  if (existingReal !== null && (existingDir === root || existingDir.startsWith(rootPrefix))) {
+    // `relative` of "" means the ancestor IS the workspace root: contained.
+    const realRel = relative(rootReal, existingReal);
+    if (realRel === ".." || realRel.startsWith(`..${sep}`) || isAbsolute(realRel)) {
+      throw new Error(`Blocked report output path outside workspace: ${requested}`);
+    }
+  }
+
+  let destStat: Awaited<ReturnType<typeof lstat>> | null = null;
+  try {
+    destStat = await lstat(full);
+  } catch {
+    destStat = null;
+  }
+  if (destStat?.isSymbolicLink()) {
+    throw new Error(`Blocked report output path outside workspace: ${requested}`);
+  }
+  return full;
 }
 
 function noiseFlags(profile: NoiseProfile) {
@@ -907,7 +1006,7 @@ export default function riftorExtension(pi: ExtensionApi) {
   pi.registerTool({
     name: "riftor_http",
     label: "HTTP",
-    description: "Send a scope-checked HTTP request via curl, optionally saving the exchange into the evidence chain. Redirects are followed one hop at a time: every Location is re-checked against engagement scope, and Authorization/Cookie/API-key headers, cookies and request bodies are stripped when a redirect crosses to a different host.",
+    description: "Send a scope-checked HTTP request via curl, optionally saving the exchange into the evidence chain. Redirects are followed one hop at a time: every Location is re-checked against engagement scope, and Authorization/Cookie/API-key headers, cookies and request bodies are stripped when a redirect crosses to a different origin (scheme, host, or port).",
     parameters: objSchema({
       url: strSchema("Target URL"),
       method: enumSchema(["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"], "HTTP method", true),
@@ -1476,12 +1575,13 @@ export default function riftorExtension(pi: ExtensionApi) {
               : format === "pdf"
                 ? "pdf"
                 : "md";
-      const rel = String(params.outputPath || `reports/report-${format}.${ext}`).replace(/^\/+/, "").replace(/\.\.(\/|$)/g, "");
+      const requestedPath = String(params.outputPath || `reports/report-${format}.${ext}`);
       const cwd = ctx.cwd || process.cwd();
-      const full = join(cwd, rel);
-      const dir = full.slice(0, full.lastIndexOf("/"));
+      const full = await resolveWorkspaceWritePath(cwd, requestedPath);
+      const dir = dirname(full);
       if (dir) await mkdir(dir, { recursive: true });
       await writeFile(full, bytes);
+      const rel = relative(resolve(cwd), full);
       return { content: [{ type: "text", text: `Report (${format}) written to ${rel} (${byteLength} bytes).` }] };
     },
   });
