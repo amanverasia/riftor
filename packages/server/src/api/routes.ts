@@ -41,7 +41,7 @@ import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscal
 import { DEFAULT_WEBHOOK_EVENTS, VALID_WEBHOOK_EVENTS, type WebhookNotifier } from "../network/webhookNotifier.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
-import type { SessionManager, SessionTokenContext } from "../runtime/sessionManager.ts";
+import { ApprovalDeliveryError, type SessionManager, type SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
 import { assessMachineReadiness, findRecentProviderAuthError, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
 import { classifySessionError } from "../runtime/errorClassifier.ts";
@@ -1741,6 +1741,16 @@ export function createHttpHandler(deps: RouteDeps) {
     } catch (err) {
       if (err instanceof BrowserHttpError) {
         return errJson(err.message, err.statusCode);
+      }
+      if (err instanceof ApprovalDeliveryError) {
+        return json(
+          {
+            error: err.message,
+            retryable: err.retryable,
+            ...(err.approval ? { approval: err.approval } : {}),
+          },
+          err.statusCode,
+        );
       }
       return errJson(err instanceof Error ? err.message : String(err), 500);
     }

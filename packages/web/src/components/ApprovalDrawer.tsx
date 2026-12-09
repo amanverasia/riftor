@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import type { ApprovalRequest } from "@riftor/contracts";
 import { AlertTriangle, Check, Clock, Globe, ShieldAlert, X } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import {
+  type ApprovalResolveFailureNotice,
+  classifyApprovalResolveError,
+  formatPendingApprovalError,
+  prunePendingResolveErrors,
+} from "../lib/approvalDrawerState.ts";
 import { formatElapsed } from "../lib/attentionQueue.ts";
 import { useModalFocus } from "../lib/useModalFocus.ts";
 
@@ -27,8 +33,20 @@ export function ApprovalDrawer({
   const [inputValues, setInputValues] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [resolveErrors, setResolveErrors] = useState<Record<string, string>>({});
+  const [drawerNotices, setDrawerNotices] = useState<ApprovalResolveFailureNotice[]>([]);
   const panelRef = useRef<HTMLDivElement>(null);
   useModalFocus(open, panelRef);
+
+  useEffect(() => {
+    const pendingIds = new Set(approvals.filter((a) => a.status === "pending").map((a) => a.id));
+    setResolveErrors((prev) => prunePendingResolveErrors(prev, pendingIds));
+  }, [approvals]);
+
+  useEffect(() => {
+    if (!open) {
+      setDrawerNotices((prev) => (prev.length === 0 ? prev : []));
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -63,6 +81,7 @@ export function ApprovalDrawer({
     allowHostForEngagement = false,
   ) {
     if (readOnly) return;
+    const target = approvals.find((a) => a.id === id);
     setBusyId(id);
     setResolveErrors((prev) => {
       if (!(id in prev)) return prev;
@@ -70,6 +89,7 @@ export function ApprovalDrawer({
       delete next[id];
       return next;
     });
+    setDrawerNotices((prev) => (prev.some((n) => n.approvalId === id) ? prev.filter((n) => n.approvalId !== id) : prev));
     try {
       const res = await apiFetch<{ approval: ApprovalRequest }>(`/api/approvals/${id}/resolve`, {
         method: "POST",
@@ -77,10 +97,27 @@ export function ApprovalDrawer({
       });
       onResolved(res.approval);
     } catch (err) {
-      setResolveErrors((prev) => ({
-        ...prev,
-        [id]: err instanceof Error ? err.message : String(err),
-      }));
+      const classified = classifyApprovalResolveError(err);
+      if (!classified.retryable) {
+        if (classified.updatedApproval) {
+          onResolved(classified.updatedApproval);
+        }
+        setDrawerNotices((prev) => [
+          {
+            approvalId: id,
+            title: target?.title ?? id,
+            sessionId: target?.sessionId ?? "",
+            message: classified.message,
+            expired: classified.updatedApproval?.status === "expired",
+          },
+          ...prev.filter((n) => n.approvalId !== id),
+        ]);
+      } else {
+        setResolveErrors((prev) => ({
+          ...prev,
+          [id]: formatPendingApprovalError(classified.message),
+        }));
+      }
     } finally {
       setBusyId(null);
     }
@@ -121,6 +158,41 @@ export function ApprovalDrawer({
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4">
+          {drawerNotices.map((notice) => (
+            <div
+              key={notice.approvalId}
+              role="alert"
+              className="min-w-0 rounded-xl border border-danger/40 bg-danger-surface p-3 text-xs text-danger"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-ink">{notice.title}</span>
+                    {notice.expired && (
+                      <span className="rounded border border-danger/30 bg-surface px-1.5 py-0.5 text-[10px] font-bold uppercase text-danger">
+                        Expired
+                      </span>
+                    )}
+                  </div>
+                  {notice.sessionId && (
+                    <div className="font-mono text-[10px] text-ink-muted">{notice.sessionId}</div>
+                  )}
+                  <p className="break-words">{notice.message}</p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss approval error"
+                  onClick={() =>
+                    setDrawerNotices((prev) => prev.filter((n) => n.approvalId !== notice.approvalId))
+                  }
+                  className="shrink-0 rounded p-0.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+
           {pending.length === 0 ? (
             <div className="rounded-xl border border-border bg-canvas p-6 text-center text-sm text-ink-muted">
               No pending approval gates. Agents are clear to proceed.
@@ -163,9 +235,9 @@ export function ApprovalDrawer({
                   {resolveErrors[a.id] && (
                     <p
                       role="alert"
-                      className="break-words rounded-lg border border-danger/40 bg-danger-surface px-2.5 py-1.5 text-[11px] text-danger"
+                      className="min-w-0 break-words rounded-lg border border-danger/40 bg-danger-surface px-2.5 py-1.5 text-[11px] text-danger"
                     >
-                      Could not resolve this gate: {resolveErrors[a.id]}. It is still pending — retry below.
+                      {resolveErrors[a.id]}
                     </p>
                   )}
 

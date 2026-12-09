@@ -9,7 +9,7 @@ import { loadConfig } from "../config.ts";
 import { openDatabase } from "../db/database.ts";
 import { RiftorStores } from "../db/stores.ts";
 import { NodeHub } from "./nodeHub.ts";
-import { SessionManager } from "./sessionManager.ts";
+import { ApprovalDeliveryError, SessionManager } from "./sessionManager.ts";
 import type { PiRpcClient } from "./piRpcClient.ts";
 
 const LOCAL_CAPS: MachineCapabilities = {
@@ -269,5 +269,176 @@ describe("Approval dispatch failures", () => {
       rpcRequestId: "ui_remote_1",
       confirmed: true,
     });
+  });
+
+  test("local PiRpcClient write failure while open expires the approval and unblocks the session", async () => {
+    const ses = await launchMockSession("Broken pipe approval");
+    const apr = await raiseUiApproval(ses.id);
+
+    const internals = sessionManager as unknown as {
+      runtimes: Map<string, { piClient?: PiRpcClient }>;
+    };
+    const piClient = internals.runtimes.get(ses.id)!.piClient!;
+    expect(piClient.isClosed).toBe(false);
+    piClient.sendRaw = () => {
+      throw new Error("EPIPE: broken pipe");
+    };
+
+    let caught: unknown;
+    try {
+      sessionManager.resolveApproval(apr.id, { approved: true });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ApprovalDeliveryError);
+    expect(caught).toMatchObject({
+      statusCode: 409,
+      retryable: false,
+      approval: { id: apr.id, status: "expired" },
+    });
+
+    expect(stores.getApproval(apr.id)?.status).toBe("expired");
+    const after = stores.getSession(ses.id)!;
+    expect(after.status).toBe("error");
+    expect(after.statusDetail).toContain("EPIPE: broken pipe");
+  });
+
+  test("a half-closed remote socket (send returns 0) keeps the approval pending until reconnect", async () => {
+    const tokenId = stores.createNodeToken({ label: "kali-half-closed" }).record.id;
+    const sock = createMockNodeSocket(tokenId, "kali-half-closed");
+    sock.bindHub(nodeHub);
+    nodeHub.handleMessage(
+      sock.ws,
+      JSON.stringify({ type: "node.hello", payload: { name: "kali-half-closed", capabilities: REMOTE_CAPS } }),
+    );
+    const welcome = JSON.parse(sock.sent[0]!) as { machineId: string };
+
+    const ses = await sessionManager.createSession({
+      engagementId,
+      machineId: welcome.machineId,
+      provider: "omp",
+      role: "tester",
+      title: "Half-closed remote approval",
+    });
+
+    nodeHub.handleMessage(
+      sock.ws,
+      JSON.stringify({
+        type: "node.session.ui_request",
+        sessionId: ses.id,
+        request: {
+          type: "extension_ui_request",
+          id: "ui_half_closed_1",
+          method: "confirm",
+          title: "Approve probe?",
+          message: "Allow probe?",
+        },
+      }),
+    );
+    const apr = stores.listApprovals("pending").find((a) => a.sessionId === ses.id)!;
+
+    // Bun's ServerWebSocket.send() returns 0 instead of throwing when already closed.
+    (sock.ws as unknown as { send: (msg: string) => number }).send = () => 0;
+
+    let caught: unknown;
+    try {
+      sessionManager.resolveApproval(apr.id, { approved: true });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(ApprovalDeliveryError);
+    expect(caught).toMatchObject({
+      statusCode: 503,
+      retryable: true,
+      approval: { id: apr.id, status: "pending" },
+    });
+    expect(stores.getApproval(apr.id)?.status).toBe("pending");
+    expect(stores.getSession(ses.id)?.status).toBe("blocked");
+
+    const reconnected = createMockNodeSocket(tokenId, "kali-half-closed");
+    reconnected.bindHub(nodeHub);
+    nodeHub.handleMessage(
+      reconnected.ws,
+      JSON.stringify({
+        type: "node.hello",
+        payload: { machineId: welcome.machineId, name: "kali-half-closed", capabilities: REMOTE_CAPS },
+      }),
+    );
+
+    const resolved = sessionManager.resolveApproval(apr.id, { approved: true });
+    expect(resolved.status).toBe("approved");
+    expect(stores.getSession(ses.id)?.status).toBe("working");
+    const delivered = reconnected.sent
+      .map((m) => JSON.parse(m) as ControlToNodeFrame)
+      .find((f) => f.type === "ctrl.session.ui_response");
+    expect(delivered).toMatchObject({
+      type: "ctrl.session.ui_response",
+      sessionId: ses.id,
+      rpcRequestId: "ui_half_closed_1",
+      confirmed: true,
+    });
+  });
+
+  test("allowHostForEngagement does not add host to scope when approval dispatch fails", async () => {
+    const tokenId = stores.createNodeToken({ label: "kali-scope-fail" }).record.id;
+    const sock = createMockNodeSocket(tokenId, "kali-scope-fail");
+    sock.bindHub(nodeHub);
+    nodeHub.handleMessage(
+      sock.ws,
+      JSON.stringify({ type: "node.hello", payload: { name: "kali-scope-fail", capabilities: REMOTE_CAPS } }),
+    );
+    const welcome = JSON.parse(sock.sent[0]!) as { machineId: string };
+
+    const remoteSes = await sessionManager.createSession({
+      engagementId,
+      machineId: welcome.machineId,
+      provider: "omp",
+      role: "tester",
+      title: "Remote scope approval",
+    });
+
+    nodeHub.handleMessage(
+      sock.ws,
+      JSON.stringify({
+        type: "node.session.ui_request",
+        sessionId: remoteSes.id,
+        request: {
+          type: "extension_ui_request",
+          id: "ui_scope_remote_1",
+          method: "confirm",
+          title: "Out-of-scope target",
+          message: "Unlisted host: extra.test — allow?",
+        },
+      }),
+    );
+    const remoteApr = stores.listApprovals("pending").find((a) => a.sessionId === remoteSes.id)!;
+    nodeHub.handleClose(sock.ws);
+
+    expect(() =>
+      sessionManager.resolveApproval(remoteApr.id, { approved: true, allowHostForEngagement: true }),
+    ).toThrow(ApprovalDeliveryError);
+    expect(stores.getEngagement(engagementId)?.scope.inScope).not.toContain("extra.test");
+
+    const localSes = await launchMockSession("Dead scope approval");
+    const internals = sessionManager as unknown as {
+      handleUiRequest: (
+        sessionId: string,
+        req: { type: "extension_ui_request"; id: string; method: "confirm"; title: string; message: string },
+      ) => void;
+    };
+    internals.handleUiRequest(localSes.id, {
+      type: "extension_ui_request",
+      id: "ui_scope_local_1",
+      method: "confirm",
+      title: "Out-of-scope target",
+      message: "Unlisted host: deadhost.test — allow?",
+    });
+    const localApr = stores.listApprovals("pending").find((a) => a.sessionId === localSes.id)!;
+    sessionManager.stopSession(localSes.id);
+
+    expect(() =>
+      sessionManager.resolveApproval(localApr.id, { approved: true, allowHostForEngagement: true }),
+    ).toThrow(ApprovalDeliveryError);
+    expect(stores.getEngagement(engagementId)?.scope.inScope).not.toContain("deadhost.test");
   });
 });

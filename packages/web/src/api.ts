@@ -28,6 +28,19 @@ export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_STORAGE_KEY);
 }
 
+/** HTTP error returned by `apiFetch`, carrying status code and parsed JSON body. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly data: Record<string, unknown>;
+
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.data = data;
+  }
+}
+
 export async function apiFetch<T = unknown>(
   path: string,
   init: RequestInit = {},
@@ -44,9 +57,9 @@ export async function apiFetch<T = unknown>(
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     if (res.status === 401) {
-      throw new Error("UNAUTHORIZED");
+      throw new ApiError("UNAUTHORIZED", 401, data);
     }
-    throw new Error(String(data.error || `HTTP ${res.status}`));
+    throw new ApiError(String(data.error || `HTTP ${res.status}`), res.status, data);
   }
   return data as T;
 }

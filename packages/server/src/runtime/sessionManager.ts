@@ -27,6 +27,28 @@ import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
 import { parseSessionStats } from "./sessionStats.ts";
 import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
 
+/**
+ * Typed error raised when an approval decision cannot be delivered to its
+ * target agent runtime, distinguishing retryable transport drops (`503`)
+ * from permanent runtime exits (`409`).
+ */
+export class ApprovalDeliveryError extends Error {
+  readonly statusCode: 409 | 503;
+  readonly retryable: boolean;
+  readonly approval?: ApprovalRequest;
+
+  constructor(
+    message: string,
+    opts: { statusCode: 409 | 503; retryable: boolean; approval?: ApprovalRequest },
+  ) {
+    super(message);
+    this.name = "ApprovalDeliveryError";
+    this.statusCode = opts.statusCode;
+    this.retryable = opts.retryable;
+    this.approval = opts.approval;
+  }
+}
+
 export interface SessionTokenContext {
   sessionId: string;
   engagementId: string;
@@ -1583,8 +1605,9 @@ export class SessionManager {
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
-        throw new Error(
+        throw new ApprovalDeliveryError(
           `Approval ${approval.id} is still pending: it could not be delivered to the agent (${errMsg}). Retry once the node is back online.`,
+          { statusCode: 503, retryable: true, approval },
         );
       }
       return;
@@ -1639,9 +1662,7 @@ export class SessionManager {
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      throw new Error(
-        `Approval ${approval.id} is still pending: it could not be delivered to the agent (${errMsg}). Retry after reconnecting.`,
-      );
+      this.failUndeliverableApproval(approval.id, approval.sessionId, errMsg);
     }
   }
 
@@ -1665,7 +1686,11 @@ export class SessionManager {
       if (unblocked) this.wsHub.broadcast({ type: "session.updated", session: unblocked });
     }
 
-    throw new Error(`Approval ${approvalId} could not be delivered to the agent: ${reason}`);
+    throw new ApprovalDeliveryError(`Approval ${approvalId} could not be delivered to the agent: ${reason}`, {
+      statusCode: 409,
+      retryable: false,
+      approval: failed ?? undefined,
+    });
   }
 
   private recordDiagnostic(sessionId: string, text: string, isError = false): void {

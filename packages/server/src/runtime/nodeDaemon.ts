@@ -519,13 +519,35 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
 
     if (frame.type === "ctrl.session.ui_response") {
       const entry = liveSessions.get(frame.sessionId);
-      if (!entry) return;
-      if (frame.cancelled) {
-        entry.client.respondUiCancel(frame.rpcRequestId);
-      } else if (frame.value !== undefined) {
-        entry.client.respondUiValue(frame.rpcRequestId, frame.value);
-      } else {
-        entry.client.respondUiConfirm(frame.rpcRequestId, Boolean(frame.confirmed));
+      if (!entry || entry.client.isClosed) {
+        sendNodeFrame({
+          type: "node.warning",
+          warning: {
+            code: "approval_delivery_failed",
+            sessionId: frame.sessionId,
+            message: `Approval response for session ${frame.sessionId} could not be delivered: session is no longer active on node ${nodeName}.`,
+          },
+        });
+        return;
+      }
+      try {
+        if (frame.cancelled) {
+          entry.client.respondUiCancel(frame.rpcRequestId);
+        } else if (frame.value !== undefined) {
+          entry.client.respondUiValue(frame.rpcRequestId, frame.value);
+        } else {
+          entry.client.respondUiConfirm(frame.rpcRequestId, Boolean(frame.confirmed));
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        sendNodeFrame({
+          type: "node.warning",
+          warning: {
+            code: "approval_delivery_failed",
+            sessionId: frame.sessionId,
+            message: `Approval response for session ${frame.sessionId} could not be delivered on node ${nodeName}: ${detail}`,
+          },
+        });
       }
       return;
     }
@@ -677,7 +699,9 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       sock.onmessage = (ev) => {
         try {
           const frame = JSON.parse(String(ev.data)) as ControlToNodeFrame;
-          void handleControlFrame(frame);
+          void handleControlFrame(frame).catch((err) => {
+            console.error(`[riftor-node] Unhandled error processing control frame (${frame.type}):`, err);
+          });
         } catch {
           // ignore malformed control frame
         }
