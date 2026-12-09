@@ -30,7 +30,7 @@ import {
   type SessionProviderBinary,
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
-import { type BurpMcpClient, burpCallTargets } from "../burp/burpMcpClient.ts";
+import { type BurpMcpClient, burpToolRequiresDestination, inspectBurpCallArguments } from "../burp/burpMcpClient.ts";
 import { BrowserHttpError, type BrowserHub } from "../browser/browserHub.ts";
 import { loadSecrets, saveSecrets, type EngagementWebhookOverride, type RiftorConfig } from "../config.ts";
 import { exportEngagementArchive, importEngagementArchive } from "../db/archive.ts";
@@ -41,7 +41,7 @@ import type { RiftorMcpServer } from "../mcp/mcpServer.ts";
 import { configureTailscaleServe, getTailscaleStatus } from "../network/tailscale.ts";
 import { DEFAULT_WEBHOOK_EVENTS, VALID_WEBHOOK_EVENTS, type WebhookNotifier } from "../network/webhookNotifier.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
-import type { EngagementOrchestrator } from "../runtime/orchestrator.ts";
+import { OrchestrationInputError, type EngagementOrchestrator } from "../runtime/orchestrator.ts";
 import { ApprovalDeliveryError, type SessionManager, type SessionTokenContext } from "../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
 import { assessMachineReadiness, findRecentProviderAuthError, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
@@ -947,6 +947,7 @@ export function createHttpHandler(deps: RouteDeps) {
             const res = await orchestrator.startAutonomousGoal({
               engagementId: engId,
               goal: body.goal,
+              target: body.target,
               machineId: body.machineId,
               provider: body.provider,
               model: body.model,
@@ -955,7 +956,7 @@ export function createHttpHandler(deps: RouteDeps) {
           }
           const res = await orchestrator.startScanPipeline({
             engagementId: engId,
-            target: body.target || eng.scope.target,
+            target: body.target === undefined ? eng.scope.target : body.target,
             scanType: body.scanType ?? "baseline",
             machineId: body.machineId,
             provider: body.provider,
@@ -971,6 +972,7 @@ export function createHttpHandler(deps: RouteDeps) {
           }
           const body = await readJsonBody<{
             role?: "orchestrator" | "red_teamer" | "report_maker" | "planner";
+            target?: string;
             goal?: string;
             title?: string;
             parentSessionId?: string;
@@ -989,6 +991,7 @@ export function createHttpHandler(deps: RouteDeps) {
           const res = await orchestrator.startOrchestratorTeam({
             engagementId: engId,
             role,
+            target: body.target,
             goal: body.goal,
             title: body.title,
             parentSessionId: body.parentSessionId,
@@ -1316,7 +1319,7 @@ export function createHttpHandler(deps: RouteDeps) {
           sshIdentityFile?: string;
           remoteWorkdir?: string;
         }>(req);
-        if (!body.name) return errJson("name is required");
+        if (typeof body.name !== "string" || !body.name.trim()) return errJson("name is required");
         const machine = stores.addMachine({
           name: body.name,
           kind: body.kind ?? "ssh",
@@ -1670,8 +1673,12 @@ export function createHttpHandler(deps: RouteDeps) {
           return errJson("Engagement not found", 404);
         }
         const scope = engagement?.scope;
+        const { targets, hasDestination, hasMalformedDestination } = inspectBurpCallArguments(args);
+        if (burpToolRequiresDestination(body.name) && (!hasDestination || hasMalformedDestination)) {
+          return errJson("Blocked Burp call: arguments must identify a clear network destination", 403);
+        }
         if (scope) {
-          for (const target of burpCallTargets(args)) {
+          for (const target of targets) {
             const host = extractHostForScope(target);
             if (!host || isInfraHost(host)) continue;
             const verdict = evaluateScopeHost(host, scope);
@@ -1907,6 +1914,9 @@ export function createHttpHandler(deps: RouteDeps) {
 
       return errJson(`Not found: ${method} ${path}`, 404);
     } catch (err) {
+      if (err instanceof OrchestrationInputError) {
+        return errJson(err.message, err.statusCode);
+      }
       if (err instanceof BrowserHttpError) {
         return errJson(err.message, err.statusCode);
       }

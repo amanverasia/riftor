@@ -34,7 +34,8 @@ ssh -N -L 9876:127.0.0.1:9876 kali
 
 ### Safety
 
-- Every call is scope-checked, with no loopback exemption. Riftor scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks each non-OSINT host. An out-of-scope host is refused, not prompted.
+- For calls tied to an engagement, Riftor checks destinations against that engagement’s scope, including loopback destinations. The server looks for URLs, `Host:` headers, IPv4 literals, and destination fields such as `host`, `targetHostname` and `baseUrl` throughout the arguments.
+- Network calls return HTTP `403` when the arguments lack a recognizable destination or contain a malformed destination. Known local tools such as proxy history and scanner issue queries can run without a destination.
 - Output returned to the agent is truncated and wrapped in untrusted nonce delimiters.
 - `viewer` tokens get `403` on tool calls. Engagement-pinned tokens and session tokens cannot override the engagement.
 
