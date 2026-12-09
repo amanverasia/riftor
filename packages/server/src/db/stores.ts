@@ -1314,22 +1314,44 @@ export class RiftorStores {
     return this.getSession(id);
   }
 
-  reconcileStaleOnStartup(): void {
+  /**
+   * Startup reconciliation. Local agent processes died with the server, so
+   * their live sessions are stopped and their pending approvals expired.
+   * Sessions on remote nodes may still be running there (#138): they are left
+   * live, marked `machine_offline` while waiting for their node, and keep
+   * their pending approvals. The node's `node.hello` (`activeSessionIds`)
+   * then reattaches or retires them. Returns the remote machine ids that have
+   * such waiting sessions so the caller can arm the reconnect grace window.
+   */
+  reconcileStaleOnStartup(): string[] {
     const ts = nowIso();
+    const remoteMachineSubquery = `SELECT id FROM machines WHERE kind = 'remote_daemon'`;
     this.db
       .query(
         `UPDATE sessions SET status = 'stopped', status_detail = 'Server restarted — click Resume to continue', connection_warning = NULL, updated_at = ?
-         WHERE status IN ('starting', 'working', 'blocked')`,
+         WHERE status IN ('starting', 'working', 'blocked') AND machine_id NOT IN (${remoteMachineSubquery})`,
       )
       .run(ts);
     this.db
       .query(
-        `UPDATE sessions SET connection_warning = NULL, updated_at = ? WHERE connection_warning IS NOT NULL`,
+        `UPDATE sessions SET connection_warning = NULL, updated_at = ?
+         WHERE connection_warning IS NOT NULL AND machine_id NOT IN (${remoteMachineSubquery})`,
       )
       .run(ts);
+    const waitingRemote = this.db
+      .query(
+        `SELECT DISTINCT machine_id FROM sessions
+         WHERE status NOT IN ('stopped', 'settled', 'archived') AND machine_id IN (${remoteMachineSubquery})`,
+      )
+      .all() as Array<{ machine_id: string }>;
     this.db
       .query(
-        `UPDATE approvals SET status = 'expired', resolved_at = ? WHERE status = 'pending'`,
+        `UPDATE approvals SET status = 'expired', resolved_at = ?
+         WHERE status = 'pending'
+           AND session_id NOT IN (
+             SELECT id FROM sessions
+             WHERE status NOT IN ('stopped', 'settled', 'archived') AND machine_id IN (${remoteMachineSubquery})
+           )`,
       )
       .run(ts);
     this.db
@@ -1337,6 +1359,7 @@ export class RiftorStores {
         `UPDATE machines SET status = 'offline', updated_at = ? WHERE kind = 'remote_daemon' AND status = 'online'`,
       )
       .run(ts);
+    return waitingRemote.map((r) => r.machine_id);
   }
 
   deleteSession(id: string): boolean {
