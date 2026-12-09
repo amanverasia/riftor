@@ -45,6 +45,7 @@ import {
   summarizeStatus,
   type StateSnapshot,
 } from "./output.ts";
+import { detectStandaloneInstall, formatStandaloneUpdateResult, runStandaloneUpdate } from "./selfUpdate.ts";
 import { runTelemetryCommand } from "./telemetry.ts";
 import {
   autoUpdateDisabledByEnv,
@@ -636,7 +637,21 @@ async function cmdDoctor(flags: Record<string, string | boolean>) {
 
 async function cmdUpdate(flags: Record<string, string | boolean>) {
   assertKnownFlags(flags, ["check", "no-build", "dir"], "riftor update [--check] [--no-build] [--dir <path>]");
-  const root = resolveSourceRoot(flagStr(flags, "dir"), [import.meta.dir, process.cwd()]);
+  const explicitDir = flagStr(flags, "dir");
+  // A Homebrew or installer-script binary updates itself to the latest release,
+  // unless --dir points it at a source checkout instead.
+  const standalone = explicitDir ? null : detectStandaloneInstall(process.execPath);
+  if (standalone) {
+    if (flags["no-build"]) throw new Error("--no-build only applies to source checkouts.");
+    const result = await runStandaloneUpdate(standalone, {
+      checkOnly: Boolean(flags.check),
+      currentVersion: RIFTOR_VERSION,
+      log: (line) => console.log(line),
+    });
+    console.log(formatStandaloneUpdateResult(result));
+    return;
+  }
+  const root = resolveSourceRoot(explicitDir, [import.meta.dir, process.cwd()]);
   const result = await runUpdate({
     sourceRoot: root,
     checkOnly: Boolean(flags.check),

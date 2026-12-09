@@ -65,7 +65,11 @@ bun run riftor start
 
 To package your own standalone binaries, run `bun run build:binary`. For development with live reload, `bun run dev` runs the server and the Vite web UI together.
 
-To upgrade that checkout later, run `riftor update` from inside it (or pass `--dir`). It fast-forwards the branch from its upstream, runs `bun install` and rebuilds the extension bundle and Web UI. `riftor start` also runs this check automatically before boot and relaunches with the new code; disable it with `--no-auto-update` or `RIFTOR_AUTO_UPDATE=0`. Use `riftor update --check` to see whether commits are waiting first. Standalone installs upgrade by re-running the installer or `brew upgrade --formula riftor`.
+To upgrade that checkout later, run `riftor update` from inside it (or pass `--dir`). It fast-forwards the branch from its upstream, runs `bun install` and rebuilds the extension bundle and Web UI. `riftor start` also runs this check automatically before boot and relaunches with the new code; disable it with `--no-auto-update` or `RIFTOR_AUTO_UPDATE=0`. Use `riftor update --check` to see whether commits are waiting first.
+
+## Upgrading
+
+Run `riftor update` whichever way you installed. Installer and release-binary installs download and verify the latest release and swap it in place. Homebrew installs upgrade through `brew`. Source checkouts pull and rebuild. Use `riftor update --check` to see whether an update is waiting. Versions before 1.8.0 can't update standalone installs this way, so re-run the installer or the `brew install` command above once to get onto 1.8.0.
 
 ## Check the install
 
