@@ -577,6 +577,9 @@ describe("BrowserManager", () => {
       idleTimeoutMs: 80,
       streamLeaseMs: 120,
       frameIntervalMs: 35,
+      // Fake DNS (unresolved) keeps Fetch decisions off the real network; the
+      // rebinding cases are covered in restrictedHosts.test.ts.
+      resolveHostAddresses: async () => [],
       onFrame: (f) => frames.push(f),
       discoverRuntime: () =>
         installed
