@@ -73,7 +73,7 @@ test("redacts short and common values only where they were found", () => {
     literal: "config password: true; the check returned true",
     typed: "interface Login { password: string } returns a string",
     session: "session_id=1 was reused across finding 1 and step 1",
-    cookie: "Cookie: theme=dark; sid=obvious-fake-long-cookie",
+    header: "Cookie: theme=dark; sid=obvious-fake-long-cookie",
     repeat: "Prose mentions obvious-fake-long-cookie and dark mode",
   };
   const redactor = new ReportRedactor();
@@ -83,7 +83,7 @@ test("redacts short and common values only where they were found", () => {
   expect(sanitized.literal).toBe(original.literal);
   expect(sanitized.typed).toBe(original.typed);
   expect(sanitized.session).toBe("session_id=[REDACTED_COOKIE_1] was reused across finding 1 and step 1");
-  expect(sanitized.cookie).toBe("Cookie: theme=[REDACTED_COOKIE_2]; sid=[REDACTED_COOKIE_3]");
+  expect(sanitized.header).toBe("Cookie: theme=[REDACTED_COOKIE_2]; sid=[REDACTED_COOKIE_3]");
   expect(sanitized.repeat).toBe("Prose mentions [REDACTED_COOKIE_3] and dark mode");
   expect(redactor.summary).toEqual({ totalReplacements: 5, byCategory: { PASSWORD: 1, COOKIE: 4 } });
 });

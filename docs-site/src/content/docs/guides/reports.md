@@ -47,8 +47,10 @@ It scrubs:
 - JWTs
 - API keys and cloud keys
 - PEM private keys
-- passwords in common key and value shapes
+- passwords in common key and value shapes, including form bodies and query strings such as `password=...&user=...`
 - local operator filesystem paths, such as `/Users/...`, `/home/...` and `C:\Users\...`
+
+Secrets are also recognised by their key in structured data such as tool inputs and evidence metadata. Under keys such as `password`, `pwd`, `secret`, `client_secret`, `token`, `access_token`, `Authorization`, `Cookie`, `Set-Cookie`, `api_key`/`X-Api-Key`, `private_key`, `credentials` and `sessionid`, and under compound keys ending in one of these words such as `dbPassword` or `githubToken`, every string value is replaced whole, even when it doesn't look like a token. This also applies to strings nested inside objects and arrays under such a key, and to `{ "name": "Authorization", "value": "..." }` header pairs. Keys are matched exactly, ignoring case and `-`/`_`, so counters and riftor's own IDs (`sessionId`, `inputTokens`, `tokenCount`) stay visible. Numbers, booleans and `null` are never replaced. These values use the same placeholders, plus `[REDACTED_SECRET_N]` for generic secrets.
 
 Redaction happens on a copy at export time. Stored evidence and findings are never modified.
 
