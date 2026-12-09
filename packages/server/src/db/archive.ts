@@ -82,72 +82,135 @@ export function verifyArchiveEvidenceChain(evidence: readonly Evidence[]): {
   return { valid: true, count: evidence.length };
 }
 
-export function exportEngagementArchive(stores: RiftorStores, engagementId: string): EngagementArchive {
-  const engagement = stores.getEngagement(engagementId);
-  if (!engagement) {
-    throw new Error(`Engagement not found: ${engagementId}`);
+/**
+ * An id is safe to insert verbatim only if it can never act as a path segment
+ * or shell fragment: alphanumerics, `-` and `_`, starting alphanumeric. This
+ * rejects `/`, `\`, `.` (so `../` and absolute paths are impossible), spaces
+ * and shell metacharacters, while keeping historical ids such as `ev_v1row`.
+ */
+const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+function isSafeId(id: unknown): id is string {
+  return typeof id === "string" && SAFE_ID_RE.test(id);
+}
+
+/**
+ * Map every archived id in a collection to its imported id (itself, or a
+ * fresh id when remapping). Duplicate or non-string ids make the archive
+ * malformed and are rejected.
+ */
+function buildIdMap<T extends { id: string }>(
+  items: readonly T[],
+  prefix: string,
+  remapped: boolean,
+  label: string,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const item of items) {
+    const id = (item as { id?: unknown } | null)?.id;
+    if (typeof id !== "string" || id.length === 0) {
+      throw new Error(`Invalid archive: ${label} id must be a non-empty string`);
+    }
+    if (map.has(id)) {
+      throw new Error(`Invalid archive: duplicate ${label} id "${id}"`);
+    }
+    map.set(id, remapped ? newId(prefix) : id);
   }
+  return map;
+}
 
-  const assets = stores.listAssets(engagementId);
-  const exploration = stores.listExploration(engagementId);
-  const findings = stores.listFindings(engagementId);
-  const evidence = stores.listEvidence(engagementId);
-  const methodology = stores.listMethodology(engagementId);
-  const notes = stores.listNotes(engagementId);
-  const sessions = [...stores.listSessions(engagementId)].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const sessionMessages = sessions.flatMap((s) => stores.listSessionMessages(s.id));
+export function exportEngagementArchive(stores: RiftorStores, engagementId: string): EngagementArchive {
+  // One deferred read transaction on this connection: every collection below
+  // is read from the same snapshot, so concurrent writers cannot produce a
+  // torn archive (e.g. a finding referencing evidence that is not exported).
+  stores.db.exec("BEGIN");
+  try {
+    const engagement = stores.getEngagement(engagementId);
+    if (!engagement) {
+      throw new Error(`Engagement not found: ${engagementId}`);
+    }
 
-  const orchRows = stores.db
-    .query("SELECT * FROM orchestration_events WHERE engagement_id = ? ORDER BY created_at ASC, rowid ASC")
-    .all(engagementId) as Array<Record<string, unknown>>;
-  const orchestrationEvents: OrchestrationEvent[] = orchRows.map((r) => ({
-    id: String(r.id),
-    engagementId: String(r.engagement_id),
-    kind: String(r.kind) as OrchestrationEventKind,
-    fromSessionId: String(r.from_session_id),
-    toSessionId: r.to_session_id ? String(r.to_session_id) : undefined,
-    label: String(r.label),
-    detail: r.detail ? String(r.detail) : undefined,
-    createdAt: String(r.created_at),
-  }));
+    const assets = stores.listAssets(engagementId);
+    const exploration = stores.listExploration(engagementId);
+    const findings = stores.listFindings(engagementId);
+    const evidence = stores.listEvidence(engagementId);
+    const methodology = stores.listMethodology(engagementId);
+    const notes = stores.listNotes(engagementId);
+    const sessions = [...stores.listSessions(engagementId)].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const sessionMessages = sessions.flatMap((s) => stores.listSessionMessages(s.id));
 
-  const actRows = stores.db
-    .query("SELECT * FROM activity_events WHERE engagement_id = ? ORDER BY created_at ASC, rowid ASC")
-    .all(engagementId) as Array<Record<string, unknown>>;
-  const activityEvents: ActivityEvent[] = actRows.map((r) => ({
-    id: String(r.id),
-    engagementId: String(r.engagement_id),
-    type: String(r.type) as ActivityType,
-    actor: String(r.actor),
-    actorKind: String(r.actor_kind) as ActivityEvent["actorKind"],
-    ...(r.session_id ? { sessionId: String(r.session_id) } : {}),
-    ...(r.machine_id ? { machineId: String(r.machine_id) } : {}),
-    ...(r.target_id ? { targetId: String(r.target_id) } : {}),
-    ...(r.target_kind ? { targetKind: String(r.target_kind) as ActivityEvent["targetKind"] } : {}),
-    summary: String(r.summary),
-    ...(r.detail_json ? { detail: parseJson<Record<string, unknown>>(String(r.detail_json), {}) } : {}),
-    createdAt: String(r.created_at),
-  }));
+    const orchRows = stores.db
+      .query("SELECT * FROM orchestration_events WHERE engagement_id = ? ORDER BY created_at ASC, rowid ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    const orchestrationEvents: OrchestrationEvent[] = orchRows.map((r) => ({
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      kind: String(r.kind) as OrchestrationEventKind,
+      fromSessionId: String(r.from_session_id),
+      toSessionId: r.to_session_id ? String(r.to_session_id) : undefined,
+      label: String(r.label),
+      detail: r.detail ? String(r.detail) : undefined,
+      createdAt: String(r.created_at),
+    }));
 
-  const chainCheck = stores.verifyEvidenceChain(engagementId);
+    const actRows = stores.db
+      .query("SELECT * FROM activity_events WHERE engagement_id = ? ORDER BY created_at ASC, rowid ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    const activityEvents: ActivityEvent[] = actRows.map((r) => ({
+      id: String(r.id),
+      engagementId: String(r.engagement_id),
+      type: String(r.type) as ActivityType,
+      actor: String(r.actor),
+      actorKind: String(r.actor_kind) as ActivityEvent["actorKind"],
+      ...(r.session_id ? { sessionId: String(r.session_id) } : {}),
+      ...(r.machine_id ? { machineId: String(r.machine_id) } : {}),
+      ...(r.target_id ? { targetId: String(r.target_id) } : {}),
+      ...(r.target_kind ? { targetKind: String(r.target_kind) as ActivityEvent["targetKind"] } : {}),
+      summary: String(r.summary),
+      ...(r.detail_json ? { detail: parseJson<Record<string, unknown>>(String(r.detail_json), {}) } : {}),
+      createdAt: String(r.created_at),
+    }));
 
-  return {
-    format: "riftor.engagement.archive",
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    chainValid: chainCheck.valid,
-    engagement,
-    assets,
-    exploration,
-    findings,
-    evidence,
-    methodology,
-    notes,
-    sessions,
-    sessionMessages,
-    orchestrationEvents,
-    activityEvents,
-  };
+    // chainValid describes the exported evidence set itself (plus its stored
+    // anchor, read from the same snapshot), not whatever the DB holds by the
+    // time a separate verification query runs.
+    const chainCheck = verifyArchiveEvidenceChain(evidence);
+    let chainValid = chainCheck.valid;
+    if (chainValid) {
+      const anchor = stores.getEvidenceAnchor(engagementId);
+      const tip = evidence.length > 0 ? evidence[evidence.length - 1]!.sha256 : "GENESIS";
+      if (anchor && (anchor.tipHash !== tip || anchor.count !== evidence.length)) {
+        chainValid = false;
+      }
+    }
+
+    const archive: EngagementArchive = {
+      format: "riftor.engagement.archive",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      chainValid,
+      engagement,
+      assets,
+      exploration,
+      findings,
+      evidence,
+      methodology,
+      notes,
+      sessions,
+      sessionMessages,
+      orchestrationEvents,
+      activityEvents,
+    };
+    stores.db.exec("COMMIT");
+    return archive;
+  } catch (err) {
+    try {
+      stores.db.exec("ROLLBACK");
+    } catch {
+      // No active transaction (e.g. COMMIT already succeeded); keep the cause.
+    }
+    throw err;
+  }
 }
 
 function assertValidArchive(raw: unknown): EngagementArchive {
@@ -159,8 +222,27 @@ function assertValidArchive(raw: unknown): EngagementArchive {
     throw new Error("Invalid archive: unsupported format or version");
   }
   const eng = obj.engagement as Partial<Engagement> | undefined;
-  if (!eng || typeof eng !== "object" || typeof eng.id !== "string" || !eng.name || !eng.scope?.target) {
+  if (!eng || typeof eng !== "object" || Array.isArray(eng)) {
     throw new Error("Invalid archive: missing engagement metadata");
+  }
+  if (typeof eng.id !== "string" || eng.id.length === 0) {
+    throw new Error("Invalid archive: engagement id must be a non-empty string");
+  }
+  if (typeof eng.name !== "string" || eng.name.trim().length === 0) {
+    throw new Error("Invalid archive: engagement name must be a non-empty string");
+  }
+  if (eng.slug !== undefined && typeof eng.slug !== "string") {
+    throw new Error("Invalid archive: engagement slug must be a string");
+  }
+  const scope = eng.scope as Partial<Engagement["scope"]> | undefined;
+  if (!scope || typeof scope !== "object" || typeof scope.target !== "string" || scope.target.length === 0) {
+    throw new Error("Invalid archive: missing engagement scope target");
+  }
+  for (const key of ["inScope", "outOfScope"] as const) {
+    const value = scope[key];
+    if (value !== undefined && (!Array.isArray(value) || value.some((entry) => typeof entry !== "string"))) {
+      throw new Error(`Invalid archive: engagement scope ${key} must be an array of strings`);
+    }
   }
   const arrayFields = [
     "assets",
@@ -192,41 +274,71 @@ export function importEngagementArchive(
   importedCounts: Record<string, number>;
 } {
   const archive = assertValidArchive(raw);
-  const sourceChain = verifyArchiveEvidenceChain(archive.evidence);
-  if (!sourceChain.valid) {
-    throw new Error(`Archive evidence chain verification failed at ${sourceChain.brokenAtId ?? "unknown"}`);
-  }
 
-  const existing = stores.getEngagement(archive.engagement.id);
-  const remapped = Boolean(existing);
+  let targetEngId = "";
+  let remapped = false;
+  let chainValid = false;
 
-  const targetEngId = remapped ? newId("eng") : archive.engagement.id;
-  const baseSlug = slugify(archive.engagement.slug || archive.engagement.name);
-  let slug = baseSlug;
-  let suffix = 2;
-  while (stores.db.query("SELECT 1 FROM engagements WHERE slug = ?").get(slug)) {
-    slug = `${baseSlug}-${suffix++}`;
-  }
-  const workdir = join(stores.defaultWorkdirRoot, "engagements", slug);
-
-  const assetMap = new Map<string, string>();
-  const expMap = new Map<string, string>();
-  const findingMap = new Map<string, string>();
-  const sessionMap = new Map<string, string>();
-  const evidenceMap = new Map<string, string>();
-
-  if (remapped) {
-    for (const a of archive.assets) assetMap.set(a.id, newId("ast"));
-    for (const e of archive.exploration) expMap.set(e.id, newId("exp"));
-    for (const f of archive.findings) findingMap.set(f.id, newId("fnd"));
-    for (const s of archive.sessions) sessionMap.set(s.id, newId("ses"));
-    for (const ev of archive.evidence) evidenceMap.set(ev.id, newId("ev"));
-  }
-
-  const mapId = (map: Map<string, string>, id?: string) => (id ? (remapped ? map.get(id) ?? id : id) : undefined);
-
-  stores.db.exec("BEGIN");
+  // BEGIN IMMEDIATE takes the write lock up front, so the existence and slug
+  // checks below cannot race another writer, and every check — including
+  // evidence-chain verification — runs inside the transaction. Any failure
+  // rolls the whole import back instead of leaving a partial engagement.
+  stores.db.exec("BEGIN IMMEDIATE");
   try {
+    const sourceChain = verifyArchiveEvidenceChain(archive.evidence);
+    if (!sourceChain.valid) {
+      throw new Error(`Archive evidence chain verification failed at ${sourceChain.brokenAtId ?? "unknown"}`);
+    }
+
+    const existing = stores.getEngagement(archive.engagement.id);
+    // Force a full remap when the engagement already exists locally or when
+    // any archived id is unsafe to insert verbatim (path traversal via a
+    // crafted `../` id that later becomes a filesystem path segment).
+    const unsafeId =
+      !isSafeId(archive.engagement.id) ||
+      [
+        archive.assets,
+        archive.exploration,
+        archive.findings,
+        archive.evidence,
+        archive.sessions,
+        archive.sessionMessages,
+        archive.methodology,
+        archive.notes,
+        archive.orchestrationEvents,
+        archive.activityEvents,
+      ].some((items) => items.some((item) => !isSafeId((item as { id?: unknown } | null)?.id)));
+    remapped = Boolean(existing) || unsafeId;
+
+    targetEngId = remapped ? newId("eng") : archive.engagement.id;
+    const baseSlug = slugify(archive.engagement.slug || archive.engagement.name);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (stores.db.query("SELECT 1 FROM engagements WHERE slug = ?").get(slug)) {
+      slug = `${baseSlug}-${suffix++}`;
+    }
+    // The archived engagement workdir is never trusted; the imported
+    // engagement always lives under the local data dir.
+    const workdir = join(stores.defaultWorkdirRoot, "engagements", slug);
+
+    const assetMap = buildIdMap(archive.assets, "ast", remapped, "asset");
+    const expMap = buildIdMap(archive.exploration, "exp", remapped, "exploration node");
+    const findingMap = buildIdMap(archive.findings, "fnd", remapped, "finding");
+    const sessionMap = buildIdMap(archive.sessions, "ses", remapped, "session");
+    const evidenceMap = buildIdMap(archive.evidence, "ev", remapped, "evidence");
+
+    // Unknown references are a malformed/incomplete archive: error instead
+    // of falling back to the source id, which could silently point at a
+    // record belonging to a different engagement on this instance.
+    const mapId = (map: Map<string, string>, id?: string): string | undefined => {
+      if (id === undefined || id === null) return undefined;
+      const mapped = map.get(id);
+      if (mapped === undefined) {
+        throw new Error(`Invalid archive: unknown reference "${id}"`);
+      }
+      return mapped;
+    };
+
     stores.db
       .query(
         `INSERT INTO engagements (id, name, slug, workdir, scope_json, noise_profile, budget_usd, status, created_at, updated_at)
@@ -250,8 +362,9 @@ export function importEngagementArchive(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const s of archive.sessions) {
+      const targetSessionId = mapId(sessionMap, s.id)!;
       insertSession.run(
-        mapId(sessionMap, s.id)!,
+        targetSessionId,
         targetEngId,
         s.machineId,
         s.provider,
@@ -259,8 +372,11 @@ export function importEngagementArchive(
         s.title,
         s.model ?? null,
         s.thinkingLevel ?? null,
-        s.workdir,
-        s.sessionDir ?? null,
+        // Never trust archived paths: clamp the spawn workdir to the
+        // imported engagement's workdir and recompute the session dir
+        // under the local data dir from the (safe) session id.
+        workdir,
+        join(stores.defaultWorkdirRoot, "sessions", targetSessionId),
         s.status,
         s.statusDetail ?? null,
         s.errorCategory ?? null,
@@ -489,11 +605,21 @@ export function importEngagementArchive(
     );
     for (const act of archive.activityEvents) {
       let nextTargetId = act.targetId;
-      if (remapped && act.targetId) {
+      let nextTargetKind = act.targetKind;
+      if (act.targetId) {
         if (act.targetKind === "engagement") nextTargetId = targetEngId;
-        else if (act.targetKind === "finding") nextTargetId = findingMap.get(act.targetId) ?? act.targetId;
-        else if (act.targetKind === "session") nextTargetId = sessionMap.get(act.targetId) ?? act.targetId;
-        else if (act.targetKind === "evidence") nextTargetId = evidenceMap.get(act.targetId) ?? act.targetId;
+        else if (act.targetKind === "finding") nextTargetId = mapId(findingMap, act.targetId);
+        else if (act.targetKind === "session") nextTargetId = mapId(sessionMap, act.targetId);
+        else if (act.targetKind === "evidence") nextTargetId = mapId(evidenceMap, act.targetId);
+        else if (act.targetKind === "approval") {
+          // Approvals are not part of the archive format, so the target
+          // cannot be remapped or verified; drop it rather than keep a
+          // dangling cross-instance reference.
+          nextTargetId = undefined;
+          nextTargetKind = undefined;
+        } else {
+          throw new Error(`Invalid archive: unknown activity target reference "${act.targetId}"`);
+        }
       }
       insertAct.run(
         remapped ? `act_${randomUUID().replace(/-/g, "").slice(0, 12)}` : act.id,
@@ -504,27 +630,41 @@ export function importEngagementArchive(
         mapId(sessionMap, act.sessionId) ?? null,
         act.machineId ?? null,
         nextTargetId ?? null,
-        act.targetKind ?? null,
+        nextTargetKind ?? null,
         act.summary,
         act.detail ? JSON.stringify(act.detail) : null,
         act.createdAt,
       );
     }
 
+    // Verify the imported chain (against its rebuilt anchor) while still
+    // inside the transaction: a broken import rolls back instead of being
+    // committed and merely reported as invalid afterwards.
+    const verifyInside = stores.verifyEvidenceChain(targetEngId);
+    if (!verifyInside.valid) {
+      throw new Error(
+        `Archive evidence chain verification failed after import at ${verifyInside.brokenAtId ?? "unknown"}`,
+      );
+    }
+    chainValid = true;
+
     stores.db.exec("COMMIT");
   } catch (err) {
-    stores.db.exec("ROLLBACK");
+    try {
+      stores.db.exec("ROLLBACK");
+    } catch {
+      // No active transaction (e.g. COMMIT already succeeded); keep the cause.
+    }
     throw err;
   }
 
   const engagement = stores.getEngagement(targetEngId)!;
-  const verifyAfter = stores.verifyEvidenceChain(targetEngId);
-  void scaffoldEngagementWorkdir(workdir, engagement.scope);
+  void scaffoldEngagementWorkdir(engagement.workdir, engagement.scope);
 
   return {
     engagement,
     remapped,
-    chainValid: verifyAfter.valid,
+    chainValid,
     importedCounts: {
       assets: archive.assets.length,
       exploration: archive.exploration.length,
