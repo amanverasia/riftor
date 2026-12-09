@@ -31,15 +31,20 @@ The command prints the token (`rfn_...`) and a ready-to-run join command. The CL
 
 ### 3. Join from the remote machine
 
-Install Riftor there (the standalone binary is enough, Bun is not needed), then run:
+Install Riftor there (the standalone binary is enough, Bun is not needed), then run. Pass the token via the environment or stdin so it never appears in `ps` output or shell history:
 
 ```sh
-riftor node join http://your-host.your-tailnet.ts.net:4777 --token <rfn_token> --name office-kali
+RIFTOR_NODE_TOKEN=<rfn_token> riftor node join http://your-host.your-tailnet.ts.net:4777 --name office-kali
+# or: printf %s '<rfn_token>' | riftor node join http://your-host.your-tailnet.ts.net:4777 --token-stdin --name office-kali
 ```
+
+The daemon sends the join token in the WebSocket handshake `Authorization` header, never in the URL. Older daemons that still append `?token=` to `/ws/node` keep working — the control plane accepts both forms on that endpoint.
 
 | Flag | Meaning |
 | --- | --- |
-| `--token <rfn_...>` | Required. The join token. |
+| `--token-stdin` | Read the join token from the first line of stdin. |
+| `RIFTOR_NODE_TOKEN` (env) | The join token, read from the environment. |
+| `--token <rfn_...>` | The join token as a flag. Kept for compatibility; prefer stdin or the environment. |
 | `--name <label>` | Machine name shown in Mission Control. |
 | `--workdir <dir>` | Working directory on the node. Default in the help text is `~/.riftor-node`. |
 | `--machine-id <id>` | Reuse a specific machine id. |

@@ -1,6 +1,7 @@
 import { isTailscaleOrLoopbackIp, type BindMode } from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
-import { createHttpHandler, extractBearerToken } from "./api/routes.ts";
+import { createHttpHandler } from "./api/routes.ts";
+import { extractWsToken, tokensEqual } from "./security/tokenAuth.ts";
 import { CaidoClient } from "./caido/caidoClient.ts";
 import { BurpMcpClient } from "./burp/burpMcpClient.ts";
 import { BrowserHub } from "./browser/browserHub.ts";
@@ -26,6 +27,7 @@ export * from "./db/stores.ts";
 export * from "./network/tailscale.ts";
 export * from "./network/webhookNotifier.ts";
 export * from "./security/policy.ts";
+export * from "./security/tokenAuth.ts";
 export * from "./security/reports.ts";
 export * from "./security/scopeParser.ts";
 export * from "./runtime/piRpcClient.ts";
@@ -167,7 +169,10 @@ export async function startRiftorServer(
 
       const url = new URL(req.url);
       if (url.pathname === "/ws/node") {
-        const token = extractBearerToken(req, url);
+        // Header (Authorization / Sec-WebSocket-Protocol) preferred; the
+        // legacy `?token=` query form is still accepted so already-deployed
+        // node daemons keep connecting.
+        const token = extractWsToken(req, url);
         if (!token) return new Response("Unauthorized", { status: 401 });
         const nodeAuth = stores.verifyNodeToken(token);
         if (!nodeAuth) return new Response("Unauthorized", { status: 401 });
@@ -185,11 +190,11 @@ export async function startRiftorServer(
       }
 
       if (url.pathname === "/ws") {
-        const token = extractBearerToken(req, url);
+        const token = extractWsToken(req, url);
         if (!token) return new Response("Unauthorized", { status: 401 });
 
         const principal =
-          token === config.authToken
+          tokensEqual(token, config.authToken)
             ? { isMaster: true, role: "admin" as const, label: "Operator (Master)" }
             : stores.verifyAccessToken(token);
 

@@ -166,15 +166,38 @@ export class BoundedNodeFrameQueue {
   }
 }
 
+/** Node WebSocket URL — deliberately token-free (see `nodeWsHeaders`). */
+export function nodeWsUrl(wsBase: string): string {
+  return `${wsBase.replace(/\/+$/, "")}/ws/node`;
+}
+
+/**
+ * Handshake headers for the node socket. Bun's WebSocket client accepts an
+ * init object with `headers`, so the join token travels in the
+ * `Authorization` header instead of the URL query string (which would land
+ * in proxy/access logs and process listings).
+ */
+export function nodeWsHeaders(token: string): Record<string, string> {
+  return { Authorization: `Bearer ${token}` };
+}
+
 function toHttpAndWsUrls(rawUrl: string): { httpUrl: string; wsBase: string } {
   const clean = rawUrl.trim().replace(/\/+$/, "");
-  const httpUrl = clean.startsWith("ws://")
+  let httpUrl = clean.startsWith("ws://")
     ? `http://${clean.slice(5)}`
     : clean.startsWith("wss://")
       ? `https://${clean.slice(6)}`
       : clean.startsWith("http://") || clean.startsWith("https://")
         ? clean
         : `http://${clean}`;
+  // Never propagate a legacy `?token=` baked into the control-plane URL.
+  try {
+    const parsed = new URL(httpUrl);
+    parsed.searchParams.delete("token");
+    httpUrl = parsed.href.replace(/\/+$/, "");
+  } catch {
+    // Keep the string form; the socket URL helper only appends `/ws/node`.
+  }
   const wsBase = httpUrl.replace(/^http:\/\//, "ws://").replace(/^https:\/\//, "wss://");
   return { httpUrl, wsBase };
 }
@@ -199,7 +222,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
   let nodeName = opts.name || saved.name || osHostname();
   const extPath = join(workdir, "riftor-extension.mjs");
   const { httpUrl, wsBase } = toHttpAndWsUrls(opts.controlPlaneUrl);
-  const wsUrl = `${wsBase}/ws/node?token=${encodeURIComponent(opts.token)}`;
+  const wsUrl = nodeWsUrl(wsBase);
 
   let capabilities: MachineCapabilities = await probeLocalMachine();
   const liveSessions = new Map<string, { client: PiRpcClient; stopped?: boolean }>();
@@ -681,7 +704,11 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
   function connect() {
     if (stopped) return;
     try {
-      const sock = new WebSocket(wsUrl);
+      // Bun's WebSocket client accepts a `{ headers }` init object; the DOM
+      // lib types only model the protocols argument, hence the cast.
+      const sock = new WebSocket(wsUrl, {
+        headers: nodeWsHeaders(opts.token),
+      } as unknown as string[]);
       ws = sock;
 
       sock.onopen = () => {

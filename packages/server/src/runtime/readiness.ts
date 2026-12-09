@@ -203,7 +203,7 @@ function offlineIssue(machine: Machine, probeError?: string): ReadinessIssue {
     title: `Node ${machine.name} is offline`,
     detail: probeError,
     remediation: [
-      `On ${machine.name}, start the node daemon: \`riftor node join <control-plane-url> --token <rfn_token> --name ${machine.name}\``,
+      `On ${machine.name}, start the node daemon: \`RIFTOR_NODE_TOKEN=<rfn_token> riftor node join <control-plane-url> --name ${machine.name}\` (or pipe it via \`--token-stdin\`),`,
       "Check the node can reach the control plane (`tailscale status`, `tailscale ping <control-plane-host>`).",
       `If the join token was revoked or expired, mint a new one: \`riftor node token create ${machine.name}\``,
     ],

@@ -7,6 +7,21 @@ export function bootstrapTokenFromUrl(): string | null {
   const { token, search, hash } = extractTokenFromUrl(window.location.search, window.location.hash);
 
   if (token) {
+    const existing = localStorage.getItem(TOKEN_STORAGE_KEY);
+    // Session-fixation guard: a crafted link must not silently swap the
+    // stored token. A *different* token already stored prompts first;
+    // cancelling keeps the current token.
+    if (existing && existing !== token) {
+      const confirmed =
+        typeof window.confirm === "function" &&
+        window.confirm(
+          "This link includes a different Riftor access token. Replace the token stored in this browser with it?",
+        );
+      if (!confirmed) {
+        window.history.replaceState(window.history.state, document.title, `${window.location.pathname}${search}${hash}`);
+        return existing;
+      }
+    }
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
     // Strip only the token; keep navigation params (eng, tab, session, ...) and any other query.
     window.history.replaceState(window.history.state, document.title, `${window.location.pathname}${search}${hash}`);

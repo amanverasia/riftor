@@ -94,6 +94,9 @@ test.describe("Unified Browser Harness E2E", () => {
     }
 
     // 3. Viewer Read-Only RBAC (UI + HTTP 403)
+    // Switching to a different token via a #token= link asks for confirmation
+    // before replacing the stored operator token (#135); accept it.
+    page.once("dialog", (dialog) => void dialog.accept());
     await page.goto(`${server.url}/?eng=${encodeURIComponent(server.engagementId)}#token=${encodeURIComponent(server.viewerToken)}`);
     await page.locator("aside nav").getByRole("button", { name: /^Browser/ }).click();
 
