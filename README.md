@@ -54,6 +54,8 @@ brew install --formula https://github.com/amanverasia/riftor/releases/latest/dow
 bun scripts/riftor-install.mjs   # or: node scripts/riftor-install.mjs
 ```
 
+To upgrade later, run `riftor update` (or `riftor update --check` to just look). It detects how Riftor was installed. Installer installs download, checksum-verify and swap in the latest release. Homebrew installs upgrade through `brew`. Source checkouts pull and rebuild.
+
 ---
 
 ## Remote Access Over Tailscale & Multi-User Tokens

@@ -58,17 +58,23 @@ Runs local checks (config file and permissions, Web UI bundle, port, Tailscale, 
 riftor update [--check] [--no-build] [--dir <path>]
 ```
 
-Updates a git source checkout of Riftor. It finds the checkout from the CLI location or the current directory, verifies the branch tracks an upstream and has no uncommitted tracked changes, fetches, fast-forwards, runs `bun install`, then `bun run build` to rebuild the extension bundle, server and Web UI. Restart `riftor start` afterwards.
+Updates Riftor in place, whichever way it was installed:
 
-`riftor start` runs this same check automatically before boot (disable with `--no-auto-update` or `RIFTOR_AUTO_UPDATE=0`) and relaunches when it applies an update.
+- **Shell installer** (`install.sh`): looks up the latest release, downloads the tarball for your platform, verifies it against the release's `SHA256SUMS.txt`, checks that the new binary runs, then swaps the install directory. Your existing wrapper in `~/.local/bin` keeps working. A failed or interrupted update leaves the old install untouched.
+- **Homebrew**: runs `brew install --formula` with the latest release's `riftor.rb`, which upgrades the installed keg. (`brew upgrade` can't see new versions of a formula installed from a URL.)
+- **Git source checkout**: verifies the branch tracks an upstream and has no uncommitted tracked changes, then fetches, fast-forwards, runs `bun install` and `bun run build`. It finds the checkout from the CLI location or the current directory.
+
+Standalone installs never downgrade. They honour the same `RIFTOR_VERSION`, `RIFTOR_REPO` and `RIFTOR_RELEASE_BASE_URL` overrides as the shell installer. Restart `riftor start` and any `riftor node join` daemons afterwards.
+
+On a source checkout, `riftor start` runs this same check automatically before boot (disable with `--no-auto-update` or `RIFTOR_AUTO_UPDATE=0`) and relaunches when it applies an update.
 
 | Flag | Meaning |
 | --- | --- |
-| `--check` | Fetch and report how many commits the checkout is behind, without changing the checked-out files. |
-| `--no-build` | Pull and install dependencies, but skip `bun run build`. |
-| `--dir <path>` | Point at a checkout when not running from inside one. |
+| `--check` | Report whether an update is available, without changing anything. |
+| `--no-build` | Source checkouts only: pull and install dependencies, but skip `bun run build`. |
+| `--dir <path>` | Update the source checkout at this path instead of the running install. |
 
-`update` needs `git` and Bun, and refuses to pull when the branch has diverged or the working tree has uncommitted tracked changes. It only applies to source checkouts; standalone installs update by re-running the installer or `brew upgrade --formula riftor`.
+On a source checkout, `update` needs `git` and Bun, and refuses to pull when the branch has diverged or the working tree has uncommitted tracked changes.
 
 ## `riftor status`
 
