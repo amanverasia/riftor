@@ -193,8 +193,7 @@ describe("runtimeProvisioner", () => {
               version: "135.0.7049.42",
               downloads: {
                 "chrome-headless-shell": [
-                  { platform: "mac-arm64", url: "https://mock.test/chs-mac-arm64.zip" },
-                  { platform: "linux64", url: "https://mock.test/chs-linux64.zip" },
+                  { platform: "linux64", url: "https://storage.googleapis.com/chrome-for-testing-public/135.0.7049.42/linux64/chrome-headless-shell-linux64.zip" },
                 ],
               },
             },
@@ -212,6 +211,11 @@ describe("runtimeProvisioner", () => {
       arch: "x64",
       metadataUrl: "https://mock.test/versions.json",
       fetchImpl: mockFetch,
+      chromiumPins: {
+        "135.0.7049.42": {
+          linux64: new Bun.CryptoHasher("sha256").update(new Uint8Array([0x50, 0x4b, 0x03, 0x04])).digest("hex"),
+        },
+      },
       extractZip: async (_zipPath, destDir) => {
         const sub = join(destDir, "chrome-headless-shell-linux64");
         mkdirSync(sub, { recursive: true });
