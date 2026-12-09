@@ -39,6 +39,42 @@ export interface DiscoverBrowserOptions {
   which?: (cmd: string) => string | null;
   readDir?: (dir: string) => string[];
   readFile?: (path: string) => string;
+  /**
+   * Shared managed runtime checked after `runtimeDir`, so a Chromium installed once with
+   * `riftor browser install` (or `install.sh --full`) is found by the control plane and by a
+   * node daemon whose own runtime dir is under its workdir.
+   * Default: `<RIFTOR_DATA_DIR or ~/.riftor>/browser-runtime`.
+   */
+  sharedRuntimeDir?: string;
+}
+
+/** Default directory `riftor browser install` writes the managed Chromium into. */
+export function defaultSharedBrowserRuntimeDir(
+  env: Record<string, string | undefined> = process.env,
+  homeDir: string = homedir(),
+): string {
+  return join(env.RIFTOR_DATA_DIR?.trim() || join(homeDir, ".riftor"), "browser-runtime");
+}
+
+function readManifestRuntime(
+  dir: string,
+  exists: (path: string) => boolean,
+  readText: (path: string) => string,
+): { executablePath: string; version?: string } | null {
+  const manifestPath = join(dir, "manifest.json");
+  if (!exists(manifestPath)) return null;
+  try {
+    const parsed = JSON.parse(readText(manifestPath)) as Partial<BrowserManifest>;
+    if (typeof parsed.executablePath === "string" && parsed.executablePath.trim() && exists(parsed.executablePath)) {
+      return {
+        executablePath: parsed.executablePath,
+        version: typeof parsed.version === "string" ? parsed.version : undefined,
+      };
+    }
+  } catch {
+    // ignore malformed manifest
+  }
+  return null;
 }
 
 export interface InstallBrowserOptions {
@@ -147,22 +183,15 @@ export function discoverBrowserRuntime(
     return { found: true, source: "env", executablePath: envPath, canInstall };
   }
 
-  // 2. Managed Chrome-for-Testing manifest under <runtimeDir>/manifest.json
-  const manifestPath = join(runtimeDir, "manifest.json");
-  if (exists(manifestPath)) {
-    try {
-      const parsed = JSON.parse(readText(manifestPath)) as Partial<BrowserManifest>;
-      if (typeof parsed.executablePath === "string" && parsed.executablePath.trim() && exists(parsed.executablePath)) {
-        return {
-          found: true,
-          source: "managed",
-          executablePath: parsed.executablePath,
-          version: typeof parsed.version === "string" ? parsed.version : undefined,
-          canInstall,
-        };
-      }
-    } catch {
-      // ignore malformed manifest
+  // 2. Managed Chrome-for-Testing manifest under <runtimeDir>/manifest.json, then the shared
+  //    managed runtime written by `riftor browser install`.
+  const managedDirs = [runtimeDir];
+  const sharedDir = opts.sharedRuntimeDir ?? defaultSharedBrowserRuntimeDir(env, homeDir);
+  if (resolve(sharedDir) !== resolve(runtimeDir)) managedDirs.push(sharedDir);
+  for (const dir of managedDirs) {
+    const managed = readManifestRuntime(dir, exists, readText);
+    if (managed) {
+      return { found: true, source: "managed", ...managed, canInstall };
     }
   }
 
@@ -286,8 +315,8 @@ interface CftMetadataPayload {
 
 /**
  * Downloads and installs official Chrome for Testing `chrome-headless-shell` into `<runtimeDir>`.
- * Only invoked on explicit operator/admin request (`POST /api/browser/install`) or approved
- * `"browser_install"` ApprovalRequest — never automatically at startup.
+ * Only invoked on explicit operator/admin request (`POST /api/browser/install`), an approved
+ * `"browser_install"` ApprovalRequest, or `riftor browser install` — never automatically at startup.
  */
 export async function installManagedChromium(
   runtimeDir: string,

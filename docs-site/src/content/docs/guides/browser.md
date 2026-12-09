@@ -17,6 +17,8 @@ The Riftor Browser gives agents a real browser for single-page apps and authenti
 
 Chromium is provisioned lazily. Riftor looks for a Chromium-based browser already on the machine (Chrome, Chromium, Brave, Edge or a headless shell), and otherwise downloads a managed Chromium the first time it is needed. That install pauses behind a `browser_install` [approval](/guides/scope-and-approvals/), so nothing downloads until an operator says yes.
 
+To set Chromium up ahead of time, pick the **Full** profile in the [shell installer](/getting-started/install/#shell-installer), or run [`riftor browser install`](/reference/cli/#riftor-browser) on the machine. It writes to `~/.riftor/browser-runtime` (or `$RIFTOR_DATA_DIR/browser-runtime`). Both the control plane and `riftor node join` daemons on that machine pick it up. `riftor browser status` shows which runtime will be used.
+
 The browser process starts with a scrubbed environment. Control-plane tokens, Caido and Burp secrets, OSINT keys and provider API keys are never passed to Chromium. Idle browser contexts close after 10 minutes.
 
 ## The agent tool

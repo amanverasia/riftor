@@ -76,6 +76,23 @@ On a source checkout, `riftor start` runs this same check automatically before b
 
 On a source checkout, `update` needs `git` and Bun, and refuses to pull when the branch has diverged or the working tree has uncommitted tracked changes.
 
+## `riftor browser`
+
+```text
+riftor browser status [--json] [--dir <path>]
+riftor browser install [--force] [--dir <path>]
+```
+
+Manages the headless Chromium the [Riftor Browser](/guides/browser/) uses. `status` shows which runtime Riftor would use and where it came from (`env`, `managed`, `system` or `playwright_cache`). `install` downloads Chrome for Testing `chrome-headless-shell` with a progress bar. It does nothing if a Chromium-based browser is already found, unless you pass `--force`.
+
+| Flag | Meaning |
+| --- | --- |
+| `--dir <path>` | Runtime directory. Default: `<data dir>/browser-runtime`, that is `~/.riftor/browser-runtime` or `$RIFTOR_DATA_DIR/browser-runtime`. |
+| `--force` | Download a managed Chromium even when another runtime is available. |
+| `--json` | `status` only: print the result as JSON. |
+
+Managed install covers macOS (arm64 and x64) and Linux x64. On Linux arm64, install Chromium with your package manager or set `RIFTOR_BROWSER_PATH`.
+
 ## `riftor status`
 
 ```text

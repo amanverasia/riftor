@@ -13,6 +13,13 @@ curl -fsSL https://riftor.dev/install.sh | sh
 
 The script detects your OS and CPU, downloads the matching release tarball, checks it against the release's `SHA256SUMS.txt`, and installs the binary, the extension bundle and the Web UI assets. A wrapper is placed in `~/.local/bin`, so make sure that directory is on your `PATH`.
 
+When you run it from a terminal, the installer shows a progress bar for the download and asks which profile you want:
+
+- **Minimal**: the Riftor CLI, control plane and Web UI. This is the default.
+- **Full**: Minimal plus headless Chromium for the [Riftor Browser](/guides/browser/), set up with [`riftor browser install`](/reference/cli/#riftor-browser). If a Chromium-based browser is already installed, nothing extra is downloaded.
+
+If the Chromium step fails, the install still succeeds and you can retry later with `riftor browser install`. Without a terminal (in CI, or with output redirected) the installer never prompts and uses Minimal unless you ask for Full.
+
 Options (pass them after `sh -s --` when piping):
 
 | Option | Default | Meaning |
@@ -22,12 +29,17 @@ Options (pass them after `sh -s --` when piping):
 | `--bin-dir <dir>` | `$HOME/.local/bin` | Where the wrapper goes. |
 | `--base-url <url>` | none | Custom release base URL that holds `SHA256SUMS.txt` and the tarballs. |
 | `--repo <owner/repo>` | `amanverasia/riftor` | GitHub repository slug. |
+| `--minimal` | prompt | Install Riftor only. Skips the prompt. |
+| `--full` | prompt | Also set up headless Chromium. Skips the prompt. |
 
-The same settings can be given as environment variables: `RIFTOR_VERSION`, `RIFTOR_INSTALL_DIR`, `RIFTOR_BIN_DIR`, `RIFTOR_RELEASE_BASE_URL` and `RIFTOR_REPO`.
+The same settings can be given as environment variables: `RIFTOR_VERSION`, `RIFTOR_INSTALL_DIR`, `RIFTOR_BIN_DIR`, `RIFTOR_RELEASE_BASE_URL`, `RIFTOR_REPO` and `RIFTOR_INSTALL_PROFILE` (`minimal` or `full`).
 
 ```sh
 curl -fsSL https://riftor.dev/install.sh | sh -s -- --version v1.6.0
+curl -fsSL https://riftor.dev/install.sh | sh -s -- --full
 ```
+
+Releases older than this installer can't pre-install Chromium. With `--full` they install normally and Riftor offers the Chromium download the first time an agent uses the browser.
 
 ## Homebrew
 
@@ -45,7 +57,7 @@ The binary finds its extension and Web UI next to itself. To point it elsewhere,
 
 ## Node or Bun installer script
 
-The repository also carries a zero-dependency installer that does the same job as the shell installer:
+The repository also carries a zero-dependency installer that installs the same files as the shell installer. It has no profile prompt or `--full` option; run `riftor browser install` afterwards if you want Chromium set up in advance:
 
 ```sh
 bun scripts/riftor-install.mjs   # or: node scripts/riftor-install.mjs
