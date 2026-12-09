@@ -440,10 +440,9 @@ export async function installManagedChromium(
     }
 
     if (expectedSha256 !== undefined) {
+      // The archive was just buffered in memory to write it, so hashing it whole is fine.
       const hasher = new Bun.CryptoHasher("sha256");
-      for await (const chunk of Bun.file(archivePath).stream()) {
-        hasher.update(chunk);
-      }
+      hasher.update(await Bun.file(archivePath).arrayBuffer());
       if (hasher.digest("hex") !== expectedSha256.toLowerCase()) {
         throw new Error(`Chromium archive SHA-256 mismatch for ${version} (${platformKey}).`);
       }
