@@ -163,6 +163,40 @@ describe("Node daemon reconnect hardening", () => {
     const warning = replayed.find((frame) => frame.type === "node.warning");
     expect(warning?.warning?.code).toBe("frame_replay_overflow");
   });
+
+  test("emits approval_delivery_failed warning instead of throwing when ui_response targets a missing session", async () => {
+    const sock = await startDaemon();
+    sock.open();
+    sock.receive({ type: "ctrl.welcome", machineId: "mch_ui", machineName: "reconnect-node" });
+    await sleep(0);
+
+    let unhandled: unknown;
+    const onUnhandled = (reason: unknown) => {
+      unhandled = reason;
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      sock.receive({
+        type: "ctrl.session.ui_response",
+        sessionId: "ses_missing",
+        rpcRequestId: "ui_missing_1",
+        confirmed: true,
+      });
+      await sleep(15);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    expect(unhandled).toBeUndefined();
+    const warning = sock.frames().find(
+      (frame) => frame.type === "node.warning" && frame.warning?.code === "approval_delivery_failed",
+    );
+    expect(warning?.warning).toMatchObject({
+      code: "approval_delivery_failed",
+      sessionId: "ses_missing",
+    });
+    expect(String(warning?.warning?.message)).toContain("ses_missing");
+  });
 });
 
 describe("BoundedNodeFrameQueue", () => {
