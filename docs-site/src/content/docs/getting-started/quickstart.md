@@ -13,13 +13,20 @@ riftor start
 
 From a source checkout, use `bun run riftor start` after `bun run build`.
 
-`riftor start` listens on `http://127.0.0.1:4777`, creates `~/.riftor/config.json` with a private operator token on first run (mode `0600`), probes your local tools and providers, and prints a tokenized URL:
+`riftor start` listens on `http://127.0.0.1:4777`, creates `~/.riftor/config.json` with a private operator token on first run (mode `0600`), probes your local tools and providers, and prints your Mission Control URL. In an interactive terminal the URL includes the token:
 
 ```text
 Local URL: http://127.0.0.1:4777/#token=<operator-token>
 ```
 
-On macOS and Linux it also opens that URL in your browser. Pass `--no-open` to skip this. The web UI saves the token and strips it from the address bar straight away.
+When output is piped, captured in logs, or run detached, only the bare URL prints, plus a hint that the master token is in `~/.riftor/config.json`:
+
+```text
+Local URL: http://127.0.0.1:4777
+  Token: stored in ~/.riftor/config.json — open Mission Control and paste it when prompted, or run `riftor status` after signing in.
+```
+
+Open the URL and paste the token on the sign-in screen if it was not in the link. On macOS and Linux `riftor start` also opens the URL in your browser; pass `--no-open` to skip this. The web UI saves the token and strips it from the address bar straight away.
 
 :::tip
 Run `riftor doctor` first if anything looks wrong. It reports problems with the config file, the Web UI bundle, the port and Tailscale.

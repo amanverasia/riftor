@@ -116,6 +116,25 @@ export function applyNavParams(search: string, state: NavUrlState): string {
 }
 
 /**
+ * URL copied by "Copy link" buttons. The operator's current token is never
+ * embedded when it is the master token (`isMaster`) or any admin token — a
+ * copied link is meant to be shared/opened elsewhere, and pairing URLs for
+ * other people are issued as scoped tokens instead. Scoped non-admin tokens
+ * keep the pairing behaviour (opening the link on your own other device).
+ */
+export function buildCopyLinkUrl(
+  baseUrl: string,
+  currentToken: string | null,
+  principal: { isMaster: boolean; role: string } | null | undefined,
+): string {
+  const token = currentToken?.trim();
+  if (!token || !principal || principal.isMaster || principal.role === "admin") {
+    return baseUrl;
+  }
+  return `${baseUrl}/#token=${token}`;
+}
+
+/**
  * Pull an auth token out of the URL hash (`#token=`) or query (`?token=`), removing
  * only the `token` param so navigation state and other params survive.
  */

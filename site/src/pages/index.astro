@@ -165,8 +165,8 @@ const footer = [
       <div class="term drop" style="--drop:var(--cyan)"><pre><span class="dim">laptop $</span> riftor node token create office-kali
 <span class="dim">token rfn_••••••••  expires in 168h</span>
 
-<span class="dim">kali $</span> riftor node join http://laptop.tailnet.ts.net:4777 \
-    --token rfn_•••• --name office-kali
+<span class="dim">kali $</span> RIFTOR_NODE_TOKEN=rfn_•••• \
+    riftor node join http://laptop.tailnet.ts.net:4777 --name office-kali
 <span class="ok">✓ connected to control plane</span>
 <span class="ok">✓ extension synced · riftor-extension.mjs</span>
 <span class="ok">✓ 23 tools verified</span>

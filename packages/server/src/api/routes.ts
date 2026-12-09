@@ -48,6 +48,11 @@ import { assessMachineReadiness, findRecentProviderAuthError, SESSION_PROVIDERS,
 import { classifySessionError } from "../runtime/errorClassifier.ts";
 import { ReportRedactor } from "../security/redact.ts";
 import { redactForViewer } from "../security/viewerRedaction.ts";
+import {
+  extractHeaderToken,
+  tokensEqual,
+  webUiContentSecurityPolicy,
+} from "../security/tokenAuth.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
 import { resolveScopedWorkdir } from "../security/scopedWorkdir.ts";
@@ -111,20 +116,32 @@ async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<
   }
 }
 
-export function extractBearerToken(req: Request, url: URL): string | null {
-  const auth = req.headers.get("authorization");
-  if (auth?.toLowerCase().startsWith("bearer ")) {
-    return auth.slice(7).trim();
-  }
-  const qToken = url.searchParams.get("token");
-  return qToken ? qToken.trim() : null;
+/**
+ * REST auth token: `Authorization: Bearer …` header only. Query-string tokens
+ * (`?token=`) are *not* accepted on `/api/*` or `/mcp` — they leak into proxy
+ * and access logs, shell history, Referer and browser history. Query tokens
+ * remain accepted on WebSocket upgrades (`/ws`, `/ws/node`, see
+ * `extractWsToken`) where browsers cannot send an Authorization header, and
+ * the web bootstrap (`#token=` / `?token=` on the initial page load) is
+ * consumed client-side. The `url` parameter is kept for call-site compatibility.
+ */
+export function extractBearerToken(req: Request, _url?: URL): string | null {
+  return extractHeaderToken(req);
 }
 
-function serveStaticFile(webDistPath: string, pathname: string): Response {
+export { extractWsToken, tokensEqual } from "../security/tokenAuth.ts";
+
+function serveStaticFile(webDistPath: string, pathname: string, host?: string): Response {
+  const csp = webUiContentSecurityPolicy(host);
   if (!existsSync(webDistPath)) {
     return new Response(
       `<!doctype html><html><body style="font-family:sans-serif;background:#090d14;color:#e2e8f0;padding:2rem"><h1>Riftor Control Plane</h1><p>API is running. Build web UI with <code>bun run build</code> to serve Mission Control at <code>/</code>.</p></body></html>`,
-      { headers: { "Content-Type": "text/html; charset=utf-8" } },
+      {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": csp,
+        },
+      },
     );
   }
   const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
@@ -136,7 +153,9 @@ function serveStaticFile(webDistPath: string, pathname: string): Response {
   if (!existsSync(target)) {
     target = join(root, "index.html");
   }
-  return new Response(Bun.file(target));
+  return new Response(Bun.file(target), {
+    headers: { "Content-Security-Policy": csp },
+  });
 }
 
 export function createHttpHandler(deps: RouteDeps) {
@@ -153,7 +172,7 @@ export function createHttpHandler(deps: RouteDeps) {
 
     const isApi = path.startsWith("/api/") || path === "/mcp";
     if (!isApi) {
-      return serveStaticFile(config.webDistPath, path);
+      return serveStaticFile(config.webDistPath, path, url.host);
     }
 
     const token = extractBearerToken(req, url);
@@ -164,7 +183,7 @@ export function createHttpHandler(deps: RouteDeps) {
     let principal: AuthPrincipal | null = null;
     let sessionCtx: SessionTokenContext | null = null;
 
-    if (token === config.authToken) {
+    if (tokensEqual(token, config.authToken)) {
       principal = { isMaster: true, role: "admin", label: "Operator (Master)" };
     } else {
       principal = stores.verifyAccessToken(token);
@@ -1568,7 +1587,8 @@ export function createHttpHandler(deps: RouteDeps) {
             joinUrl;
         }
         const safeName = created.record.label.replace(/[^a-zA-Z0-9._-]/g, "-") || "remote-node";
-        const joinCommand = `riftor node join ${joinUrl} --token ${created.rawToken} --name ${safeName}`;
+        // Env-var form: the token stays out of the daemon's argv (visible in `ps`).
+        const joinCommand = `RIFTOR_NODE_TOKEN=${created.rawToken} riftor node join ${joinUrl} --name ${safeName}`;
         return json({ ...created, joinUrl, joinCommand }, 201);
       }
       const nodeTokDel = path.match(/^\/api\/nodes\/tokens\/([^/]+)$/);

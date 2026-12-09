@@ -3,7 +3,7 @@ title: Access and RBAC
 description: The master token, access tokens with admin, operator and viewer roles, and session tokens.
 ---
 
-Every API, WebSocket and MCP request needs a token, except `GET /api/health` and the static Web UI files. Send it as `Authorization: Bearer <token>`, or as a `token` query parameter (the web UI and `riftor attach` use this for the WebSocket). Requests with no valid token get `401`.
+Every API, WebSocket and MCP request needs a token, except `GET /api/health` and the static Web UI files. REST routes (`/api/*`, `/mcp`) accept the token **only** as an `Authorization: Bearer <token>` header — `?token=` query parameters are rejected there so tokens stay out of logs and browser history. For WebSocket upgrades the web UI still uses `?token=` (browsers cannot set an `Authorization` header on a WebSocket handshake), a `#token=` link can sign the web UI in, and node daemons should send the join token in the handshake `Authorization` header (the legacy `?token=` form is still accepted on `/ws/node` so older deployed daemons keep connecting). Requests with no valid token get `401`.
 
 ## Token types
 

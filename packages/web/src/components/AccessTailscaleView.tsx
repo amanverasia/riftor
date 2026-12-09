@@ -8,6 +8,7 @@ import type {
 } from "@riftor/contracts";
 import { Check, Copy, Globe, KeyRound, Lock, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
 import { apiFetch, getStoredToken } from "../api.ts";
+import { buildCopyLinkUrl } from "../lib/urlState.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 interface Props {
@@ -122,6 +123,8 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
 
   const currentToken = getStoredToken() || "";
   const buildPairingUrl = (base: string, tok: string) => `${base}/#token=${tok}`;
+  // "Copy link" must never embed the master/admin token (see buildCopyLinkUrl).
+  const currentTokenHidden = principal?.isMaster || principal?.role === "admin";
 
   return (
     <div className="mx-auto w-full max-w-6xl min-w-0 space-y-4">
@@ -204,7 +207,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
           <div className="grid gap-2 sm:grid-cols-2">
             {Object.entries(ts.reachableUrls).map(([k, url]) => {
               if (!url) return null;
-              const full = currentToken ? buildPairingUrl(url, currentToken) : url;
+              const full = buildCopyLinkUrl(url, currentToken || null, principal);
               return (
                 <div
                   key={k}
@@ -225,6 +228,12 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
               );
             })}
           </div>
+        )}
+        {currentTokenHidden && (
+          <p className="text-xs text-ink-muted">
+            Copied links omit your token — the master/admin token is never placed in a shareable link.
+            Issue a scoped token below for teammates, or paste your token on the sign-in screen yourself.
+          </p>
         )}
       </div>
 
