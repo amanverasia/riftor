@@ -563,6 +563,12 @@ export class SessionManager {
     const engagement = this.stores.getEngagement(input.engagementId);
     if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
 
+    if (input.parentSessionId) {
+      const parent = this.stores.getSession(input.parentSessionId);
+      if (!parent) throw new Error(`Parent session not found: ${input.parentSessionId}`);
+      if (parent.engagementId !== engagement.id) throw new Error("Parent session belongs to another engagement");
+    }
+
     const provider: ProviderKind = input.provider ?? "omp";
     const role: AgentRole = input.role ?? "operator";
     const { machine, binary } = this.resolveMachineAndBinary(input.machineId, provider);

@@ -770,6 +770,15 @@ export class RiftorStores {
       source?: EvidenceSource;
     },
   ): Evidence {
+    if (input.findingId && !this.getFinding(input.findingId, engagementId)) {
+      throw new Error(`Finding not found in engagement: ${input.findingId}`);
+    }
+    if (
+      input.assetId &&
+      !this.db.query("SELECT 1 FROM assets WHERE id = ? AND engagement_id = ?").get(input.assetId, engagementId)
+    ) {
+      throw new Error(`Asset not found in engagement: ${input.assetId}`);
+    }
     const id = `ev_${randomUUID().slice(0, 8)}`;
     const createdAt = nowIso();
     const rawResponse = input.rawResponse ?? input.content;
@@ -830,7 +839,7 @@ export class RiftorStores {
         );
 
       if (input.findingId) {
-        const fRow = this.db.query("SELECT evidence_ids_json FROM findings WHERE id = ?").get(input.findingId) as {
+        const fRow = this.db.query("SELECT evidence_ids_json FROM findings WHERE id = ? AND engagement_id = ?").get(input.findingId, engagementId) as {
           evidence_ids_json: string;
         } | null;
         if (fRow) {
@@ -838,8 +847,8 @@ export class RiftorStores {
           if (!list.includes(id)) {
             list.push(id);
             this.db
-              .query("UPDATE findings SET evidence_ids_json = ?, updated_at = ? WHERE id = ?")
-              .run(JSON.stringify(list), nowIso(), input.findingId);
+              .query("UPDATE findings SET evidence_ids_json = ?, updated_at = ? WHERE id = ? AND engagement_id = ?")
+              .run(JSON.stringify(list), nowIso(), input.findingId, engagementId);
           }
         }
       }
