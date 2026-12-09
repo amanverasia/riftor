@@ -137,6 +137,7 @@ export function migrateSchema(db: Database): void {
       engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
       text TEXT NOT NULL,
       author TEXT NOT NULL,
+      author_session_id TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -279,6 +280,11 @@ export function migrateSchema(db: Database): void {
       PRIMARY KEY (day, session_id, provider, model)
     );
   `);
+
+  const noteCols = db.query("PRAGMA table_info(notes)").all() as Array<{ name: string }>;
+  if (!noteCols.some((column) => column.name === "author_session_id")) {
+    db.exec("ALTER TABLE notes ADD COLUMN author_session_id TEXT;");
+  }
 
   const sessionCols = db.query("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;
   const existingCols = new Set(sessionCols.map((c) => c.name));

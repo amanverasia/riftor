@@ -5,7 +5,7 @@ export const ACTIVITY_GROUPS: ReadonlyArray<{ id: string; label: string; types: 
   { id: "sessions", label: "Sessions", types: ["session.started", "session.status", "session.error", "session.connection"] },
   { id: "orchestration", label: "Delegation & guidance", types: ["orchestration"] },
   { id: "approvals", label: "Approvals", types: ["approval.requested", "approval.resolved"] },
-  { id: "findings", label: "Findings & reviews", types: ["finding.created", "finding.reviewed", "finding.status"] },
+  { id: "findings", label: "Findings & reviews", types: ["finding.created", "finding.reviewed", "finding.status", "finding.deleted"] },
   { id: "evidence", label: "Evidence", types: ["evidence.captured"] },
   { id: "engagement", label: "Engagement settings", types: ["engagement.created", "engagement.updated"] },
 ];
@@ -27,6 +27,7 @@ const TYPE_LABEL: Record<ActivityType, string> = {
   "finding.created": "New finding",
   "finding.reviewed": "Review decision",
   "finding.status": "Finding status",
+  "finding.deleted": "Finding deleted",
   "evidence.captured": "Evidence",
 };
 
@@ -55,7 +56,7 @@ export type ActivityLink =
 
 /** Where a timeline entry deep-links: the session in Ops Console, the finding, or the approval drawer. */
 export function linkForActivity(ev: ActivityEvent): ActivityLink | null {
-  if (!ev.targetId) return null;
+  if (!ev.targetId || ev.type === "finding.deleted") return null;
   switch (ev.targetKind) {
     case "session":
       return { kind: "nav", label: "Open session", intent: { tab: "ops", sessionId: ev.targetId } };

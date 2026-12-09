@@ -81,8 +81,16 @@ Each spawned agent session gets an ephemeral `RIFTOR_SESSION_TOKEN`, bound to it
 
 A session token:
 
-- works only on its own engagement's routes, on `/api/agent/*` and on `/mcp`
-- cannot make human review decisions. Findings an agent creates are always `needs_review`, and editing an approved finding's content sends it back to review.
+- Uses its own engagement’s agent routes and `/api/agent/*`. The global `/mcp` endpoint requires an operator token.
+- Creates findings in `needs_review`. Human review decisions require an operator.
+- Edits, deletes, or attaches evidence to findings created by the session or one of its descendants while those findings are awaiting review, rejected, or marked as needing more evidence. It can also submit evidence without linking it to a finding.
+- Guides, settles, or archives sessions in its own subtree, including itself and its descendants.
+- Deletes notes with verified authorship from that session. Operators can delete older notes whose authorship predates this check.
+- Delegates on its own machine. Omitting `machineId` uses that machine and requesting another returns `403`.
+
+The engagement activity timeline records finding deletions and attributes them to the operator or session that deleted the finding.
+
+For engagement-scoped access tokens, `POST /api/sessions` resolves relative workdir overrides against the workspace. Absolute overrides must stay within the local engagement workspace or the target machine’s absolute workspace. Riftor rejects overrides containing a `..` component or pointing into the Riftor data directory. Omit the workdir to use Riftor’s managed engagement workspace, which may reside inside the data directory. Session tokens create children through `/api/agent/delegate`, which uses the workspace configured for their machine.
 
 ## Who am I
 

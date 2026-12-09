@@ -92,10 +92,16 @@ describe("Cross-engagement ID trust", () => {
     expect(JSON.stringify(srv.stores.getFinding(findingB, engB))).toBe(before);
     expect(srv.stores.listEvidence(engA).length).toBe(0);
 
+    const { finding } = srv.stores.addFinding(engA, {
+      title: "Session A finding",
+      severity: "low",
+      createdBySessionId: sessionA,
+      reviewState: "needs_review",
+    });
     const ok = await api(`/api/engagements/${engA}/evidence`, sessionAToken, {
       kind: "command_output",
       title: "ok",
-      findingId: findingA,
+      findingId: finding.id,
     });
     expect(ok.status).toBe(201);
   });

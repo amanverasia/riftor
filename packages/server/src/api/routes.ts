@@ -18,7 +18,6 @@ import {
   type EvidenceSource,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
-  type Finding,
   type FindingConfidence,
   type FindingReviewState,
   type FindingSeverity,
@@ -51,6 +50,8 @@ import { ReportRedactor } from "../security/redact.ts";
 import { redactForViewer } from "../security/viewerRedaction.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
+import { resolveScopedWorkdir } from "../security/scopedWorkdir.ts";
+import { sessionFindingWriteError, sessionSubtreeIds } from "../security/sessionAuthority.ts";
 import { recordReportGenerated } from "../telemetry/rollup.ts";
 import { buildTelemetryPreview } from "../telemetry/sender.ts";
 import { resolveTelemetryStatus, updateTelemetrySettings } from "../telemetry/settings.ts";
@@ -95,22 +96,6 @@ function json(data: unknown, status = 200): Response {
 
 function errJson(message: string, status = 400): Response {
   return json({ error: message }, status);
-}
-
-/**
- * Finding fields a human approval vouches for. A session token changing any of them on an
- * approved finding sends it back to `needs_review`. Remediation `status` and `tags` stay
- * independent of review, as decided in #12.
- */
-const REVIEWED_FINDING_FIELDS = [
-  "title", "severity", "confidence", "description", "endpoint", "steps", "impact",
-  "remediation", "cvss", "cwe", "references", "assetIds", "evidenceIds",
-] as const;
-
-function changesReviewedContent(current: Finding, patch: Record<string, unknown>): boolean {
-  return REVIEWED_FINDING_FIELDS.some((field) =>
-    patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(current[field] ?? null),
-  );
 }
 
 function isFindingReviewState(value: unknown): value is FindingReviewState {
@@ -722,11 +707,13 @@ export function createHttpHandler(deps: RouteDeps) {
             const reviewRequested = reviewState !== undefined || reviewRationale !== undefined;
             const current = stores.getFinding(fId, engId);
             if (!current) return errJson("Finding not found", 404);
-            const reopenReview = Boolean(sessionCtx) && current.reviewState === "approved" &&
-              changesReviewedContent(current, findingPatch);
+            if (sessionCtx) {
+              const gateError = sessionFindingWriteError(stores, engId, sessionCtx.sessionId, current);
+              if (gateError) return errJson(gateError, 403);
+            }
             // A new decision without a rationale must not inherit the previous decision's rationale.
             const stateChanged = reviewState !== undefined && reviewState !== current.reviewState;
-            let finding = stores.updateFinding(fId, {
+            const finding = stores.updateFinding(fId, {
               ...findingPatch,
               reviewState,
               reviewRationale: reviewRationale ?? (stateChanged ? "" : undefined),
@@ -735,14 +722,35 @@ export function createHttpHandler(deps: RouteDeps) {
                 : {}),
             }, engId);
             if (!finding) return errJson("Finding not found", 404);
-            if (reopenReview) finding = stores.reopenFindingReview(fId, engId) ?? finding;
             wsHub.broadcast({ type: "finding.upserted", finding });
             return json({ finding });
           }
           if (method === "DELETE") {
+            const current = stores.getFinding(fId, engId);
+            if (!current) return errJson("Finding not found", 404);
+            if (sessionCtx) {
+              const gateError = sessionFindingWriteError(stores, engId, sessionCtx.sessionId, current);
+              if (gateError) return errJson(gateError, 403);
+            }
             const deleted = stores.deleteFinding(fId, engId);
             if (!deleted) return errJson("Finding not found", 404);
-            wsHub.broadcast({ type: "finding.deleted", engagementId: engId, findingId: fId });
+            wsHub.broadcast({
+              type: "finding.deleted",
+              engagementId: engId,
+              findingId: fId,
+              finding: {
+                number: current.number,
+                title: current.title,
+                severity: current.severity,
+                reviewState: current.reviewState,
+                createdBySessionId: current.createdBySessionId,
+              },
+              actor: sessionCtx
+                ? (stores.getSession(sessionCtx.sessionId)?.title ?? `Session ${sessionCtx.sessionId}`)
+                : (principal?.label ?? "Operator"),
+              actorKind: sessionCtx ? "session" : "operator",
+              sessionId: sessionCtx?.sessionId,
+            });
             return json({ ok: true });
           }
         }
@@ -775,8 +783,13 @@ export function createHttpHandler(deps: RouteDeps) {
           if (body.source !== undefined && !["caido", "http", "agent", "manual"].includes(body.source)) {
             return errJson("Invalid evidence source");
           }
-          if (body.findingId && !stores.getFinding(body.findingId, engId)) {
-            return errJson("Finding not found in this engagement", 404);
+          if (body.findingId) {
+            const finding = stores.getFinding(body.findingId, engId);
+            if (!finding) return errJson("Finding not found in this engagement", 404);
+            if (sessionCtx) {
+              const gateError = sessionFindingWriteError(stores, engId, sessionCtx.sessionId, finding);
+              if (gateError) return errJson(gateError, 403);
+            }
           }
           if (body.assetId && !stores.listAssets(engId).some((a) => a.id === body.assetId)) {
             return errJson("Asset not found in this engagement", 404);
@@ -792,9 +805,7 @@ export function createHttpHandler(deps: RouteDeps) {
           });
           wsHub.broadcast({ type: "evidence.created", evidence });
           if (body.findingId) {
-            // New agent evidence on an approved finding changes what the approval covered.
-            const updatedFinding = (sessionCtx ? stores.reopenFindingReview(body.findingId, engId) : null) ??
-              stores.getFinding(body.findingId, engId);
+            const updatedFinding = stores.getFinding(body.findingId, engId);
             if (updatedFinding) wsHub.broadcast({ type: "finding.upserted", finding: updatedFinding });
           }
           return json({ evidence }, 201);
@@ -820,7 +831,10 @@ export function createHttpHandler(deps: RouteDeps) {
         if (sub === "notes" && method === "POST") {
           const body = await readJsonBody<{ text?: string; author?: string }>(req);
           if (!body.text) return errJson("text is required");
-          const note = stores.addNote(engId, body.text, body.author || sessionCtx?.sessionId || "operator");
+          // Session tokens always author as themselves so authorship can't be forged (#137).
+          const note = stores.addNote(
+            engId, body.text, sessionCtx?.sessionId ?? (body.author || "operator"), sessionCtx?.sessionId,
+          );
           wsHub.broadcast({ type: "note.created", note });
           return json({ note }, 201);
         }
@@ -828,8 +842,12 @@ export function createHttpHandler(deps: RouteDeps) {
         const noteIdMatch = sub.match(/^notes\/([^/]+)$/);
         if (noteIdMatch && method === "DELETE") {
           const noteId = decodeURIComponent(noteIdMatch[1]!);
-          if (!stores.listNotes(engId).some((n) => n.id === noteId)) {
+          const note = stores.getNoteOwnership(engId, noteId);
+          if (!note) {
             return errJson("Note not found", 404);
+          }
+          if (sessionCtx && note.author_session_id !== sessionCtx.sessionId) {
+            return errJson("Forbidden: session tokens can only delete their own notes", 403);
           }
           if (!stores.deleteNote(noteId)) return errJson("Note not found", 404);
           wsHub.broadcast({ type: "note.deleted", engagementId: engId, noteId });
@@ -1167,6 +1185,14 @@ export function createHttpHandler(deps: RouteDeps) {
         if (scopedEng && ses.engagementId !== scopedEng) {
           return errJson("Forbidden: session belongs to another engagement", 403);
         }
+        // Session tokens may guide/settle/archive only inside their own subtree (#137);
+        // prompting is also the auto-resume path in guideSession, so it is gated too.
+        // Reading messages stays engagement-wide, as orchestrators legitimately read output.
+        if (sessionCtx && action !== "messages") {
+          if (!sessionSubtreeIds(stores, ses.engagementId, sessionCtx.sessionId).has(sId)) {
+            return errJson("Forbidden: session tokens can only act on sessions in their own subtree", 403);
+          }
+        }
         if (action === "messages" && method === "GET") {
           if (sessionCtx?.sessionId && sessionCtx.sessionId !== sId) {
             sessionManager.recordOutputRead(sessionCtx.sessionId, sId);
@@ -1224,11 +1250,33 @@ export function createHttpHandler(deps: RouteDeps) {
             return errJson("parentSessionId must be an existing session in the same engagement", 400);
           }
         }
+        // A session token may only delegate onto its own machine (#137); pinning the
+        // child explicitly also overrides the local-machine default for remote callers.
+        if (sessionCtx && (
+          (body.machineId !== undefined && body.machineId !== sessionCtx.machineId) ||
+          !stores.getMachine(sessionCtx.machineId)
+        )) {
+          return errJson("Forbidden: session tokens can only delegate on their own machine", 403);
+        }
+        const machineId = sessionCtx?.machineId ?? body.machineId;
+        let workdir: string | undefined;
+        if (sessionCtx || principal?.engagementId) {
+          const eng = stores.getEngagement(engagementId);
+          if (!eng) return errJson("Engagement not found", 404);
+          const machines = stores.listMachines();
+          const machine = machines.find((m) => m.id === machineId) ??
+            machines.find((m) => m.kind === "local") ?? machines[0];
+          if (!machine) return errJson("No machine registered", 400);
+          const result = resolveScopedWorkdir({ engagement: eng, machine, dataDir: config.dataDir });
+          if ("error" in result) return errJson(result.error, 403);
+          workdir = result.workdir;
+        }
         const session = await sessionManager.createSession({
           engagementId,
           parentSessionId: delegateParentId,
           role: body.role ?? "recon",
-          machineId: body.machineId,
+          machineId,
+          workdir,
           provider: body.provider ?? "omp",
           title: body.title,
           initialPrompt: body.task,
@@ -1397,6 +1445,18 @@ export function createHttpHandler(deps: RouteDeps) {
             return errJson("parentSessionId must be an existing session in the same engagement", 400);
           }
         }
+        let workdir = body.workdir;
+        if (principal?.engagementId) {
+          const eng = stores.getEngagement(body.engagementId);
+          if (!eng) return errJson("Engagement not found", 404);
+          const machines = stores.listMachines();
+          const machine = machines.find((m) => m.id === body.machineId) ??
+            machines.find((m) => m.kind === "local") ?? machines[0];
+          if (!machine) return errJson("No machine registered", 400);
+          const result = resolveScopedWorkdir({ workdir, engagement: eng, machine, dataDir: config.dataDir });
+          if ("error" in result) return errJson(result.error, 403);
+          workdir = result.workdir;
+        }
         const session = await sessionManager.createSession({
           engagementId: body.engagementId,
           machineId: body.machineId,
@@ -1405,7 +1465,7 @@ export function createHttpHandler(deps: RouteDeps) {
           title: body.title,
           model: body.model,
           thinkingLevel: body.thinkingLevel,
-          workdir: body.workdir,
+          workdir,
           parentSessionId: body.parentSessionId,
           initialPrompt: body.initialPrompt,
         });

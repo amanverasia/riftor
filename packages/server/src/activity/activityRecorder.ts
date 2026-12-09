@@ -109,8 +109,7 @@ export class ActivityRecorder {
       case "finding.upserted":
         return this.onFinding(event.finding);
       case "finding.deleted":
-        this.findings.delete(event.findingId);
-        return [];
+        return this.onFindingDeleted(event);
       case "evidence.created":
         return this.onEvidence(event.evidence);
       default:
@@ -350,6 +349,36 @@ export class ActivityRecorder {
       });
     }
     return out;
+  }
+
+  private onFindingDeleted(event: Extract<ServerWsEvent, { type: "finding.deleted" }>): ActivityInput[] {
+    const finding = event.finding;
+    this.findings.delete(event.findingId);
+    const actorSession = this.sessionActor(event.sessionId);
+    return [
+      {
+        engagementId: event.engagementId,
+        type: "finding.deleted",
+        actor: event.actor ?? actorSession?.actor ?? "Operator",
+        actorKind: event.actorKind ?? (event.sessionId ? "session" : "operator"),
+        sessionId: event.sessionId,
+        machineId: actorSession?.machineId,
+        targetId: event.findingId,
+        targetKind: "finding",
+        summary: finding
+          ? `Finding #${finding.number} "${clip(finding.title, 100)}" deleted.`
+          : "A finding was deleted.",
+        detail: finding
+          ? {
+              number: finding.number,
+              title: clip(finding.title, 100),
+              severity: finding.severity,
+              reviewState: finding.reviewState,
+              createdBySessionId: finding.createdBySessionId,
+            }
+          : { findingId: event.findingId },
+      },
+    ];
   }
 
   private onEvidence(ev: Evidence): ActivityInput[] {
