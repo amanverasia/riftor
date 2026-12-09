@@ -1,5 +1,6 @@
 import type { AuthPrincipal, ServerWsEvent } from "@riftor/contracts";
 import type { ServerWebSocket } from "bun";
+import { redactWsEventForViewer } from "../security/viewerRedaction.ts";
 
 export type ServerWsData =
   | { kind: "ui"; principal: AuthPrincipal }
@@ -95,14 +96,14 @@ export class WsHub {
 
   broadcast(event: ServerWsEvent): void {
     const payload = JSON.stringify(event);
-    let viewerRuntimePayload: string | undefined;
-    if (event.type === "browser.runtime.updated") {
-      const { executablePath: _ignored, ...rest } = event.status;
-      viewerRuntimePayload = JSON.stringify({
-        type: "browser.runtime.updated",
-        status: { ...rest, canInstall: false },
-      });
-    }
+    // Viewer sockets get a redacted copy (evidence, transcripts, findings, …);
+    // computed lazily once and shared by every viewer client on this broadcast.
+    // Internal listeners below still observe the original event.
+    let viewerPayload: string | undefined;
+    const viewerFrame = (): string => {
+      viewerPayload ??= JSON.stringify(redactWsEventForViewer(event));
+      return viewerPayload;
+    };
     const { engagementId: targetEng, sessionScoped } = this.engagementFor(event);
     for (const ws of this.clients) {
       const principal = ws.data?.kind === "ui" ? ws.data.principal : undefined;
@@ -114,8 +115,7 @@ export class WsHub {
       if (scopedEng && sessionScoped && !targetEng) {
         continue;
       }
-      const frameText =
-        viewerRuntimePayload && principal?.role === "viewer" ? viewerRuntimePayload : payload;
+      const frameText = principal?.role === "viewer" ? viewerFrame() : payload;
       try {
         ws.send(frameText);
       } catch {

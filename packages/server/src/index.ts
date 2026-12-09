@@ -16,6 +16,7 @@ import { probeLocalMachine } from "./runtime/sshTransport.ts";
 import { ActivityRecorder } from "./activity/activityRecorder.ts";
 import { WebhookNotifier } from "./network/webhookNotifier.ts";
 import { TelemetrySender, type TelemetrySenderOptions } from "./telemetry/sender.ts";
+import { redactForViewer } from "./security/viewerRedaction.ts";
 
 export * from "./config.ts";
 export * from "./browser/runtimeProvisioner.ts";
@@ -209,7 +210,8 @@ export async function startRiftorServer(
           return;
         }
         wsHub.add(ws);
-        const scopedEng = ws.data?.kind === "ui" ? ws.data.principal.engagementId : undefined;
+        const principal = ws.data?.kind === "ui" ? ws.data.principal : undefined;
+        const scopedEng = principal?.engagementId;
         const engagements = scopedEng
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
@@ -219,13 +221,13 @@ export async function startRiftorServer(
           : stores.listApprovals();
 
         ws.send(
-          JSON.stringify({
+          JSON.stringify(redactForViewer(principal, {
             type: "snapshot",
             engagements,
             machines: stores.listMachines(),
             sessions,
             approvals,
-          }),
+          })),
         );
       },
       close(ws) {
