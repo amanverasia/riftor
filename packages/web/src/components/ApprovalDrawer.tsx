@@ -15,6 +15,8 @@ interface Props {
   approvals: ApprovalRequest[];
   open: boolean;
   readOnly?: boolean;
+  /** False for engagement-scoped tokens: approving a browser_install is install-wide (#195). */
+  canManageInstall?: boolean;
   highlightApprovalId?: string | null;
   activeEngagementId?: string | null;
   onClose: () => void;
@@ -25,6 +27,7 @@ export function ApprovalDrawer({
   approvals,
   open,
   readOnly = false,
+  canManageInstall = true,
   highlightApprovalId,
   activeEngagementId,
   onClose,
@@ -299,16 +302,24 @@ export function ApprovalDrawer({
                     </div>
                   ) : (
                     <div className="space-y-2">
+                      {a.kind === "browser_install" && !canManageInstall && (
+                        <p className="break-words text-[11px] text-ink-muted">
+                          Installing the browser runtime affects the whole install, so it needs an unscoped token. You
+                          can still deny this request.
+                        </p>
+                      )}
                       <div className="flex gap-2">
-                        <button
-                          type="button"
-                          disabled={busyId === a.id}
-                          onClick={() => resolve(a.id, true)}
-                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          {a.kind === "browser_install" ? "Approve & Install" : "Allow Once"}
-                        </button>
+                        {(a.kind !== "browser_install" || canManageInstall) && (
+                          <button
+                            type="button"
+                            disabled={busyId === a.id}
+                            onClick={() => resolve(a.id, true)}
+                            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            {a.kind === "browser_install" ? "Approve & Install" : "Allow Once"}
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busyId === a.id}

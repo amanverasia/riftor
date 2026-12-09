@@ -53,6 +53,15 @@ These return `403` to anyone who is not `admin`. Every endpoint below is install
 - `POST /api/tailscale/serve`
 - `PUT /api/settings/telemetry`
 
+### Unscoped-token endpoints
+
+These are not admin-only, but they act on the whole install rather than one engagement, so they require an **unscoped** token (the master token or an access token with no `engagementId`). Unscoped `operator` and `admin` tokens can use them; engagement-pinned tokens of any role and session tokens get `403`.
+
+- `POST /api/browser/install` (the shared browser runtime on a machine)
+- approving a `browser_install` approval via `POST /api/approvals/<id>/resolve` (an engagement-pinned token can still deny it)
+- `POST /api/machines/<id>/probe` and `POST /api/machines/<id>/readiness`
+- `POST /api/engagements/sample` and `POST /api/engagements/import`
+
 ## Creating and managing access tokens
 
 ```sh
@@ -73,7 +82,7 @@ riftor share revoke <tokenId>
 
 A token with an `engagementId` can only touch that engagement. Requests for another engagement get `403`, state and WebSocket updates are filtered to that engagement, it gets `403` on the global `/mcp` endpoint, and it cannot create new engagements unless it is `admin`.
 
-An engagement-pinned `admin` is an admin only inside that engagement. It gets `403` on every install-wide endpoint listed under [Admin-only endpoints](#admin-only-endpoints) — including minting access tokens (for its own engagement, another engagement, or unscoped) or node join tokens, adding or deleting machines, changing `/api/secrets` or `/api/caido/config`, sending a webhook test notification, toggling Tailscale serve, and changing the telemetry setting. Use an unscoped admin token for those.
+An engagement-pinned `admin` is an admin only inside that engagement. It gets `403` on every install-wide endpoint listed under [Admin-only endpoints](#admin-only-endpoints) — including minting access tokens (for its own engagement, another engagement, or unscoped) or node join tokens, adding or deleting machines, changing `/api/secrets` or `/api/caido/config`, sending a webhook test notification, toggling Tailscale serve, and changing the telemetry setting. Use an unscoped admin token for those. Engagement-pinned tokens of any role also get `403` on the [unscoped-token endpoints](#unscoped-token-endpoints), such as installing the browser runtime or probing machines.
 
 ## Session tokens
 

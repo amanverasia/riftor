@@ -839,6 +839,9 @@ export function App() {
   const isReadOnly = principal?.role === "viewer";
   const isAdmin = principal?.role === "admin";
   const canDeleteEngagement = !principal?.engagementId && !isReadOnly;
+  // Install-wide actions (machine probe, browser runtime install, sample seeding)
+  // need an unscoped token (#133, #195).
+  const canManageInstall = !principal?.engagementId;
   const isStale =
     wsState !== "live" &&
     lastSyncedAt !== null &&
@@ -947,8 +950,9 @@ export function App() {
   const machinesView = (
     <MachinesView
       machines={machines}
-      isAdmin={isAdmin}
+      isAdmin={isAdmin && canManageInstall}
       readOnly={isReadOnly}
+      canManageInstall={canManageInstall}
       highlightMachineId={machinesHighlightId}
       onMachineUpdated={(m) =>
         setMachines((prev) =>
@@ -1322,18 +1326,20 @@ export function App() {
                     <Plus className="h-4 w-4" />
                     Quick create
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void loadSampleEngagement()}
-                    disabled={sampleBusy}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
-                  >
-                    <FlaskConical className="h-4 w-4" />
-                    {sampleBusy ? "Loading sample..." : "Load sample engagement"}
-                  </button>
+                  {canManageInstall && (
+                    <button
+                      type="button"
+                      onClick={() => void loadSampleEngagement()}
+                      disabled={sampleBusy}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
+                    >
+                      <FlaskConical className="h-4 w-4" />
+                      {sampleBusy ? "Loading sample..." : "Load sample engagement"}
+                    </button>
+                  )}
                 </div>
               )}
-              {!isReadOnly && (
+              {!isReadOnly && canManageInstall && (
                 <p className="mt-2 max-w-md text-[11px] text-ink-muted">
                   The sample uses synthetic data only, so you can explore findings review and redacted reports without
                   touching a real target.
@@ -1410,6 +1416,7 @@ export function App() {
                   statuses={browserStatuses}
                   contexts={browserContexts}
                   readOnly={isReadOnly}
+                  canManageInstall={canManageInstall}
                   initialContextId={browserInitialContextId}
                   onStatusesChange={setBrowserStatuses}
                   onContextUpserted={handleBrowserContextUpserted}
@@ -1574,6 +1581,7 @@ export function App() {
         approvals={approvals}
         open={drawerOpen}
         readOnly={isReadOnly}
+        canManageInstall={canManageInstall}
         highlightApprovalId={highlightApprovalId}
         activeEngagementId={activeEngagementId}
         onClose={() => setDrawerOpen(false)}
