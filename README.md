@@ -33,11 +33,13 @@ bun run build
 bun run riftor start
 ```
 
-`riftor start` boots the Control Plane on `http://127.0.0.1:4777`, generates a private operator token in `~/.riftor/config.json` (`0600`), probes local tools/providers, and prints your tokenized Mission Control URL. On a git source checkout it first checks the tracked upstream, applies any update, rebuilds, and relaunches before boot; pass `--no-auto-update` or set `RIFTOR_AUTO_UPDATE=0` to opt out.
+`riftor start` boots the Control Plane on `http://127.0.0.1:4777`, generates a private operator token in `~/.riftor/config.json` (`0600`), probes local tools/providers, and prints your Mission Control URL. In an interactive terminal the URL carries the operator token:
 
 ```text
 Local URL: http://127.0.0.1:4777/#token=<operator-token>
 ```
+
+When stdout is not a TTY (piped, logged, CI, tmux capture, detached), the token is **not** printed. You get bare URLs plus a hint pointing at `~/.riftor/config.json`; open Mission Control and paste the token on the sign-in screen, or run `riftor status` after signing in. On a git source checkout `riftor start` first checks the tracked upstream, applies any update, rebuilds, and relaunches before boot; pass `--no-auto-update` or set `RIFTOR_AUTO_UPDATE=0` to opt out.
 
 The Web UI strips the `#token=` fragment immediately via `history.replaceState` after saving it locally.
 
@@ -92,7 +94,7 @@ riftor node token create office-kali   # or: bun run riftor node token create of
 Then run the printed join command on your Kali / Linux / VPS box (the `riftor` binary from `install.sh` or Homebrew — Bun is not required there):
 
 ```bash
-riftor node join http://macbook-old.goblin-ruffe.ts.net:4777 --token <rfn_token> --name office-kali
+RIFTOR_NODE_TOKEN=<rfn_token> riftor node join http://macbook-old.goblin-ruffe.ts.net:4777 --name office-kali
 ```
 
 The node daemon holds an outbound auto-reconnecting WebSocket to `/ws/node`, automatically receives the latest `riftor-extension.mjs`, reports verified local tools, keeps running agent sessions alive across brief network drops, and lets planners dispatch workers there automatically. Agentless SSH (`riftor machines add <name> --ssh <user@host>`) remains available as an optional fallback.
@@ -133,7 +135,7 @@ riftor tailscale
 riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
 riftor share list
 riftor share revoke <tokenId>
-riftor node join <url> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]
+riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node]   (or RIFTOR_NODE_TOKEN env)
 riftor node token create <label> [--expires-hours 168]
 riftor node token list
 riftor node token revoke <tokenId>

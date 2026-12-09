@@ -28,7 +28,7 @@ Read-only commands never create `~/.riftor/config.json`. Only `riftor start` doe
 riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
 ```
 
-Starts the control plane and prints the Mission Control URL with your token.
+Starts the control plane and prints the Mission Control URL with your token. The token is printed only when stdout is a terminal; when output is piped or logged, only the bare URLs print, plus a hint that the master token is stored in `<data-dir>/config.json` — paste it on the sign-in screen (or run `riftor status` after signing in) to use a detached instance.
 
 | Flag | Meaning |
 | --- | --- |
@@ -187,13 +187,13 @@ Manages [access tokens](/reference/access-rbac/). `create` prints the raw token 
 ## `riftor node`
 
 ```text
-riftor node join <url> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node] [--machine-id <id>]
+riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node] [--machine-id <id>]
 riftor node token create <label> [--expires-hours 168]
 riftor node token list [--json]
 riftor node token revoke <tokenId>
 ```
 
-`join` runs the node daemon in the foreground until you press Ctrl+C. The URL can also be passed as `--url`. See [Remote nodes](/guides/remote-nodes/).
+`join` runs the node daemon in the foreground until you press Ctrl+C. The URL can also be passed as `--url`. The join token is resolved from `--token-stdin` (first line of stdin), else the `RIFTOR_NODE_TOKEN` environment variable, else `--token` — prefer stdin or the environment so the token never appears in `ps` output or shell history. The daemon sends it in the WebSocket `Authorization` header, never in the URL. See [Remote nodes](/guides/remote-nodes/).
 
 ## Exit status
 

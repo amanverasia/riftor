@@ -19,7 +19,9 @@ import type {
 import {
   configureTailscaleServe,
   getTailscaleStatus,
+  masterTokenStartupLines,
   resolveTelemetryStatus,
+  shouldShowSecretOnStdout,
   startRiftorNodeDaemon,
   startRiftorServer,
 } from "@riftor/server";
@@ -46,6 +48,7 @@ import {
   summarizeStatus,
   type StateSnapshot,
 } from "./output.ts";
+import { NODE_JOIN_USAGE, resolveNodeJoinToken } from "./nodeJoin.ts";
 import { detectStandaloneInstall, formatStandaloneUpdateResult, runStandaloneUpdate } from "./selfUpdate.ts";
 import { runTelemetryCommand } from "./telemetry.ts";
 import {
@@ -90,7 +93,7 @@ Usage:
   riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
   riftor share list [--json]
   riftor share revoke <tokenId>
-  riftor node join <url> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]
+  riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node]   (or RIFTOR_NODE_TOKEN env)
   riftor node token create <label> [--expires-hours 168]
   riftor node token list [--json]
   riftor node token revoke <tokenId>
@@ -251,7 +254,11 @@ async function cmdStart(flags: Record<string, string | boolean>) {
   const localMachine = srv.stores.listMachines().find((m) => m.kind === "local");
 
   console.log(`\n  Riftor Control Plane online (${srv.config.bindMode})`);
-  console.log(`  Local URL:       ${srv.url}/#token=${srv.config.authToken}`);
+  // The master token goes to stdout only on a TTY. Detached runs (logs, CI,
+  // tmux capture) print bare URLs plus a pointer at the 0600 config file;
+  // the sign-in screen accepts the pasted token, so detached use still works.
+  const startupUrls = [{ label: "  Local URL:       ", url: srv.url }];
+  let tailscaleMode = false;
 
   if (srv.config.bindMode !== "loopback") {
     let tsStatus = await getTailscaleStatus(srv.port, srv.config.bindMode);
@@ -263,17 +270,28 @@ async function cmdStart(flags: Record<string, string | boolean>) {
       }
     }
     if (tsStatus.reachableUrls.tailscaleIp) {
-      console.log(`  Tailscale IP:    ${tsStatus.reachableUrls.tailscaleIp}/#token=${srv.config.authToken}`);
+      startupUrls.push({ label: "  Tailscale IP:    ", url: tsStatus.reachableUrls.tailscaleIp });
     }
     if (tsStatus.reachableUrls.tailscaleDns) {
-      console.log(`  Tailscale DNS:   ${tsStatus.reachableUrls.tailscaleDns}/#token=${srv.config.authToken}`);
+      startupUrls.push({ label: "  Tailscale DNS:   ", url: tsStatus.reachableUrls.tailscaleDns });
     }
     if (tsStatus.reachableUrls.serve) {
-      console.log(`  Tailscale HTTPS: ${tsStatus.reachableUrls.serve}/#token=${srv.config.authToken}`);
+      startupUrls.push({ label: "  Tailscale HTTPS: ", url: tsStatus.reachableUrls.serve });
     }
-    if (srv.config.bindMode === "tailscale") {
-      console.log(`  Source Guard:    Loopback + Tailscale CGNAT/ULA IPs only`);
-    }
+    tailscaleMode = srv.config.bindMode === "tailscale";
+  }
+
+  for (const line of masterTokenStartupLines({
+    urls: startupUrls,
+    token: srv.config.authToken,
+    showToken: shouldShowSecretOnStdout(process.stdout),
+    configPath: join(srv.config.dataDir, "config.json"),
+    hintLabel: "  Token:           ",
+  })) {
+    console.log(line);
+  }
+  if (tailscaleMode) {
+    console.log(`  Source Guard:    Loopback + Tailscale CGNAT/ULA IPs only`);
   }
 
   console.log(`  Data Directory:  ${srv.config.dataDir}`);
@@ -747,14 +765,19 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
   if (sub === "join") {
     assertKnownFlags(
       flags,
-      ["url", "token", "name", "workdir", "machine-id"],
-      "riftor node join <controlPlaneUrl> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]",
+      ["url", "token", "token-stdin", "name", "workdir", "machine-id"],
+      NODE_JOIN_USAGE,
     );
     const url = args[1] || flagStr(flags, "url");
-    const token = flagStr(flags, "token");
-    if (!url || !token) {
-      throw new Error("Usage: riftor node join <controlPlaneUrl> --token <rfn_...> [--name <label>] [--workdir ~/.riftor-node]");
+    if (!url) {
+      throw new Error(NODE_JOIN_USAGE);
     }
+    // Token via stdin/env preferred (keeps it out of argv/shell history and
+    // sends it in the WS Authorization header, never the URL); --token kept.
+    const token = await resolveNodeJoinToken({
+      flagToken: flagStr(flags, "token"),
+      tokenStdin: Boolean(flags["token-stdin"]),
+    });
     const name = flagStr(flags, "name");
     const workdir = flagStr(flags, "workdir");
     const machineId = flagStr(flags, "machine-id");
@@ -824,7 +847,7 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
     throw new Error(`Unknown node token subcommand: ${tokSub}`);
   }
 
-  throw new Error(`Usage: riftor node join <url> --token <rfn_...> | riftor node token create|list|revoke`);
+  throw new Error(`Usage: riftor node join <url> [--token-stdin | --token <rfn_...>] | riftor node token create|list|revoke`);
 }
 
 async function main() {
