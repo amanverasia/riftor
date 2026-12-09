@@ -85,7 +85,7 @@ export async function startRiftorServer(
   const config = loadConfig(overrides);
   const db = openDatabase(config.dbPath);
   const stores = new RiftorStores(db, config.dataDir);
-  stores.reconcileStaleOnStartup();
+  const remoteMachinesAwaitingReconnect = stores.reconcileStaleOnStartup();
   // Existing engagements pick up checklist items added by newer releases.
   for (const engagement of stores.listEngagements()) {
     stores.syncMethodologyDefaults(engagement.id);
@@ -120,6 +120,9 @@ export async function startRiftorServer(
     browserManagerOptions: overrides.browserManagerOptions,
   });
   const sessionManager = new SessionManager(stores, wsHub, config, nodeHub);
+  // Remote sessions may still be running on their nodes after a restart (#138):
+  // wait for each node to reconnect (and reattach) within the usual grace window.
+  sessionManager.awaitRemoteNodesAfterRestart(remoteMachinesAwaitingReconnect);
   sessionManager.setBrowserHooks({
     onBrowserInstallApproved: async (machineId) => {
       await browserHub.installRuntime(machineId);

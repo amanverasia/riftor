@@ -232,6 +232,20 @@ export class SessionManager {
     return new Set(this.stores.listApprovals("pending").map((a) => a.sessionId));
   }
 
+  /**
+   * After a control-plane restart, sessions on remote nodes are left live and
+   * waiting (see `reconcileStaleOnStartup`). Treat each such node as freshly
+   * disconnected: surface `machine_offline` now and escalate after the grace
+   * window unless the node reconnects, whose `node.hello` then reattaches the
+   * sessions it still runs and retires the rest.
+   */
+  awaitRemoteNodesAfterRestart(machineIds: readonly string[]): void {
+    for (const machineId of machineIds) {
+      if (this.nodeHub?.isConnected(machineId)) continue;
+      this.handleNodeDisconnected(machineId);
+    }
+  }
+
   private handleNodeDisconnected(machineId: string): void {
     if (this.shuttingDown) return;
     this.clearNodeDisconnectTimer(machineId);
