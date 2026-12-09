@@ -1683,19 +1683,19 @@ export class RiftorStores {
     resolvedBy?: string,
   ): ApprovalRequest | null {
     const ts = nowIso();
-    this.db
+    const row = this.db
       .query(
-        `UPDATE approvals SET status = ?, decision_note = ?, response_value_json = ?, resolved_at = ?, resolved_by = ? WHERE id = ?`,
+        `UPDATE approvals SET status = ?, decision_note = ?, response_value_json = ?, resolved_at = ?, resolved_by = ? WHERE id = ? AND status = 'pending' RETURNING *`,
       )
-      .run(
+      .get(
         status,
         decisionNote ?? null,
         responseValue !== undefined ? JSON.stringify(responseValue) : null,
         ts,
         resolvedBy ?? null,
         id,
-      );
-    return this.getApproval(id);
+      ) as Record<string, unknown> | null;
+    return row ? this.mapApproval(row) : null;
   }
 
   private mapApproval(r: Record<string, unknown>): ApprovalRequest {
@@ -1775,9 +1775,8 @@ export class RiftorStores {
       .get(tokenHash) as Record<string, unknown> | null;
     if (!row) return null;
     if (row.revoked_at) return null;
-    if (row.expires_at && new Date(String(row.expires_at)).getTime() < Date.now()) {
-      return null;
-    }
+    const expiresAt = row.expires_at ? String(row.expires_at) : undefined;
+    if (expiresAt && !(Date.parse(expiresAt) > Date.now())) return null;
 
     this.db
       .query("UPDATE access_tokens SET last_used_at = ? WHERE id = ?")
@@ -1789,7 +1788,12 @@ export class RiftorStores {
       label: String(row.label),
       engagementId: row.engagement_id ? String(row.engagement_id) : undefined,
       tokenId: String(row.id),
+      expiresAt,
     };
+  }
+
+  isAccessTokenUnrevoked(id: string): boolean {
+    return Boolean(this.db.query("SELECT 1 FROM access_tokens WHERE id = ? AND revoked_at IS NULL").get(id));
   }
 
   revokeAccessToken(id: string): boolean {

@@ -20,6 +20,8 @@ export interface AuthPrincipal {
   label: string;
   engagementId?: string;
   tokenId?: string;
+  /** ISO expiry of the access token backing this principal, when it has one. */
+  expiresAt?: string;
 }
 
 export interface TailscalePeer {

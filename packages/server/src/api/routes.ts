@@ -329,9 +329,11 @@ export function createHttpHandler(deps: RouteDeps) {
       }
       const tokDelMatch = path.match(/^\/api\/access\/tokens\/([^/]+)$/);
       if (tokDelMatch && method === "DELETE") {
-        if (!stores.revokeAccessToken(decodeURIComponent(tokDelMatch[1]!))) {
+        const tokenId = decodeURIComponent(tokDelMatch[1]!);
+        if (!stores.revokeAccessToken(tokenId)) {
           return errJson("Token not found or already revoked", 404);
         }
+        wsHub.closeByTokenId(tokenId);
         return json({ ok: true });
       }
 

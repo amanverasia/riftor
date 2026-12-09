@@ -197,7 +197,15 @@ export async function startRiftorServer(
           return new Response("Unauthorized", { status: 401 });
         }
 
-        const ok = srv.upgrade(req, { data: { kind: "ui", principal } });
+        const ok = srv.upgrade(req, {
+          data: {
+            kind: "ui",
+            principal,
+            tokenKind: principal.isMaster ? "master" : "access",
+            tokenId: principal.tokenId,
+            expiresAt: principal.expiresAt ? Date.parse(principal.expiresAt) : undefined,
+          },
+        });
         if (ok) return undefined;
         return new Response("WebSocket upgrade failed", { status: 400 });
       }
@@ -206,12 +214,19 @@ export async function startRiftorServer(
     },
     websocket: {
       open(ws) {
-        if (ws.data?.kind === "node") {
+        if (ws.data.kind === "node") return;
+        const { principal, tokenKind, tokenId, expiresAt } = ws.data;
+        if (expiresAt !== undefined && expiresAt <= Date.now()) {
+          ws.close(4001, "Access token expired");
+          return;
+        }
+        // A revoke can arrive after the upgrade but before the open callback.
+        if (tokenKind === "access" && (!tokenId || !stores.isAccessTokenUnrevoked(tokenId))) {
+          ws.close(4001, "Access token revoked");
           return;
         }
         wsHub.add(ws);
-        const principal = ws.data?.kind === "ui" ? ws.data.principal : undefined;
-        const scopedEng = principal?.engagementId;
+        const scopedEng = principal.engagementId;
         const engagements = scopedEng
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
@@ -249,6 +264,10 @@ export async function startRiftorServer(
   config.port = boundPort;
   sessionManager.setServerPort(boundPort);
 
+  // Periodically close UI sockets whose access token has since expired.
+  const wsExpiryTimer = setInterval(() => wsHub.closeExpired(), 60_000);
+  wsExpiryTimer.unref();
+
   // Anonymous usage heartbeat (issue #59). Only schedules in release binaries;
   // source checkouts and tests never send. Remote nodes never reach this code.
   const telemetry =
@@ -258,6 +277,7 @@ export async function startRiftorServer(
   telemetry?.start();
 
   const stop = () => {
+    clearInterval(wsExpiryTimer);
     telemetry?.stop();
     void browserHub.shutdown();
     nodeHub.disconnectAll();
