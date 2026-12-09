@@ -50,6 +50,6 @@ In **Settings**, set the Caido URL (default `http://127.0.0.1:8080`) and a Caido
 
 - Browse and filter recent Caido requests in Mission Control.
 - Attach a request to an engagement, optionally to a finding, as a `caido_request` evidence receipt with its raw request, raw response and a generated curl command. It joins the [evidence chain](/concepts/evidence-chain/). The engagement must exist (404 otherwise), the finding must belong to that engagement (404), and an engagement-scoped token can only attach into its own engagement (403). The same finding/asset ownership check applies to `POST /api/engagements/:id/evidence` and the MCP `riftor_evidence_add` tool.
-- When an agent uses Caido sender tools (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`), the extension scope-checks the target hosts first and asks you before allowing an out-of-scope or strict-unlisted one.
+- When an agent uses Caido sender tools (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`), the extension scope-checks the target hosts first and asks you before allowing an out-of-scope, strict-unlisted, or private/loopback/metadata one (literal or DNS-resolved, unless explicitly in-scope). See [Scope and approvals](/guides/scope-and-approvals/#private-loopback-and-metadata-hosts).
 
 Changing Caido settings needs an `admin` token.

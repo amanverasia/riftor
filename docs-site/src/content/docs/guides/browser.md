@@ -8,7 +8,7 @@ The Riftor Browser gives agents a real browser for single-page apps and authenti
 ## What it does
 
 - Runs headless Chromium on the machine where the session runs, in browser contexts that belong to an engagement.
-- Checks **every** navigation and subresource request against engagement scope on the control plane. Out-of-scope requests and private, loopback or metadata addresses that are not explicitly in scope are blocked.
+- Checks **every** navigation and subresource request against engagement scope on the control plane. Out-of-scope requests and private, loopback or metadata addresses that are not explicitly in scope are blocked. Hostnames are resolved and every A/AAAA record is checked for all request types, so an in-scope name that resolves to `127.0.0.1` or a metadata address (DNS rebinding) is blocked too, unless that address range is itself listed in-scope. The agent-side `riftor_browser` tool applies the same shared check before navigating.
 - Mirrors the page live in Mission Control so you can watch, and lets you click and type to log in yourself.
 - Saves and reuses **auth profiles** (cookies and storage) per engagement, so an agent can start already signed in.
 - Captures screenshots as evidence in the [SHA-256 chain](/concepts/evidence-chain/), optionally linked to a finding.

@@ -1,16 +1,29 @@
-import { evaluateScopeHost, isIp, isIpInCidr, isIpv6, normalizeHost, type Scope } from "@riftor/contracts";
+import { lookup } from "node:dns/promises";
+import {
+  assessPrivateHost,
+  evaluateScopeHost,
+  isPrivateOrRestrictedHost,
+  normalizeHost,
+  type HostAddressResolver,
+  type Scope,
+} from "@riftor/contracts";
+
+export { isPrivateOrRestrictedHost };
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
 const PASSTHROUGH_PROTOCOLS = new Set(["data:", "blob:"]);
 
-const PRIVATE_IPV4_CIDRS = [
-  "0.0.0.0/8",
-  "10.0.0.0/8",
-  "127.0.0.0/8",
-  "169.254.0.0/16",
-  "172.16.0.0/12",
-  "192.168.0.0/16",
-] as const;
+const DEFAULT_RESOLVE_TIMEOUT_MS = 500;
+
+/** Default DNS resolver: every A/AAAA record for a hostname (empty on failure). */
+export async function defaultHostAddressResolver(hostname: string): Promise<string[]> {
+  try {
+    const records = await lookup(hostname, { all: true, verbatim: true });
+    return records.map((record) => record.address);
+  } catch {
+    return [];
+  }
+}
 
 const REDACTED_HEADER_NAMES = new Set([
   "authorization",
@@ -19,85 +32,6 @@ const REDACTED_HEADER_NAMES = new Set([
   "x-api-key",
   "proxy-authorization",
 ]);
-
-function expandIpv6Groups(raw: string): number[] | null {
-  let ip = raw.trim().toLowerCase();
-  const zoneIdx = ip.indexOf("%");
-  if (zoneIdx > 0) ip = ip.slice(0, zoneIdx);
-  if (!isIpv6(ip)) return null;
-
-  const [leftRaw = "", rightRaw] = ip.split("::");
-  const hasCompression = rightRaw !== undefined;
-  const leftParts = leftRaw ? leftRaw.split(":") : [];
-  const rightParts = rightRaw ? rightRaw.split(":") : [];
-
-  const convertTailIpv4 = (parts: string[]): number[] => {
-    const last = parts[parts.length - 1];
-    if (last && last.includes(".")) {
-      const octets = last.split(".").map(Number);
-      const out = parts.slice(0, -1).map((g) => parseInt(g, 16));
-      out.push(((octets[0] ?? 0) << 8) | (octets[1] ?? 0));
-      out.push(((octets[2] ?? 0) << 8) | (octets[3] ?? 0));
-      return out;
-    }
-    return parts.map((g) => parseInt(g, 16));
-  };
-
-  const leftNums = convertTailIpv4(leftParts);
-  const rightNums = convertTailIpv4(rightParts);
-  if (!hasCompression) return leftNums.length === 8 ? leftNums : null;
-
-  const missing = 8 - (leftNums.length + rightNums.length);
-  if (missing < 1) return null;
-  return [...leftNums, ...new Array<number>(missing).fill(0), ...rightNums];
-}
-
-function isRestrictedIpv4(ip: string): boolean {
-  return PRIVATE_IPV4_CIDRS.some((cidr) => isIpInCidr(ip, cidr));
-}
-
-/**
- * Identify private, loopback, link-local, unspecified, or cloud-metadata hosts
- * including IPv4-mapped IPv6 literals (`::ffff:127.0.0.1`, `::ffff:7f00:1`).
- */
-export function isPrivateOrRestrictedHost(rawHost: string): boolean {
-  let h = normalizeHost(rawHost);
-  if (!h) return true;
-  const zoneIdx = h.indexOf("%");
-  if (zoneIdx > 0) h = h.slice(0, zoneIdx);
-
-  if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0") {
-    return true;
-  }
-
-  if (isIp(h)) {
-    return isRestrictedIpv4(h);
-  }
-
-  const groups = expandIpv6Groups(h);
-  if (groups) {
-    const allZero = groups.every((g) => g === 0);
-    const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
-    if (allZero || isLoopback) return true;
-
-    // IPv4-mapped IPv6 (::ffff:a.b.c.d)
-    const isV4Mapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
-    if (isV4Mapped) {
-      const g6 = groups[6]!;
-      const g7 = groups[7]!;
-      const mappedIp = `${(g6 >> 8) & 0xff}.${g6 & 0xff}.${(g7 >> 8) & 0xff}.${g7 & 0xff}`;
-      return isRestrictedIpv4(mappedIp);
-    }
-
-    const first = groups[0]!;
-    // fc00::/7 Unique Local IPv6
-    if ((first & 0xfe00) === 0xfc00) return true;
-    // fe80::/10 Link-Local IPv6
-    if ((first & 0xffc0) === 0xfe80) return true;
-  }
-
-  return false;
-}
 
 export function scrubUrlCredentials(urlStr: string): string {
   try {
@@ -191,4 +125,38 @@ export function evaluateBrowserRequestScope(
   }
 
   return { allowed: true, host };
+}
+
+/**
+ * {@link evaluateBrowserRequestScope} plus a DNS check: for **every** request
+ * type (Document navigations and subresources alike), domain hosts are
+ * resolved through the injected resolver and every A/AAAA record is checked
+ * against the restricted ranges. A resolved private/metadata address blocks
+ * the request unless that address itself is explicitly listed in-scope by
+ * exact IP/CIDR, so an in-scope hostname that rebinds to 127.0.0.1 or
+ * 169.254.169.254 cannot reach local services. Resolution failures fail open
+ * for the resolved dimension (the literal check still applies); Chromium
+ * performs its own resolution, so this is a pre-flight guard rather than
+ * dial-time pinning.
+ */
+export async function evaluateBrowserRequestScopeAsync(
+  scope: Scope,
+  urlStr: string,
+  resourceType: string,
+  opts?: { resolver?: HostAddressResolver; timeoutMs?: number },
+): Promise<BrowserScopeDecision> {
+  const syncDecision = evaluateBrowserRequestScope(scope, urlStr, resourceType);
+  if (!syncDecision.allowed || !syncDecision.host) return syncDecision;
+
+  const assessment = await assessPrivateHost(syncDecision.host, scope, opts?.resolver ?? defaultHostAddressResolver, {
+    timeoutMs: opts?.timeoutMs ?? DEFAULT_RESOLVE_TIMEOUT_MS,
+  });
+  if (assessment.requiresOperatorConfirmation) {
+    return {
+      allowed: false,
+      host: syncDecision.host,
+      reason: `Blocked private/loopback/metadata resolution for "${syncDecision.host}": ${assessment.reason}`,
+    };
+  }
+  return syncDecision;
 }

@@ -15,6 +15,7 @@ import type {
   BrowserSnapshotResult,
   BrowserStorageOrigin,
   BrowserStorageState,
+  HostAddressResolver,
   Scope,
 } from "@riftor/contracts";
 import { CdpClient } from "./cdpClient.ts";
@@ -24,9 +25,10 @@ import {
   type DiscoveredBrowserRuntime,
 } from "./runtimeProvisioner.ts";
 import {
-  evaluateBrowserRequestScope,
+  evaluateBrowserRequestScopeAsync,
   scrubBrowserHeaders,
   scrubUrlCredentials,
+  type BrowserScopeDecision,
 } from "./scopeGuard.ts";
 
 export class BrowserNotInstalledError extends Error {
@@ -76,6 +78,9 @@ export interface BrowserManagerOptions {
     env: Record<string, string>;
   }) => Promise<LaunchedBrowserProcess>;
   connectCdp?: (wsUrl: string) => Promise<CdpClient>;
+  /** DNS resolver for restricted-address (rebinding) checks; defaults to system DNS. */
+  resolveHostAddresses?: HostAddressResolver;
+  hostResolveTimeoutMs?: number;
 }
 
 const ALLOWLISTED_BROWSER_ENV_KEYS = [
@@ -631,7 +636,7 @@ export class BrowserManager {
   }): Promise<BrowserContextSummary> {
     this.clearIdleTimer();
     if (input.initialUrl && input.initialUrl !== "about:blank") {
-      const check = evaluateBrowserRequestScope(input.scope, input.initialUrl, "Document");
+      const check = await this.evaluateRequestScope(input.scope, input.initialUrl, "Document");
       if (!check.allowed) {
         throw new BrowserScopeError(check.reason || "Initial URL blocked by engagement scope");
       }
@@ -755,13 +760,13 @@ export class BrowserManager {
     };
 
     ctx.unsubscribers.push(
-      cdp.onSession(ctx.cdpSessionId, "Fetch.requestPaused", (params) => {
+      cdp.onSession(ctx.cdpSessionId, "Fetch.requestPaused", async (params) => {
         const requestId = String(params.requestId ?? "");
         const req = (params.request ?? {}) as Record<string, unknown>;
         const url = String(req.url ?? "");
         const method = String(req.method ?? "GET");
         const resourceType = String(params.resourceType ?? "Other");
-        const decision = evaluateBrowserRequestScope(ctx.scope, url, resourceType);
+        const decision = await this.evaluateRequestScope(ctx.scope, url, resourceType);
 
         if (!decision.allowed) {
           void cdp
@@ -867,6 +872,17 @@ export class BrowserManager {
     );
   }
 
+  private evaluateRequestScope(
+    scope: Scope,
+    url: string,
+    resourceType: string,
+  ): Promise<BrowserScopeDecision> {
+    return evaluateBrowserRequestScopeAsync(scope, url, resourceType, {
+      resolver: this.opts.resolveHostAddresses,
+      timeoutMs: this.opts.hostResolveTimeoutMs,
+    });
+  }
+
   private requireContext(contextId: string): { ctx: InternalContext; cdp: CdpClient } {
     const ctx = this.contexts.get(contextId);
     if (!ctx) throw new Error(`Browser context not found: ${contextId}`);
@@ -897,7 +913,7 @@ export class BrowserManager {
 
   async navigate(contextId: string, url: string): Promise<BrowserContextSummary> {
     const { ctx, cdp } = this.requireContext(contextId);
-    const check = evaluateBrowserRequestScope(ctx.scope, url, "Document");
+    const check = await this.evaluateRequestScope(ctx.scope, url, "Document");
     if (!check.allowed) {
       const safeUrl = scrubUrlCredentials(url);
       ctx.blockedCount += 1;
@@ -1222,7 +1238,7 @@ export class BrowserManager {
         const delta = event.type === "back" ? -1 : 1;
         const target = history.entries?.[history.currentIndex + delta];
         if (target) {
-          const check = evaluateBrowserRequestScope(ctx.scope, target.url, "Document");
+          const check = await this.evaluateRequestScope(ctx.scope, target.url, "Document");
           if (!check.allowed) {
             throw new BrowserScopeError(check.reason || "History navigation blocked by scope");
           }
