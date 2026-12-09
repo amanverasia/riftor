@@ -52,6 +52,10 @@ Manage tokens with `riftor node token list` and `riftor node token revoke <token
 
 Remote `omp` and `pi` sessions keep running locally on the node through brief network or Tailscale drops. When a node disconnects, Mission Control shows a `machine_offline` warning right away. If the node comes back within the grace window the warning clears. After the window (60 seconds by default) it escalates. With a [webhook](/guides/webhooks/) configured, you get a `machine.offline` alert.
 
+### Token and machine binding
+
+A join token is bound to one machine on its first connection. A later `node.hello` from that token asking for a different machine id is rejected and the socket is closed. A token that is not yet bound cannot claim a machine already bound to another active token, so to re-join an existing machine with a new token, revoke the old token first. Reconnecting with the same token and machine id works as before and replaces the old socket. Session frames from a node are ignored unless the session belongs to that node's machine.
+
 ### Readiness checks
 
 Before you launch on a machine, probe it:
