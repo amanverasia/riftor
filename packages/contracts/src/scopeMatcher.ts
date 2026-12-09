@@ -62,13 +62,17 @@ function parseIpv6(str: string): number[] | null {
   if (halves.length > 2) return null;
   const hasCompression = halves.length === 2;
 
-  const parseSide = (side: string): number[] | null => {
+  // An embedded dotted-quad is only valid as the very last group of the
+  // whole address, so it may only appear in the right side when compressed
+  // ("::1.2.3.4") or in the single side otherwise.
+  const parseSide = (side: string, isLastSide: boolean): number[] | null => {
     if (!side) return [];
     const parts = side.split(":");
     const groups: number[] = [];
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i]!;
-      if (i === parts.length - 1 && part.includes(".")) {
+      if (part.includes(".")) {
+        if (!isLastSide || i !== parts.length - 1) return null;
         const v4 = parseIpv4(part);
         if (!v4) return null;
         groups.push((v4[0]! << 8) | v4[1]!, (v4[2]! << 8) | v4[3]!);
@@ -81,8 +85,8 @@ function parseIpv6(str: string): number[] | null {
     return groups;
   };
 
-  const left = parseSide(halves[0] ?? "");
-  const right = parseSide(halves[1] ?? "");
+  const left = parseSide(halves[0] ?? "", !hasCompression);
+  const right = parseSide(halves[1] ?? "", true);
   if (!left || !right) return null;
   const total = left.length + right.length;
 
@@ -133,6 +137,21 @@ function formatIpv6(groups: number[]): string {
   return hex.join(":");
 }
 
+/**
+ * If `ip` is an IPv4-mapped IPv6 address (::ffff:a.b.c.d or ::ffff:a00:5),
+ * return the embedded IPv4 dotted-quad; otherwise return null.
+ */
+function mappedIpv4(ip: string): string | null {
+  const g = parseIpv6(ip);
+  if (!g || !g.slice(0, 5).every((x) => x === 0) || g[5] !== 0xffff) return null;
+  return `${g[6]! >> 8}.${g[6]! & 0xff}.${g[7]! >> 8}.${g[7]! & 0xff}`;
+}
+
+/** Collapse IPv4-mapped IPv6 to IPv4 so both spellings compare equal. */
+function unmapIp(ip: string): string {
+  return mappedIpv4(ip) ?? ip;
+}
+
 export function isCidr(str: string): boolean {
   const slash = str.indexOf("/");
   if (slash <= 0) return false;
@@ -156,11 +175,20 @@ function ipToLong(ip: string): number {
   );
 }
 
-export function isIpInCidr(ip: string, cidr: string): boolean {
+export function isIpInCidr(rawIp: string, cidr: string): boolean {
   if (!isCidr(cidr)) return false;
   const slash = cidr.indexOf("/");
-  const network = cidr.slice(0, slash);
-  const bits = Number(cidr.slice(slash + 1));
+  let network = cidr.slice(0, slash);
+  let bits = Number(cidr.slice(slash + 1));
+  let ip = unmapIp(rawIp);
+
+  // A CIDR written with a mapped network ("::ffff:10.0.0.0/104") is an IPv4
+  // network in disguise: the first 96 bits are the fixed mapped prefix.
+  const mappedNet = mappedIpv4(network);
+  if (mappedNet && !parseIpv4(network) && bits >= 96) {
+    network = mappedNet;
+    bits -= 96;
+  }
 
   const v4Ip = parseIpv4(ip);
   const v4Net = parseIpv4(network);
@@ -366,7 +394,7 @@ export function normalizeHost(input: string): string {
     s = s.split(":")[0] ?? "";
   }
 
-  s = s.replace(/\.$/, "");
+  s = s.replace(/\.+$/, "");
   if (!s) return "";
 
   if (s.includes(":")) {
@@ -378,7 +406,7 @@ export function normalizeHost(input: string): string {
   s = s.replace(/[\u3002\uff0e\uff61]/g, ".");
   if (!s || /[$%{}]/.test(s)) return "";
   if (/[\u0000-\u0020\u007f]/.test(s) || /[/@?#\\]/.test(s)) return "";
-  return toAsciiHost(s).replace(/\.$/, "");
+  return toAsciiHost(s).replace(/\.+$/, "");
 }
 
 /**
@@ -403,14 +431,70 @@ export function matchesWildcard(host: string, pattern: string): boolean {
   return host === suffix || host.endsWith(`.${suffix}`);
 }
 
+/**
+ * Strip whitespace and stray list separators (",", ";") that commonly trail a
+ * pasted scope entry ("10.10.99.0/24,").
+ */
+function cleanScopeEntry(entry: string): string {
+  return (entry || "").trim().replace(/[\s,;]+$/, "").replace(/^[\s,;]+/, "").trim();
+}
+
+/**
+ * True when an entry is meant to be an IP range (an IP/number-ish left side
+ * followed by "/") but is not a valid CIDR. Such entries must never degrade
+ * into an exact-host rule.
+ */
+export function isInvalidCidrEntry(entry: string): boolean {
+  const e = cleanScopeEntry(entry).toLowerCase();
+  const slash = e.indexOf("/");
+  if (slash <= 0 || isCidr(e)) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//.test(e)) return false; // URL, not a range
+  const left = e.slice(0, slash);
+  const right = e.slice(slash + 1);
+  const ipish = isIp(left) || isIpv6(left) || /^[0-9.]+$/.test(left) || (left.includes(":") && /^[0-9a-f:.]+$/.test(left));
+  // "1.2.3.0/", "1.2.3.0/33", "1.2.3.0/24x": range-looking, not a URL path.
+  return ipish && !right.includes("/") && (right === "" || /^\d/.test(right));
+}
+
+export interface ScopeEntryWarning {
+  list: "inScope" | "outOfScope";
+  entry: string;
+  message: string;
+}
+
+/**
+ * Validate engagement scope entries. Returns one warning per entry that looks
+ * like a CIDR range but is not a valid one; callers should reject these.
+ */
+export function validateScopeEntries(scope: {
+  inScope?: readonly string[];
+  outOfScope?: readonly string[];
+}): ScopeEntryWarning[] {
+  const warnings: ScopeEntryWarning[] = [];
+  for (const list of ["inScope", "outOfScope"] as const) {
+    for (const entry of scope[list] ?? []) {
+      if (typeof entry === "string" && isInvalidCidrEntry(entry)) {
+        warnings.push({
+          list,
+          entry,
+          message: `${list} entry "${entry}" looks like a CIDR range but is not valid (expected e.g. 10.0.0.0/8 or 2001:db8::/32)`,
+        });
+      }
+    }
+  }
+  return warnings;
+}
+
 export function matchesScopeEntry(host: string, entry: string): boolean {
   const h = normalizeHost(host);
-  const rawEntry = (entry || "").trim().toLowerCase();
+  const rawEntry = cleanScopeEntry(entry).toLowerCase();
   if (!h || !rawEntry) return false;
 
   if (isCidr(rawEntry)) {
     return (isIp(h) || isIpv6(h)) && isIpInCidr(h, rawEntry);
   }
+  // Never let a malformed range quietly become an exact-host rule.
+  if (isInvalidCidrEntry(rawEntry)) return false;
 
   // Ambiguous numeric spellings must not inherit a domain or wildcard match.
   if (isAmbiguousIpLiteral(h)) return false;
@@ -423,6 +507,10 @@ export function matchesScopeEntry(host: string, entry: string): boolean {
   if (!normalizedEntry) return false;
 
   if (h === normalizedEntry) return true;
+  // IPv4-mapped IPv6 and plain IPv4 spellings of the same address are equal.
+  if ((isIp(normalizedEntry) || isIpv6(normalizedEntry)) && (isIp(h) || isIpv6(h))) {
+    return unmapIp(h) === unmapIp(normalizedEntry);
+  }
   if (!isIp(normalizedEntry) && !isIpv6(normalizedEntry) && h.endsWith(`.${normalizedEntry}`)) {
     return true;
   }
