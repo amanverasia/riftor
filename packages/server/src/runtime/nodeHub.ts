@@ -173,7 +173,11 @@ export class NodeHub {
   private sendFrame(machineId: string, frame: ControlToNodeFrame): void {
     const ws = this.sockets.get(machineId);
     if (!ws) throw new Error(`Remote node "${machineId}" is offline`);
-    ws.send(JSON.stringify(frame));
+    const result = ws.send(JSON.stringify(frame));
+    // Bun's ServerWebSocket.send() returns 0 instead of throwing when already closed.
+    if (result === 0) {
+      throw new Error(`Remote node "${machineId}" connection is closed`);
+    }
   }
 
   private requestToNode<T>(

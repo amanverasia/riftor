@@ -76,6 +76,8 @@ riftor approvals deny <id>
 
 Viewers cannot resolve approvals. See [Access and RBAC](/reference/access-rbac/). To get pinged when an approval is waiting, set up a [webhook](/guides/webhooks/).
 
+Decisions are delivered to the agent runtime before being committed. If a remote node is temporarily offline, resolution returns HTTP `503` and keeps the approval pending so you can retry once the node reconnects. If the agent process has exited or its stdin is closed, resolution returns HTTP `409`, expires the approval, unblocks the session into `error`, and surfaces the failure in the approval drawer.
+
 ## Noise profiles
 
 An engagement also has a noise profile, `quiet`, `balanced` or `aggressive`, which tunes the rate and timing flags agents use for tools such as nmap, ffuf, nuclei and feroxbuster.
