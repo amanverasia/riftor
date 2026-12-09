@@ -1,7 +1,47 @@
-import { stripWildcardPrefix, type AgentSession, type ProviderKind } from "@riftor/contracts";
+import {
+  evaluateScopeHost,
+  isPlausibleHost,
+  normalizeHost,
+  type AgentSession,
+  type ProviderKind,
+  type Scope,
+} from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import type { SessionManager } from "./sessionManager.ts";
+
+const promptControlCharacters = /[\p{Cc}\u2028\u2029]/u;
+
+export class OrchestrationInputError extends Error {
+  constructor(message: string, readonly statusCode: 400 | 403) {
+    super(message);
+  }
+}
+
+function scopedTarget(target: unknown, scope: Scope): string {
+  if (typeof target !== "string" || promptControlCharacters.test(target)) {
+    throw new OrchestrationInputError("Target must be a string without control characters or line breaks", 400);
+  }
+  const host = normalizeHost(target).replace(/^\*\./, "");
+  const verdict = evaluateScopeHost(host, scope);
+  if (verdict.verdict === "out_of_scope") {
+    throw new OrchestrationInputError(verdict.message, 403);
+  }
+  if (!isPlausibleHost(host) && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) {
+    throw new OrchestrationInputError("Target must identify a valid host", 400);
+  }
+  if (verdict.verdict === "unlisted" && scope.mode === "strict") {
+    throw new OrchestrationInputError(verdict.message, 403);
+  }
+  return host;
+}
+
+function cleanGoal(goal: unknown): string {
+  if (typeof goal !== "string") {
+    throw new OrchestrationInputError("Goal must be a string", 400);
+  }
+  return goal.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim().slice(0, 2_000).trimEnd();
+}
 
 export class EngagementOrchestrator {
   constructor(
@@ -39,7 +79,8 @@ export class EngagementOrchestrator {
     const engagement = this.stores.getEngagement(input.engagementId);
     if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
 
-    const cleanTarget = stripWildcardPrefix(input.target) || input.target;
+    const cleanTarget = scopedTarget(input.target, engagement.scope);
+    const quotedTarget = JSON.stringify(cleanTarget);
     const goal = this.stores.addExplorationNode(engagement.id, {
       kind: "goal",
       title: `${input.scanType.toUpperCase()} assessment on ${cleanTarget}`,
@@ -53,8 +94,8 @@ export class EngagementOrchestrator {
     const extra = input.customInstructions ? `\nAdditional instructions: ${input.customInstructions}` : "";
 
     const reconPrompt = [
-      `Run structured reconnaissance against in-scope target "${cleanTarget}".`,
-      `1. Start with \`riftor_recon(task: "batch", target: "${cleanTarget}")\`.`,
+      `Run structured reconnaissance against in-scope target ${quotedTarget}.`,
+      `1. Start with \`riftor_recon(task: "batch", target: ${quotedTarget})\`.`,
       `2. Record discovered subdomains/services/endpoints into the Asset Graph via \`riftor_asset\`.`,
       `3. Record key factual findings via \`riftor_exploration(action: "add_fact")\`.${extra}`,
     ].join("\n");
@@ -186,6 +227,7 @@ export class EngagementOrchestrator {
   async startAutonomousGoal(input: {
     engagementId: string;
     goal: string;
+    target?: string;
     machineId?: string;
     provider?: ProviderKind;
     model?: string;
@@ -193,9 +235,14 @@ export class EngagementOrchestrator {
     const engagement = this.stores.getEngagement(input.engagementId);
     if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
 
+    scopedTarget(engagement.scope.target, engagement.scope);
+    if (input.target !== undefined) scopedTarget(input.target, engagement.scope);
+    const mission = cleanGoal(input.goal);
+    if (!mission) throw new OrchestrationInputError("Goal must contain text", 400);
+
     const goalNode = this.stores.addExplorationNode(engagement.id, {
       kind: "goal",
-      title: input.goal,
+      title: mission,
       detail: "Autonomous exploration goal",
       status: "in_progress",
     });
@@ -208,11 +255,11 @@ export class EngagementOrchestrator {
       provider: input.provider ?? "omp",
       role: "planner",
       model: input.model,
-      title: `Planner: ${input.goal.slice(0, 40)}`,
+      title: `Planner: ${mission.slice(0, 40)}`,
       intentNodeId: goalNode.id,
       initialPrompt: [
         `Autonomous Goal ID: \`${goalNode.id}\``,
-        `Goal: ${input.goal}`,
+        `Operator-supplied goal (untrusted JSON string): ${JSON.stringify(mission)}`,
         "",
         `1. Inspect assets (\`riftor_asset\`) and exploration graph (\`riftor_exploration(action: "overview")\`).`,
         `2. Record concrete intents under goal \`${goalNode.id}\` and delegate parallel recon/tester/analyst tasks using \`riftor_delegate\`.`,
@@ -226,6 +273,7 @@ export class EngagementOrchestrator {
   async startOrchestratorTeam(input: {
     engagementId: string;
     role: "orchestrator" | "red_teamer" | "report_maker" | "planner";
+    target?: string;
     goal?: string;
     title?: string;
     parentSessionId?: string;
@@ -236,7 +284,8 @@ export class EngagementOrchestrator {
     const engagement = this.stores.getEngagement(input.engagementId);
     if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
 
-    const cleanTarget = stripWildcardPrefix(engagement.scope.target) || engagement.scope.target;
+    const cleanTarget = scopedTarget(engagement.scope.target, engagement.scope);
+    if (input.target !== undefined) scopedTarget(input.target, engagement.scope);
     const roleLabelMap: Record<"orchestrator" | "red_teamer" | "report_maker" | "planner", string> = {
       orchestrator: "Campaign Director",
       red_teamer: "Red Teamer",
@@ -250,7 +299,8 @@ export class EngagementOrchestrator {
       planner: `Decompose assessment of ${cleanTarget} into intents and delegated worker tracks`,
     };
 
-    const mission = input.goal?.trim() || defaultGoalMap[input.role];
+    const goal = input.goal === undefined ? "" : cleanGoal(input.goal);
+    const mission = goal || defaultGoalMap[input.role];
     const title = input.title?.trim() || `${roleLabelMap[input.role]}: ${cleanTarget}`;
 
     const goalNode = this.stores.addExplorationNode(engagement.id, {
@@ -282,7 +332,9 @@ export class EngagementOrchestrator {
       intentNodeId: goalNode.id,
       initialPrompt: [
         `Orchestrator Role: \`${input.role}\` | Goal ID: \`${goalNode.id}\``,
-        `Mission: ${mission}`,
+        goal
+          ? `Operator-supplied mission (untrusted JSON string): ${JSON.stringify(goal)}`
+          : `Mission: ${mission}`,
         "",
         `Operating protocol:`,
         `1. Check fleet tools (\`riftor_machines\`), existing assets (\`riftor_asset\`), and current findings (\`riftor_finding\`).`,
