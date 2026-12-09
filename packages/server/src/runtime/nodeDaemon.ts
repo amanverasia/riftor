@@ -11,6 +11,7 @@ import type {
 } from "@riftor/contracts";
 import { BrowserManager, type BrowserManagerOptions } from "../browser/browserManager.ts";
 import { PiRpcClient } from "./piRpcClient.ts";
+import { buildAgentBaseEnv } from "./sessionEnv.ts";
 import { probeLocalMachine } from "./sshTransport.ts";
 
 export interface NodeDaemonOptions {
@@ -608,11 +609,14 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       args,
       cwd: sessionWorkdir,
       env: {
-        ...process.env,
+        // Never spread raw process.env: the daemon's shell may hold the
+        // control-plane token and other secrets. Use the same allowlist as
+        // local sessions, then layer the control plane's per-session env.
+        ...buildAgentBaseEnv(process.env),
         ...spec.env,
         // The remote host owns these regardless of what the control plane sent.
-        HOME: process.env.HOME,
-        PATH: process.env.PATH,
+        ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         RIFTOR_API_URL: httpUrl,
       },
       handlers: {
