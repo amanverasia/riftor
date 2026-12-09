@@ -30,7 +30,9 @@ export interface BrowserToolDeps {
   nonce: string;
   refreshSnapshot: () => Promise<unknown>;
   getScope?: () => Scope | null;
-  assertScopeForHost: (host: string) => void;
+  assertScopeForHost: (host: string, opts?: { allowScopeUnknown?: boolean }) => void;
+  isScopeUnknown?: () => boolean;
+  requireScopeKnownOrConfirmed?: (ctx: any, toolName: string, hosts: string[]) => Promise<boolean>;
   wrapUntrusted: (text: string, nonce: string, source: string) => string;
   truncateText: (text: string, maxChars?: number) => string;
 }
@@ -105,7 +107,7 @@ function assertBrowserNavigationUrl(
 }
 
 export function registerBrowserTool(deps: BrowserToolDeps): void {
-  const { pi, client, nonce, refreshSnapshot, getScope, assertScopeForHost, wrapUntrusted, truncateText } = deps;
+  const { pi, client, nonce, refreshSnapshot, getScope, assertScopeForHost, isScopeUnknown, requireScopeKnownOrConfirmed, wrapUntrusted, truncateText } = deps;
 
   pi.registerTool({
     name: "riftor_browser",
@@ -141,7 +143,7 @@ export function registerBrowserTool(deps: BrowserToolDeps): void {
       findingId: strSchema("Optional finding ID to link screenshot evidence", true),
       format: enumSchema(["jpeg", "png"], "Screenshot image format (default jpeg)", true),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       if (!client.isConnected) {
         throw new Error("riftor_browser requires an active Riftor Control Plane connection.");
       }
@@ -150,7 +152,29 @@ export function registerBrowserTool(deps: BrowserToolDeps): void {
       if (params.action === "navigate") {
         await refreshSnapshot();
         const scope = getScope ? getScope() : null;
-        payload.url = assertBrowserNavigationUrl(String(params.url ?? ""), scope, assertScopeForHost);
+        let allowScopeUnknown = false;
+        let hostForPrompt: string | undefined;
+        try {
+          const parsed = new URL(String(params.url ?? ""));
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") hostForPrompt = parsed.hostname;
+        } catch {
+          hostForPrompt = undefined;
+        }
+        if (hostForPrompt) {
+          if (requireScopeKnownOrConfirmed) {
+            allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_browser", [hostForPrompt]);
+          } else {
+            const unknown = isScopeUnknown ? isScopeUnknown() : getScope ? !scope : false;
+            if (unknown) {
+              throw new Error(
+                `BLOCKED riftor_browser: scope_unavailable — engagement scope could not be fetched from the control plane; refusing to contact target(s) ${hostForPrompt} until scope is known or an operator confirms.`,
+              );
+            }
+          }
+        }
+        payload.url = assertBrowserNavigationUrl(String(params.url ?? ""), scope, (host) =>
+          assertScopeForHost(host, { allowScopeUnknown }),
+        );
       } else {
         if (params.url !== undefined) payload.url = params.url;
       }

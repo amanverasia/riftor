@@ -305,6 +305,13 @@ export default function riftorExtension(pi: ExtensionApi) {
   // Fallback local state when run standalone without a Riftor server.
   const localScope: Scope | null = null;
   let cachedSnapshot: EngagementSnapshot | null = null;
+  // Last snapshot fetch failure while connected, and whether the operator has
+  // already been warned about the current scope_unavailable episode. The flag
+  // is reset whenever a usable scope is fetched again. Standalone (no client
+  // configured) never warns.
+  let snapshotError: string | null = null;
+  let scopeUnavailableNotified = false;
+  let lastSeenUi: ExtensionUI | undefined;
   const localFindings: Array<Record<string, unknown>> = [];
   const localNotes: string[] = [];
   const localMethodology = DEFAULT_METHODOLOGY_ITEMS.map((m, idx) => ({
@@ -317,23 +324,112 @@ export default function riftorExtension(pi: ExtensionApi) {
     updatedAt: new Date().toISOString(),
   }));
 
-  async function refreshSnapshot(): Promise<EngagementSnapshot | null> {
-    if (!client.isConnected) return null;
-    try {
-      cachedSnapshot = await client.getSnapshot();
-    } catch {
-      // Keep last cached snapshot on transient error
-    }
-    return cachedSnapshot;
+  function rememberUi(ctx?: ExtensionCtx | null): void {
+    if (ctx?.ui) lastSeenUi = ctx.ui;
+  }
+
+  function snapshotScope(snap: unknown): Scope | null {
+    if (!snap || typeof snap !== "object") return null;
+    const scope = (snap as { engagement?: { scope?: unknown } }).engagement?.scope;
+    if (!scope || typeof scope !== "object") return null;
+    const candidate = scope as Partial<Scope>;
+    if (!Array.isArray(candidate.inScope) || !Array.isArray(candidate.outOfScope)) return null;
+    return scope as Scope;
   }
 
   function currentScope(): Scope | null {
-    return cachedSnapshot?.engagement.scope ?? localScope;
+    return snapshotScope(cachedSnapshot) ?? localScope;
   }
 
-  function assertScopeForHost(host: string) {
+  // Connected to a control plane but no usable scope has been fetched yet (the
+  // fetch failed or the response was unreadable). This is distinct from
+  // standalone mode (no client configured), which keeps working as before.
+  function isScopeUnknown(): boolean {
+    return client.isConnected && !currentScope();
+  }
+
+  function notifyScopeUnavailableOnce(ui?: ExtensionUI): void {
+    if (!isScopeUnknown()) {
+      scopeUnavailableNotified = false;
+      return;
+    }
+    if (scopeUnavailableNotified) return;
+    const targetUi = ui ?? lastSeenUi;
+    if (typeof targetUi?.notify !== "function") return;
+    scopeUnavailableNotified = true;
+    const detail = snapshotError ? ` (${snapshotError})` : "";
+    targetUi.notify(
+      `scope_unavailable: engagement scope could not be fetched from the Riftor control plane${detail}. Network-bearing tools will require operator confirmation until scope is available.`,
+      "warning",
+    );
+  }
+
+  async function refreshSnapshot(): Promise<EngagementSnapshot | null> {
+    if (!client.isConnected) return cachedSnapshot;
+    try {
+      const snap = await client.getSnapshot();
+      if (!snapshotScope(snap)) {
+        snapshotError = "snapshot response did not include a readable engagement scope";
+        notifyScopeUnavailableOnce();
+        return cachedSnapshot;
+      }
+      cachedSnapshot = snap;
+      snapshotError = null;
+      scopeUnavailableNotified = false;
+      return cachedSnapshot;
+    } catch (error) {
+      snapshotError = error instanceof Error ? error.message : String(error);
+      // Keep last cached snapshot on transient error; when none is cached yet
+      // the scope stays unknown and network tools fail closed. Every call
+      // retries the fetch, so scope is picked up again once available.
+      notifyScopeUnavailableOnce();
+      return cachedSnapshot;
+    }
+  }
+
+  function scopeUnavailableReason(toolName: string, hosts: string[] = []): string {
+    const detail = snapshotError ? ` (${snapshotError})` : "";
+    const unique = [...new Set(hosts.filter(Boolean))];
+    const target = unique.length > 0 ? ` target(s) ${unique.join(", ")}` : "";
+    return `BLOCKED ${toolName}: scope_unavailable — engagement scope could not be fetched from the control plane${detail}; refusing to contact${target} until scope is known or an operator confirms.`;
+  }
+
+  /**
+   * When scope is unknown (connected, no usable snapshot), require operator
+   * confirmation before a network-bearing call proceeds. Returns true when
+   * the operator approved the unknown-scope call, false when scope is known
+   * (or standalone) and no confirmation was needed. Throws a scope_unavailable
+   * error when confirmation is unavailable or declined.
+   */
+  async function requireScopeKnownOrConfirmed(
+    ctx: ExtensionCtx | undefined,
+    toolName: string,
+    hosts: string[],
+  ): Promise<boolean> {
+    if (!isScopeUnknown()) return false;
+    rememberUi(ctx);
+    notifyScopeUnavailableOnce(ctx?.ui);
+    if (!ctx?.hasUI || typeof ctx.ui?.confirm !== "function") {
+      throw new Error(scopeUnavailableReason(toolName, hosts));
+    }
+    const unique = [...new Set(hosts.filter(Boolean))];
+    const target = unique.length > 0 ? unique.join(", ") : "the configured target";
+    const ok = await ctx.ui.confirm(
+      "Scope Unavailable",
+      `${toolName} targets ${target}.\nEngagement scope could not be fetched from the control plane (scope_unavailable), so Riftor cannot verify the target is in scope.\n\nAllow anyway?`,
+    );
+    if (!ok) throw new Error(scopeUnavailableReason(toolName, hosts));
+    return true;
+  }
+
+  function assertScopeForHost(host: string, opts?: { allowScopeUnknown?: boolean }) {
     const scope = currentScope();
-    if (!scope) return;
+    if (!scope) {
+      if (client.isConnected && !opts?.allowScopeUnknown) {
+        throw new Error(scopeUnavailableReason("network tool", [host]));
+      }
+      return;
+    }
     const res = evaluateScopeHost(host, scope);
     if (res.verdict === "out_of_scope") {
       throw new Error(`BLOCKED: ${res.message}`);
@@ -344,11 +440,18 @@ export default function riftorExtension(pi: ExtensionApi) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    rememberUi(ctx);
     await refreshSnapshot();
-    ctx.ui?.setStatus?.("riftor", client.isConnected ? `RIFTOR:${role.toUpperCase()}` : "RIFTOR:LOCAL");
+    const status = !client.isConnected
+      ? "RIFTOR:LOCAL"
+      : isScopeUnknown()
+        ? `RIFTOR:${role.toUpperCase()}|SCOPE_UNAVAILABLE`
+        : `RIFTOR:${role.toUpperCase()}`;
+    ctx.ui?.setStatus?.("riftor", status);
   });
 
-  pi.on("before_agent_start", async (event) => {
+  pi.on("before_agent_start", async (event, ctx) => {
+    rememberUi(ctx);
     const snap = await refreshSnapshot();
     const block = buildRiftorSystemPrompt({
       role,
@@ -364,6 +467,7 @@ export default function riftorExtension(pi: ExtensionApi) {
   });
 
   pi.on("tool_call", async (event, ctx) => {
+    rememberUi(ctx);
     await refreshSnapshot();
     const scope = currentScope();
     const input = (event.input ?? {}) as Record<string, unknown>;
@@ -375,7 +479,20 @@ export default function riftorExtension(pi: ExtensionApi) {
       "caido_race_window_send",
     ]);
 
-    if (caidoSenders.has(event.toolName) && scope) {
+    if (caidoSenders.has(event.toolName) && isScopeUnknown()) {
+      // Caido senders always contact a target, so an unknown scope fails
+      // closed here even when no host could be extracted from the input.
+      const hosts = extractCaidoHosts(event.toolName, input);
+      const reason = scopeUnavailableReason(event.toolName, hosts);
+      if (!ctx.hasUI || typeof ctx.ui?.confirm !== "function") return { block: true, reason };
+      notifyScopeUnavailableOnce(ctx.ui);
+      const target = hosts.length > 0 ? hosts.join(", ") : "the configured target";
+      const ok = await ctx.ui.confirm(
+        "Scope Unavailable",
+        `${event.toolName} targets ${target}.\nEngagement scope could not be fetched from the control plane (scope_unavailable), so Riftor cannot verify the target is in scope.\n\nAllow anyway?`,
+      );
+      if (!ok) return { block: true, reason };
+    } else if (caidoSenders.has(event.toolName) && scope) {
       const hosts = extractCaidoHosts(event.toolName, input);
       for (const host of hosts) {
         const verdict = evaluateScopeHost(host, scope);
@@ -400,6 +517,8 @@ export default function riftorExtension(pi: ExtensionApi) {
       } catch {
         return { block: true, reason: `Blocked ${event.toolName}: "${raw}" is not a valid http(s) URL.` };
       }
+      // Unknown scope is handled (prompt/block) inside riftor_probe itself, so
+      // the operator is asked once and an approval actually lets it run.
       if (!scope) continue;
       if (isInfraHost(host)) continue;
       const verdict = evaluateScopeHost(host, scope);
@@ -434,7 +553,19 @@ export default function riftorExtension(pi: ExtensionApi) {
         }
       }
 
-      if (scope) {
+      if (isScopeUnknown()) {
+        const hosts = extractHostsFromCommand(cmd).filter((h) => !isInfraHost(h) && !isLoopbackHost(h));
+        if (hosts.length > 0) {
+          const reason = scopeUnavailableReason(event.toolName, hosts);
+          if (!ctx.hasUI || typeof ctx.ui?.confirm !== "function") return { block: true, reason };
+          notifyScopeUnavailableOnce(ctx.ui);
+          const ok = await ctx.ui.confirm(
+            "Scope Unavailable",
+            `bash targets ${hosts.join(", ")}.\nEngagement scope could not be fetched from the control plane (scope_unavailable), so Riftor cannot verify the target is in scope.\n\nCommand:\n${cmd}\n\nAllow anyway?`,
+          );
+          if (!ok) return { block: true, reason };
+        }
+      } else if (scope) {
         const hosts = extractHostsFromCommand(cmd);
         for (const host of hosts) {
           if (isInfraHost(host) || isLoopbackHost(host)) continue;
@@ -493,11 +624,14 @@ export default function riftorExtension(pi: ExtensionApi) {
   pi.registerCommand("riftor", {
     description: "Show Riftor engagement and scope status",
     handler: async (_args, ctx) => {
+      rememberUi(ctx);
       const snap = await refreshSnapshot();
-      const s = snap?.engagement.scope ?? localScope;
+      const s = currentScope();
       const summary = s
         ? `Riftor (${role}) | Target: ${s.target} (${s.mode}) | Findings: ${snap?.findings.length ?? localFindings.length} | Assets: ${snap?.assets.length ?? 0}`
-        : "Riftor active (no scope set)";
+        : isScopeUnknown()
+          ? "Riftor active (scope_unavailable: engagement scope could not be fetched)"
+          : "Riftor active (no scope set)";
       ctx.ui.notify(summary, "info");
     },
   });
@@ -517,10 +651,31 @@ export default function riftorExtension(pi: ExtensionApi) {
       await refreshSnapshot();
       if (params.action === "view") {
         const s = currentScope();
-        return { content: [{ type: "text", text: s ? JSON.stringify(s, null, 2) : "No scope configured." }] };
+        if (s) return { content: [{ type: "text", text: JSON.stringify(s, null, 2) }] };
+        return {
+          content: [
+            {
+              type: "text",
+              text: isScopeUnknown()
+                ? "scope_unavailable: engagement scope could not be fetched from the control plane."
+                : "No scope configured.",
+            },
+          ],
+        };
       }
       if (params.action === "check") {
         if (!params.host) throw new Error("host is required for check");
+        if (isScopeUnknown()) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `scope_unavailable: engagement scope could not be fetched from the control plane, so "${params.host}" cannot be checked.`,
+              },
+            ],
+            details: evaluateScopeHost(params.host, null),
+          };
+        }
         const res = evaluateScopeHost(params.host, currentScope());
         return { content: [{ type: "text", text: res.message }], details: res };
       }
@@ -661,13 +816,15 @@ export default function riftorExtension(pi: ExtensionApi) {
       options: strSchema("Extra flags", true),
       batchTasks: arrSchema(strSchema(), "Subset of batch tasks", true),
     }),
-    async execute(_id, params, signal) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      rememberUi(ctx);
       await refreshSnapshot();
       assertSafeTarget(params.target);
       if (/^[a-z][a-z0-9+.-]*:\/\//i.test(params.target) && !/^https?:\/\//i.test(params.target)) {
         throw new Error(`BLOCKED: Disallowed URL scheme in target "${params.target}" (only http/https allowed).`);
       }
-      assertScopeForHost(params.target);
+      const allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_recon", [params.target]);
+      assertScopeForHost(params.target, { allowScopeUnknown });
 
       const profile = cachedSnapshot?.engagement.noiseProfile ?? noiseProfile;
       const flags = noiseFlags(profile);
@@ -762,10 +919,12 @@ export default function riftorExtension(pi: ExtensionApi) {
       saveEvidenceTitle: strSchema("If set, store this exchange in the Riftor evidence vault", true),
       findingId: strSchema("Optional finding ID to link saved evidence", true),
     }),
-    async execute(_id, params, signal) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      rememberUi(ctx);
       await refreshSnapshot();
       const host = parseHttpUrl(params.url).hostname;
-      assertScopeForHost(host);
+      const allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_http", [host]);
+      assertScopeForHost(host, { allowScopeUnknown });
 
       const method = params.method || "GET";
       const followRedirects = params.followRedirects !== false;
@@ -795,7 +954,9 @@ export default function riftorExtension(pi: ExtensionApi) {
         const meta = parseCurlRedirectMeta(hopOutput);
         let next: ScopedHttpRequest | null;
         try {
-          next = planRedirectHop(state, meta.status ?? 0, meta.redirectUrl, assertScopeForHost);
+          // No allowScopeUnknown here: an operator approval covered only the
+          // initial host, so unknown-scope redirects still fail closed.
+          next = planRedirectHop(state, meta.status ?? 0, meta.redirectUrl, (h) => assertScopeForHost(h));
         } catch (error) {
           chunks.push(`\n[riftor] Redirect NOT followed: ${(error as Error).message}`);
           break;
@@ -840,6 +1001,8 @@ export default function riftorExtension(pi: ExtensionApi) {
     nonce,
     refreshSnapshot,
     assertScopeForHost,
+    isScopeUnknown,
+    requireScopeKnownOrConfirmed,
     wrapUntrusted,
     truncateText,
   });
@@ -852,6 +1015,8 @@ export default function riftorExtension(pi: ExtensionApi) {
     refreshSnapshot,
     getScope: currentScope,
     assertScopeForHost,
+    isScopeUnknown,
+    requireScopeKnownOrConfirmed,
     wrapUntrusted,
     truncateText,
   });
@@ -880,10 +1045,12 @@ export default function riftorExtension(pi: ExtensionApi) {
       saveEvidenceTitle: strSchema("If set, store the confirmed exchange in the evidence vault", true),
       findingId: strSchema("Optional finding ID to link saved evidence", true),
     }),
-    async execute(_id, params, signal) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      rememberUi(ctx);
       await refreshSnapshot();
       const host = parseHttpUrl(params.url).hostname;
-      assertScopeForHost(host);
+      const allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_probe", [host]);
+      assertScopeForHost(host, { allowScopeUnknown });
 
       const probeClass = params.vulnClass as ProbeClass;
       if (!PROBE_CLASSES.includes(probeClass)) throw new Error(`Unsupported vulnClass: ${params.vulnClass}`);
