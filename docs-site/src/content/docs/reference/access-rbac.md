@@ -20,7 +20,7 @@ Only a SHA-256 digest of each access and node token is stored. The raw token is 
 
 | Role | Can do |
 | --- | --- |
-| `admin` | Everything, including managing tokens, nodes, machines, secrets, integrations and the install-wide telemetry setting. |
+| `admin` | Everything when unscoped, including managing tokens, nodes, machines, secrets, integrations and the install-wide telemetry setting. An engagement-pinned `admin` is limited to its engagement (see [below](#admin-only-endpoints)). |
 | `operator` | Run engagements: create engagements, start and prompt sessions, resolve approvals, review findings, merge duplicates and export reports, including unredacted ones. Cannot manage tokens, nodes, machines or secrets. |
 | `viewer` | Strictly read-only. `GET` requests and `POST /api/engagements/<id>/scope/check` only. |
 
@@ -28,14 +28,14 @@ A `viewer` gets HTTP `403` on every mutation, on Burp tool calls, and on unredac
 
 ### Admin-only endpoints
 
-These return `403` to anyone who is not `admin`:
+These return `403` to anyone who is not `admin`. Every endpoint below is install-wide, so they also return `403` to an `admin` token that is pinned to an engagement (`engagementId` set): those actions require an **unscoped** admin token, even inside your own engagement.
 
 - everything under `/api/access/` (access tokens) and `/api/nodes/` (node tokens)
 - `POST /api/machines` and `DELETE /api/machines/<id>`
 - `/api/secrets` and `/api/caido/config`
 - `/api/notifications/test`
 - `POST /api/tailscale/serve`
-- `PUT /api/settings/telemetry`, which also requires a token that is not pinned to an engagement
+- `PUT /api/settings/telemetry`
 
 ## Creating and managing access tokens
 
@@ -56,6 +56,8 @@ riftor share revoke <tokenId>
 ### Engagement-pinned tokens
 
 A token with an `engagementId` can only touch that engagement. Requests for another engagement get `403`, state and WebSocket updates are filtered to that engagement, it gets `403` on the global `/mcp` endpoint, and it cannot create new engagements unless it is `admin`.
+
+An engagement-pinned `admin` is an admin only inside that engagement. It gets `403` on every install-wide endpoint listed under [Admin-only endpoints](#admin-only-endpoints) — including minting access tokens (for its own engagement, another engagement, or unscoped) or node join tokens, adding or deleting machines, changing `/api/secrets` or `/api/caido/config`, sending a webhook test notification, toggling Tailscale serve, and changing the telemetry setting. Use an unscoped admin token for those.
 
 ## Session tokens
 
