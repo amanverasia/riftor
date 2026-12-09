@@ -3,10 +3,13 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  assessPrivateHost,
   assertSafeTarget,
   classifyProbeResult,
   DEFAULT_METHODOLOGY_ITEMS,
   evaluateScopeHost,
+  isPrivateOrRestrictedHost,
+  normalizeHost,
   PROBE_CLASS_CHECKS,
   PROBE_CLASSES,
   PROBE_LOCATIONS,
@@ -16,12 +19,12 @@ import {
   extractCaidoHosts,
   extractHostsFromCommand,
   isInfraHost,
-  isLoopbackHost,
   RECON_TASK_CHECKS,
   stripWildcardPrefix,
   type AgentRole,
   type AssetKind,
   type EngagementSnapshot,
+  type HostAddressResolver,
   type NoiseProfile,
   type ProbeClass,
   type ProbeLocation,
@@ -29,6 +32,7 @@ import {
   type Scope,
 } from "@riftor/contracts";
 import { RiftorApiClient } from "./apiClient.ts";
+import { lookupAllHostAddresses } from "./hostResolver.ts";
 import { registerBrowserTool } from "./browserTool.ts";
 import { registerBurpTool } from "./burpTool.ts";
 import { getPayloads, PAYLOAD_CATEGORIES, payloadsFor } from "./payloads.ts";
@@ -390,7 +394,15 @@ const FINDING_TEMPLATES: Record<string, Record<string, unknown>> = {
   ssti: { title: "Server-Side Template Injection", severity: "critical", cwe: "CWE-1336", description: "User input is rendered as a template expression rather than data.", impact: "Code execution in the template engine, often escalating to host compromise.", remediation: "Render user data as data, use sandboxed logic-less templates, and never build template source from input." },
 };
 
-export default function riftorExtension(pi: ExtensionApi) {
+export interface RiftorExtensionDeps {
+  /** Injected DNS resolver for private-host (rebinding) checks; defaults to system DNS. */
+  resolveHostAddresses?: HostAddressResolver;
+  hostResolveTimeoutMs?: number;
+}
+
+export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtensionDeps) {
+  const resolveHostAddresses: HostAddressResolver = deps?.resolveHostAddresses ?? lookupAllHostAddresses;
+  const hostResolveTimeoutMs = deps?.hostResolveTimeoutMs ?? 2000;
   const role = ((process.env.RIFTOR_ROLE || "operator") as AgentRole);
   const noiseProfile = ((process.env.RIFTOR_NOISE_PROFILE || "balanced") as NoiseProfile);
   const nonce = process.env.RIFTOR_NONCE || randomBytes(8).toString("hex");
@@ -521,7 +533,8 @@ export default function riftorExtension(pi: ExtensionApi) {
     return true;
   }
 
-  function assertScopeForHost(host: string, opts?: { allowScopeUnknown?: boolean }) {
+  /** Hostname-verdict assert only (out-of-scope / strict-unlisted). No DNS, no private-host check. */
+  function assertScopeVerdict(host: string, opts?: { allowScopeUnknown?: boolean }) {
     const scope = currentScope();
     if (!scope) {
       if (client.isConnected && !opts?.allowScopeUnknown) {
@@ -536,6 +549,111 @@ export default function riftorExtension(pi: ExtensionApi) {
     if (res.verdict === "unlisted" && scope.mode === "strict") {
       throw new Error(`BLOCKED (strict scope): ${res.message}`);
     }
+  }
+
+  /**
+   * Hard assert for tools without an interactive gate (Burp, browser
+   * navigation pre-check, redirect hops): verdict plus literal
+   * private/loopback/metadata check. DNS-resolved checks need the async
+   * gates ({@link assertToolHostGate} / browser tool).
+   */
+  function assertScopeForHost(host: string, opts?: { allowScopeUnknown?: boolean }) {
+    assertScopeVerdict(host, opts);
+    const scope = currentScope();
+    if (!scope) return;
+    if (isPrivateOrRestrictedHost(host) && evaluateScopeHost(host, scope).verdict !== "in_scope") {
+      throw new Error(
+        `BLOCKED: Private/loopback/metadata host "${normalizeHost(host)}" is not explicitly in-scope.`,
+      );
+    }
+  }
+
+  /**
+   * Unified gate for riftor_http / riftor_recon / riftor_probe. Enforces the
+   * scope verdict (out-of-scope and strict-unlisted hosts are refused, as
+   * before) and adds the shared literal + DNS-resolved private-host check:
+   * a private/metadata host that is not explicitly in-scope requires an
+   * operator confirmation when a UI is available and is blocked otherwise.
+   * Standalone mode (no scope) prompts when a UI exists and otherwise
+   * allows, so local workflows keep working. Running the gate here (instead
+   * of also prompting in the tool_call hook) avoids an approval at one layer
+   * being contradicted by a second assert. OSINT infra hosts keep
+   * verdict-only handling.
+   */
+  async function assertToolHostGate(
+    host: string,
+    ctx: any,
+    toolName: string,
+    opts?: { allowScopeUnknown?: boolean },
+  ): Promise<void> {
+    const normalized = normalizeHost(host);
+    if (!normalized) return;
+    if (isInfraHost(normalized)) {
+      assertScopeVerdict(normalized, opts);
+      return;
+    }
+    const scope = currentScope();
+    if (!scope) {
+      // Connected with unknown scope: fail closed unless the operator already
+      // confirmed (requireScopeKnownOrConfirmed). Standalone falls through.
+      assertScopeVerdict(normalized, opts);
+      if (!ctx?.hasUI) return;
+      const assessment = await assessPrivateHost(normalized, null, resolveHostAddresses, {
+        timeoutMs: hostResolveTimeoutMs,
+      });
+      if (!assessment.requiresOperatorConfirmation) return;
+      const ok = await ctx.ui.confirm(
+        "Private/Restricted Host",
+        `${toolName} targets "${normalized}".\n${assessment.reason}\n\nAllow anyway?`,
+      );
+      if (!ok) throw new Error(`BLOCKED: ${assessment.reason}`);
+      return;
+    }
+
+    const verdict = evaluateScopeHost(normalized, scope);
+    // Preserve the historical hard refusal for out-of-scope hosts; the
+    // confirmation prompt added here applies to private/restricted hosts
+    // that are not explicitly in-scope (including strict-unlisted ones).
+    if (verdict.verdict === "out_of_scope") {
+      throw new Error(`BLOCKED: ${verdict.message}`);
+    }
+    const assessment = await assessPrivateHost(normalized, scope, resolveHostAddresses, {
+      timeoutMs: hostResolveTimeoutMs,
+    });
+    if (assessment.requiresOperatorConfirmation) {
+      if (!ctx?.hasUI || typeof ctx.ui?.confirm !== "function") {
+        throw new Error(`BLOCKED: ${assessment.reason}`);
+      }
+      const ok = await ctx.ui.confirm(
+        "Private/Restricted Host",
+        `${toolName} targets "${normalized}".\n${assessment.reason}\n\nAllow anyway?`,
+      );
+      if (!ok) throw new Error(`BLOCKED: ${assessment.reason}`);
+      return;
+    }
+    if (verdict.verdict === "unlisted" && scope.mode === "strict") {
+      throw new Error(`BLOCKED (strict scope): ${verdict.message}`);
+    }
+  }
+
+  /** Redirect-hop private gate: cross-host hops re-assess (confirm-or-stop); same-host hops were already gated at entry. */
+  async function assertRedirectHostAllowed(host: string, ctx: any): Promise<void> {
+    const normalized = normalizeHost(host);
+    if (!normalized || isInfraHost(normalized)) return;
+    const scope = currentScope();
+    if (!scope && !ctx?.hasUI) return;
+    const assessment = await assessPrivateHost(normalized, scope, resolveHostAddresses, {
+      timeoutMs: hostResolveTimeoutMs,
+    });
+    if (!assessment.requiresOperatorConfirmation) return;
+    if (ctx?.hasUI && typeof ctx.ui?.confirm === "function") {
+      const ok = await ctx.ui.confirm(
+        "Private/Restricted Redirect",
+        `riftor_http redirect targets "${normalized}".\n${assessment.reason}\n\nAllow anyway?`,
+      );
+      if (ok) return;
+    }
+    throw new Error(`BLOCKED: ${assessment.reason}`);
   }
 
   pi.on("session_start", async (_event, ctx) => {
@@ -595,42 +713,31 @@ export default function riftorExtension(pi: ExtensionApi) {
       const hosts = extractCaidoHosts(event.toolName, input);
       for (const host of hosts) {
         const verdict = evaluateScopeHost(host, scope);
-        if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
-          const reason = `Blocked ${event.toolName}: ${verdict.message}`;
-          if (!ctx.hasUI) return { block: true, reason };
-          const ok = await ctx.ui.confirm(
-            verdict.verdict === "out_of_scope" ? "Out-of-Scope Target" : "Unlisted Host (Strict Scope)",
-            `${event.toolName} targets "${host}".\n${verdict.message}\n\nAllow anyway?`,
-          );
-          if (!ok) return { block: true, reason };
-        }
-      }
-    }
-
-    const browserTargets = event.toolName === "riftor_probe" ? [input.url] : [];
-    for (const raw of browserTargets) {
-      if (typeof raw !== "string" || !raw.trim()) continue;
-      let host: string;
-      try {
-        host = parseHttpUrl(raw).hostname;
-      } catch {
-        return { block: true, reason: `Blocked ${event.toolName}: "${raw}" is not a valid http(s) URL.` };
-      }
-      // Unknown scope is handled (prompt/block) inside riftor_probe itself, so
-      // the operator is asked once and an approval actually lets it run.
-      if (!scope) continue;
-      if (isInfraHost(host)) continue;
-      const verdict = evaluateScopeHost(host, scope);
-      if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
-        const reason = `Blocked ${event.toolName}: ${verdict.message}`;
+        const scopeBlocked =
+          verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict");
+        const assessment = await assessPrivateHost(host, scope, resolveHostAddresses, {
+          timeoutMs: hostResolveTimeoutMs,
+        });
+        const reasons: string[] = [];
+        if (scopeBlocked) reasons.push(verdict.message);
+        if (assessment.requiresOperatorConfirmation) reasons.push(assessment.reason);
+        if (reasons.length === 0) continue;
+        const reason = `Blocked ${event.toolName}: ${reasons.join("; ")}`;
         if (!ctx.hasUI) return { block: true, reason };
         const ok = await ctx.ui.confirm(
-          verdict.verdict === "out_of_scope" ? "Out-of-Scope Browser Target" : "Unlisted Browser Target",
-          `${event.toolName} will load "${host}" in a browser.\n${verdict.message}\n\nAllow anyway?`,
+          assessment.requiresOperatorConfirmation && !scopeBlocked
+            ? "Private/Restricted Host"
+            : verdict.verdict === "out_of_scope"
+              ? "Out-of-Scope Target"
+              : "Unlisted Host (Strict Scope)",
+          `${event.toolName} targets "${host}".\n${reasons.join("\n")}\n\nAllow anyway?`,
         );
         if (!ok) return { block: true, reason };
       }
     }
+
+    // riftor_probe host gating lives in the tool execute (assertToolHostGate)
+    // so a single confirmation there is not contradicted by a second assert.
     if (event.toolName === "bash" && typeof input.command === "string") {
       const cmd = input.command;
       if (isSubagentPollingCommand(cmd)) {
@@ -652,8 +759,13 @@ export default function riftorExtension(pi: ExtensionApi) {
         }
       }
 
+      // No loopback exemption: private/loopback/metadata literals (and DNS
+      // resolutions to them) need the same operator confirmation as
+      // out-of-scope hosts unless explicitly listed in-scope. Standalone
+      // (no scope) with a UI prompts; without a UI it allows so local
+      // workflows keep working.
       if (isScopeUnknown()) {
-        const hosts = extractHostsFromCommand(cmd).filter((h) => !isInfraHost(h) && !isLoopbackHost(h));
+        const hosts = extractHostsFromCommand(cmd).filter((h) => !isInfraHost(h));
         if (hosts.length > 0) {
           const reason = scopeUnavailableReason(event.toolName, hosts);
           if (!ctx.hasUI || typeof ctx.ui?.confirm !== "function") return { block: true, reason };
@@ -664,20 +776,39 @@ export default function riftorExtension(pi: ExtensionApi) {
           );
           if (!ok) return { block: true, reason };
         }
-      } else if (scope) {
+      } else {
         const hosts = extractHostsFromCommand(cmd);
         for (const host of hosts) {
-          if (isInfraHost(host) || isLoopbackHost(host)) continue;
-          const verdict = evaluateScopeHost(host, scope);
-          if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
-            const reason = `Blocked bash command: ${verdict.message}`;
-            if (!ctx.hasUI) return { block: true, reason };
-            const ok = await ctx.ui.confirm(
-              verdict.verdict === "out_of_scope" ? "Out-of-Scope Bash Target" : "Unlisted Bash Target",
-              `${verdict.message}\n\nCommand:\n${cmd}\n\nAllow anyway?`,
-            );
-            if (!ok) return { block: true, reason };
+          if (isInfraHost(host)) continue;
+          const verdict = scope ? evaluateScopeHost(host, scope) : null;
+          const scopeBlocked = Boolean(
+            scope && verdict && (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")),
+          );
+          let assessment: Awaited<ReturnType<typeof assessPrivateHost>> | null = null;
+          if (scope || ctx.hasUI) {
+            assessment = await assessPrivateHost(host, scope, resolveHostAddresses, {
+              timeoutMs: hostResolveTimeoutMs,
+            });
           }
+          const reasons: string[] = [];
+          if (scopeBlocked && verdict) reasons.push(verdict.message);
+          if (assessment?.requiresOperatorConfirmation) reasons.push(assessment.reason);
+          if (reasons.length === 0) continue;
+
+          const reason = `Blocked bash command: ${reasons.join("; ")}`;
+          if (!ctx.hasUI) {
+            if (!scope) continue;
+            return { block: true, reason };
+          }
+          const ok = await ctx.ui.confirm(
+            assessment?.requiresOperatorConfirmation && !scopeBlocked
+              ? "Private/Restricted Bash Target"
+              : verdict?.verdict === "out_of_scope"
+                ? "Out-of-Scope Bash Target"
+                : "Unlisted Bash Target",
+            `${reasons.join("\n")}\n\nCommand:\n${cmd}\n\nAllow anyway?`,
+          );
+          if (!ok) return { block: true, reason };
         }
       }
     }
@@ -922,14 +1053,14 @@ export default function riftorExtension(pi: ExtensionApi) {
       if (/^[a-z][a-z0-9+.-]*:\/\//i.test(params.target) && !/^https?:\/\//i.test(params.target)) {
         throw new Error(`BLOCKED: Disallowed URL scheme in target "${params.target}" (only http/https allowed).`);
       }
+      const cleanTarget = stripWildcardPrefix(params.target);
       const allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_recon", [params.target]);
-      assertScopeForHost(params.target, { allowScopeUnknown });
+      await assertToolHostGate(cleanTarget, ctx, "riftor_recon", { allowScopeUnknown });
 
       const profile = cachedSnapshot?.engagement.noiseProfile ?? noiseProfile;
       const flags = noiseFlags(profile);
       const shodanKey = process.env.SHODAN_API_KEY || "";
       const githubToken = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || "";
-      const cleanTarget = stripWildcardPrefix(params.target);
       const t = shq(cleanTarget);
 
       const commands: Record<string, string> = {
@@ -1023,7 +1154,8 @@ export default function riftorExtension(pi: ExtensionApi) {
       await refreshSnapshot();
       const host = parseHttpUrl(params.url).hostname;
       const allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_http", [host]);
-      assertScopeForHost(host, { allowScopeUnknown });
+      await assertToolHostGate(host, ctx, "riftor_http", { allowScopeUnknown });
+      const initialHost = normalizeHost(host);
 
       const method = params.method || "GET";
       const followRedirects = params.followRedirects !== false;
@@ -1055,7 +1187,7 @@ export default function riftorExtension(pi: ExtensionApi) {
         try {
           // No allowScopeUnknown here: an operator approval covered only the
           // initial host, so unknown-scope redirects still fail closed.
-          next = planRedirectHop(state, meta.status ?? 0, meta.redirectUrl, (h) => assertScopeForHost(h));
+          next = planRedirectHop(state, meta.status ?? 0, meta.redirectUrl, (h) => assertScopeVerdict(h));
         } catch (error) {
           chunks.push(`\n[riftor] Redirect NOT followed: ${(error as Error).message}`);
           break;
@@ -1063,6 +1195,15 @@ export default function riftorExtension(pi: ExtensionApi) {
         if (!next) break;
         if (redirects >= maxRedirects) {
           chunks.push(`\n[riftor] Redirect limit reached (${maxRedirects}); stopping.`);
+          break;
+        }
+        try {
+          const nextHost = normalizeHost(new URL(next.url).hostname);
+          if (!initialHost || nextHost !== initialHost) {
+            await assertRedirectHostAllowed(nextHost, ctx);
+          }
+        } catch (error) {
+          chunks.push(`\n[riftor] Redirect NOT followed: ${(error as Error).message}`);
           break;
         }
         state = next;
@@ -1113,6 +1254,8 @@ export default function riftorExtension(pi: ExtensionApi) {
     nonce,
     refreshSnapshot,
     getScope: currentScope,
+    resolveHostAddresses,
+    hostResolveTimeoutMs,
     assertScopeForHost,
     isScopeUnknown,
     requireScopeKnownOrConfirmed,
@@ -1149,7 +1292,7 @@ export default function riftorExtension(pi: ExtensionApi) {
       await refreshSnapshot();
       const host = parseHttpUrl(params.url).hostname;
       const allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_probe", [host]);
-      assertScopeForHost(host, { allowScopeUnknown });
+      await assertToolHostGate(host, ctx, "riftor_probe", { allowScopeUnknown });
 
       const probeClass = params.vulnClass as ProbeClass;
       if (!PROBE_CLASSES.includes(probeClass)) throw new Error(`Unsupported vulnClass: ${params.vulnClass}`);

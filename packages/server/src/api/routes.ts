@@ -5,6 +5,7 @@ import {
   evaluateScopeHost,
   validateScopeEntries,
   isInfraHost,
+  isPrivateOrRestrictedHost,
   normalizeHost,
   type AccessRole,
   type ActivityType,
@@ -1563,6 +1564,12 @@ export function createHttpHandler(deps: RouteDeps) {
             const verdict = evaluateScopeHost(host, scope);
             if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
               return errJson(`Blocked Burp call: ${verdict.message}`, 403);
+            }
+            if (verdict.verdict !== "in_scope" && isPrivateOrRestrictedHost(host)) {
+              return errJson(
+                `Blocked Burp call: private/loopback/metadata host "${host}" is not explicitly in-scope`,
+                403,
+              );
             }
           }
         }

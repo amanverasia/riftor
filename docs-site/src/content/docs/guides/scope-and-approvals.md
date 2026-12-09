@@ -31,6 +31,10 @@ The matcher (`scopeMatcher.ts` in `@riftor/contracts`) is anchored on label boun
 
 Each host gets one of three verdicts: `in_scope`, `out_of_scope` or `unlisted` (matches nothing).
 
+### Private, loopback and metadata hosts
+
+Loopback, private, link-local, carrier-grade NAT (`100.64.0.0/10`, including Tailscale addresses) and cloud-metadata addresses (`169.254.169.254`, `100.100.100.200`, `metadata.google.internal`, `fd00:ec2::254`) are never exempted just because they are local. A literal private host is allowed only when it is explicitly listed in `inScope` (exact host/IP or a covering CIDR) — listing a local lab range such as `127.0.0.0/8` or `192.168.1.0/24` there makes it a first-class target. Domain names are also resolved and **every** A/AAAA record is checked: an in-scope hostname that resolves to a private address (DNS rebinding) is treated the same way, and is allowed only when the resolved address itself is explicitly listed in-scope by IP/CIDR. If resolution fails, the literal checks still apply. There is no loopback exemption in the `bash` gate either, so reaching Caido, Burp or the control plane itself by address counts as reaching a private host.
+
 ## Strict and flexible mode
 
 | Verdict | `strict` | `flexible` |
@@ -43,11 +47,11 @@ Each host gets one of three verdicts: `in_scope`, `out_of_scope` or `unlisted` (
 
 ## Where checks run
 
-**Operator prompt.** Before the agent runs a `bash` command, a Caido sender tool (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`) or `riftor_probe`, the extension checks the target host. If the verdict is "stopped", the session pauses and asks you, as described [below](#the-approval-flow). In bash commands, loopback addresses and the OSINT infrastructure hosts are skipped. If no operator interface is available to ask, the call is blocked.
+**Operator prompt.** Before the agent runs a `bash` command or a Caido sender tool (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`), the extension checks the target host. If the verdict is "stopped" — out-of-scope, unlisted in strict mode, or a private/loopback/metadata host (literal or DNS-resolved) that is not explicitly in-scope — the session pauses and asks you, as described [below](#the-approval-flow). Only the OSINT infrastructure hosts are skipped; loopback addresses are no longer exempt. If no operator interface is available to ask, the call is blocked. The same private-host prompt applies inside `riftor_http`, `riftor_recon` and `riftor_probe` when an operator interface is available; without one, those tools refuse the request. In standalone mode (no engagement scope), private targets prompt when a UI is present and otherwise run with a warning posture so local workflows keep working.
 
-**Hard block.** The tools `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp` and `riftor_browser` check the host again inside the tool and refuse with a `BLOCKED` error. There is no prompt here when scope is known (unknown scope is handled separately, [below](#when-scope-cannot-be-loaded)). To let the agent continue, add the host to the engagement's in-scope list (for example from an earlier **Allow Host for Engagement**, or in **Attack Surface**). `riftor_burp` scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks every non-OSINT host.
+**Hard block.** The tools `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp` and `riftor_browser` check the host again inside the tool and refuse with a `BLOCKED` error. There is no override prompt for the scope verdict itself when scope is known (unknown scope is handled separately, [below](#when-scope-cannot-be-loaded)); the private-host prompt described above is the only exception. To let the agent continue, add the host to the engagement's in-scope list (for example from an earlier **Allow Host for Engagement**, or in **Attack Surface**). `riftor_burp` scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks every non-OSINT host, including private literals.
 
-The [Riftor Browser](/guides/browser/) is additionally guarded on the control plane: it blocks out-of-scope requests, blocks private, loopback and metadata addresses unless they are explicitly in scope, and in strict mode blocks top-level navigation to unlisted hosts.
+The [Riftor Browser](/guides/browser/) is additionally guarded on the control plane: it blocks out-of-scope requests, blocks private, loopback and metadata addresses unless they are explicitly in scope, and in strict mode blocks top-level navigation to unlisted hosts. The control-plane guard resolves hostnames and checks every A/AAAA record for **all** requests — navigations and subresources alike — not only top-level Documents.
 
 ## When scope cannot be loaded
 

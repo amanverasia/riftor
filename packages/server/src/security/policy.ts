@@ -2,6 +2,7 @@ import {
   evaluateScopeHost,
   extractHostsFromCommand,
   isInfraHost,
+  isPrivateOrRestrictedHost,
   type NoiseProfile,
   type Scope,
 } from "@riftor/contracts";
@@ -52,6 +53,16 @@ export function evaluateCommandPolicy(
         return {
           action: "ask",
           reason: evalRes.message,
+          matchedHosts,
+        };
+      }
+      // No loopback exemption: a private/loopback/metadata literal that is not
+      // explicitly in-scope needs operator approval even in flexible mode.
+      // (Sync literal check only; DNS-resolved checks run in the extension.)
+      if (isPrivateOrRestrictedHost(host) && evalRes.verdict !== "in_scope") {
+        return {
+          action: "ask",
+          reason: `Private/loopback/metadata host "${host}" is not explicitly in-scope`,
           matchedHosts,
         };
       }

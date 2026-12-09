@@ -6,6 +6,7 @@ export * from "./approval.ts";
 export * from "./protocol.ts";
 export * from "./nodeProtocol.ts";
 export * from "./scopeMatcher.ts";
+export * from "./restrictedHosts.ts";
 export * from "./methodologyDefault.ts";
 export * from "./probeRules.ts";
 export * from "./activity.ts";

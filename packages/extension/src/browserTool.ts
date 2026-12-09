@@ -1,9 +1,8 @@
 import {
+  assessPrivateHost,
   evaluateScopeHost,
-  isIp,
-  isIpInCidr,
-  isLoopbackHost,
   normalizeHost,
+  type HostAddressResolver,
   type Scope,
 } from "@riftor/contracts";
 import type { RiftorApiClient } from "./apiClient.ts";
@@ -30,6 +29,9 @@ export interface BrowserToolDeps {
   nonce: string;
   refreshSnapshot: () => Promise<unknown>;
   getScope?: () => Scope | null;
+  /** Injected DNS resolver for rebinding checks; defaults to system DNS in the factory. */
+  resolveHostAddresses?: HostAddressResolver;
+  hostResolveTimeoutMs?: number;
   assertScopeForHost: (host: string, opts?: { allowScopeUnknown?: boolean }) => void;
   isScopeUnknown?: () => boolean;
   requireScopeKnownOrConfirmed?: (ctx: any, toolName: string, hosts: string[]) => Promise<boolean>;
@@ -37,37 +39,14 @@ export interface BrowserToolDeps {
   truncateText: (text: string, maxChars?: number) => string;
 }
 
-const PRIVATE_CIDRS = [
-  "0.0.0.0/8",
-  "10.0.0.0/8",
-  "127.0.0.0/8",
-  "169.254.0.0/16",
-  "172.16.0.0/12",
-  "192.168.0.0/16",
-] as const;
-
-function isPrivateOrRestrictedHost(host: string): boolean {
-  const h = normalizeHost(host);
-  if (!h) return true;
-  if (isLoopbackHost(h) || h.endsWith(".localhost")) return true;
-  if (isIp(h)) {
-    return PRIVATE_CIDRS.some((cidr) => isIpInCidr(h, cidr));
-  }
-  const clean = h.toLowerCase().split("%")[0] ?? h.toLowerCase();
-  if (clean === "::" || clean === "::1") return true;
-  if (clean.startsWith("::ffff:")) {
-    const tail = clean.slice(7);
-    if (isIp(tail)) return PRIVATE_CIDRS.some((cidr) => isIpInCidr(tail, cidr));
-  }
-  if (/^f[cd][0-9a-f]{2}:/i.test(clean) || /^fe[89ab][0-9a-f]:/i.test(clean)) return true;
-  return false;
-}
-
-function assertBrowserNavigationUrl(
+async function assertBrowserNavigationUrl(
   rawUrl: string,
   scope: Scope | null | undefined,
   assertScopeForHost: (host: string) => void,
-): string {
+  ctx?: any,
+  resolver?: HostAddressResolver,
+  timeoutMs?: number,
+): Promise<string> {
   const trimmed = (rawUrl || "").trim();
   if (!trimmed) {
     throw new Error("url is required for action=navigate");
@@ -93,21 +72,42 @@ function assertBrowserNavigationUrl(
     if (verdict.verdict === "out_of_scope") {
       throw new Error(`BLOCKED: ${verdict.message}`);
     }
-    if (isPrivateOrRestrictedHost(host) && verdict.verdict !== "in_scope") {
-      throw new Error(`BLOCKED: Private/loopback/metadata host "${host}" is not explicitly in-scope.`);
-    }
     if (scope.mode === "strict" && verdict.verdict !== "in_scope") {
       throw new Error(`BLOCKED (strict scope): ${verdict.message}`);
     }
-  } else if (isPrivateOrRestrictedHost(host)) {
-    throw new Error(`BLOCKED: Private/loopback/metadata host "${host}" requires explicit engagement scope.`);
+    // Shared literal + resolved-address check: an in-scope hostname that
+    // resolves to a private/metadata address is refused unless that address
+    // is itself explicitly listed in-scope by IP/CIDR. The control-plane
+    // browser guard enforces the same rule for Documents and subresources,
+    // so browser navigations hard-block here instead of prompting.
+    const assessment = await assessPrivateHost(host, scope, resolver, { timeoutMs });
+    if (assessment.requiresOperatorConfirmation) {
+      throw new Error(
+        `BLOCKED: ${assessment.reason}. Add the host/IP/CIDR to engagement in-scope to allow browser access.`,
+      );
+    }
+  } else {
+    // Standalone (no engagement scope): prompt when an operator UI exists,
+    // otherwise warn and allow rather than crash local workflows.
+    const assessment = await assessPrivateHost(host, null, resolver, { timeoutMs });
+    if (assessment.requiresOperatorConfirmation) {
+      if (ctx?.hasUI && typeof ctx.ui?.confirm === "function") {
+        const ok = await ctx.ui.confirm(
+          "Private/Restricted Browser Target",
+          `riftor_browser would navigate to "${host}".\n${assessment.reason}\n\nAllow anyway?`,
+        );
+        if (!ok) throw new Error(`BLOCKED: ${assessment.reason}`);
+      } else if (typeof ctx?.ui?.notify === "function") {
+        ctx.ui.notify(`Warning: riftor_browser navigating to restricted host "${host}" (${assessment.reason})`, "warning");
+      }
+    }
   }
 
   return trimmed;
 }
 
 export function registerBrowserTool(deps: BrowserToolDeps): void {
-  const { pi, client, nonce, refreshSnapshot, getScope, assertScopeForHost, isScopeUnknown, requireScopeKnownOrConfirmed, wrapUntrusted, truncateText } = deps;
+  const { pi, client, nonce, refreshSnapshot, getScope, resolveHostAddresses, hostResolveTimeoutMs, assertScopeForHost, isScopeUnknown, requireScopeKnownOrConfirmed, wrapUntrusted, truncateText } = deps;
 
   pi.registerTool({
     name: "riftor_browser",
@@ -172,8 +172,13 @@ export function registerBrowserTool(deps: BrowserToolDeps): void {
             }
           }
         }
-        payload.url = assertBrowserNavigationUrl(String(params.url ?? ""), scope, (host) =>
-          assertScopeForHost(host, { allowScopeUnknown }),
+        payload.url = await assertBrowserNavigationUrl(
+          String(params.url ?? ""),
+          scope,
+          (host) => assertScopeForHost(host, { allowScopeUnknown }),
+          ctx,
+          resolveHostAddresses,
+          hostResolveTimeoutMs,
         );
       } else {
         if (params.url !== undefined) payload.url = params.url;

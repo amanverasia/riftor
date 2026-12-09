@@ -26,7 +26,7 @@ import {
   type BrowserManagerOptions,
 } from "./browserManager.ts";
 import { BrowserProfileStore, validateProfileName } from "./browserProfiles.ts";
-import { evaluateBrowserRequestScope } from "./scopeGuard.ts";
+import { evaluateBrowserRequestScopeAsync } from "./scopeGuard.ts";
 
 export class BrowserHttpError extends Error {
   constructor(
@@ -751,7 +751,7 @@ export class BrowserHub {
     if (action === "navigate") {
       if (!body.url?.trim()) throw new BrowserHttpError(400, "url is required for navigate");
       const targetUrl = body.url.trim();
-      const scopeCheck = evaluateBrowserRequestScope(eng.scope, targetUrl, "Document");
+      const scopeCheck = await evaluateBrowserRequestScopeAsync(eng.scope, targetUrl, "Document");
       if (!scopeCheck.allowed) {
         throw new BrowserHttpError(403, scopeCheck.reason || `Blocked navigation to "${targetUrl}"`);
       }
