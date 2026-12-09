@@ -315,8 +315,8 @@ interface CftMetadataPayload {
 
 /**
  * Downloads and installs official Chrome for Testing `chrome-headless-shell` into `<runtimeDir>`.
- * Only invoked on explicit operator/admin request (`POST /api/browser/install`) or approved
- * `"browser_install"` ApprovalRequest — never automatically at startup.
+ * Only invoked on explicit operator/admin request (`POST /api/browser/install`), an approved
+ * `"browser_install"` ApprovalRequest, or `riftor browser install` — never automatically at startup.
  */
 export async function installManagedChromium(
   runtimeDir: string,

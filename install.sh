@@ -239,8 +239,9 @@ choose_profile() {
     printf 'Profile [1]: '
     answer=""
     if ! IFS= read -r answer </dev/tty; then
+      # EOF: use a final unterminated answer if there is one.
       printf '\n'
-      return
+      [ -n "${answer}" ] || return
     fi
     case "${answer}" in
       ""|1|m|M|minimal) PROFILE="minimal"; return ;;
@@ -418,9 +419,10 @@ if [ "${PROFILE}" = "full" ]; then
   step 4 "Setting up the Riftor Browser"
   # Releases before `riftor browser` fall back to the on-demand install
   # Mission Control already offers, so a missing subcommand is not fatal.
-  if "${WRAPPER_PATH}" help 2>/dev/null | grep -q 'riftor browser install'; then
-    if ! "${WRAPPER_PATH}" browser install; then
-      BROWSER_NOTE="Chromium setup did not finish. Retry with: riftor browser install"
+  # stdin is /dev/null: under `curl | sh` it is the rest of this script.
+  if "${WRAPPER_PATH}" help </dev/null 2>/dev/null | grep -q 'riftor browser install'; then
+    if ! "${WRAPPER_PATH}" browser install </dev/null; then
+      BROWSER_NOTE="Chromium was not set up (see the error above). Riftor will offer to download it the first time an agent uses the browser, or run: riftor browser install"
     fi
   else
     BROWSER_NOTE="This release cannot pre-install Chromium. Riftor will offer to download it the first time an agent uses the browser."

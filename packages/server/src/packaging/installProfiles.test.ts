@@ -172,7 +172,7 @@ test("install.sh --full keeps the install when Chromium setup fails", async () =
   expect(res.exitCode).toBe(0);
   expect(res.calls).toContain("browser install");
   expect(res.stdout).toContain("Riftor installed successfully!");
-  expect(res.stdout).toContain("Retry with: riftor browser install");
+  expect(res.stdout).toContain("Chromium was not set up");
   expect(existsSync(join(res.root, "share/riftor/riftor"))).toBe(true);
 });
 
