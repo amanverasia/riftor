@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BrowserFramePayload, BrowserInstallProgress, Scope } from "@riftor/contracts";
@@ -247,6 +248,8 @@ function createMockCdpServer() {
   const disposedContexts: string[] = [];
   const setCookiesCalls: Array<Record<string, unknown>> = [];
   const storageOps: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+  const createContextParams: Array<Record<string, unknown>> = [];
+  const failNext = { createBrowserContext: false };
   let ctxCounter = 0;
   let targetCounter = 0;
   let sessionCounter = 0;
@@ -269,6 +272,12 @@ function createMockCdpServer() {
         };
 
         if (msg.method === "Target.createBrowserContext") {
+          createContextParams.push(msg.params ?? {});
+          if (failNext.createBrowserContext) {
+            failNext.createBrowserContext = false;
+            ws.send(JSON.stringify({ id: msg.id, error: { code: -32000, message: "mock createBrowserContext failure" } }));
+            return;
+          }
           const browserContextId = `bc_${++ctxCounter}`;
           createdContexts.push(browserContextId);
           ws.send(JSON.stringify({ id: msg.id, result: { browserContextId } }));
@@ -415,6 +424,8 @@ function createMockCdpServer() {
     disposedContexts,
     setCookiesCalls,
     storageOps,
+    createContextParams,
+    failNext,
     emitPausedRequest(sessionId: string, requestId: string, url: string, resourceType: string) {
       server.publish("all", "");
       void sessionId;
@@ -790,5 +801,128 @@ describe("BrowserManager", () => {
       "Storage.clearCookies",
       "Runtime.evaluate:localStorageClear",
     ]);
+  });
+
+  test("pins every context through its own loopback proxy and closes it on every teardown path", async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), "riftor-bm-pinning-"));
+    mockCdp = createMockCdpServer();
+    const exitListeners: Array<() => void> = [];
+    const proxies: Array<{ url: string; closed: number; scope: () => Scope }> = [];
+
+    mgr = new BrowserManager({
+      machineId: "mch_local",
+      runtimeDir: join(tmpDir, "runtime"),
+      idleTimeoutMs: 60_000,
+      resolveHostAddresses: async () => [],
+      discoverRuntime: () => ({
+        found: true,
+        source: "managed",
+        executablePath: "/mock/chrome-headless-shell",
+        canInstall: true,
+      }),
+      launchProcess: async () => ({
+        wsUrl: mockCdp!.wsUrl,
+        kill: () => {
+          for (const cb of exitListeners.splice(0)) cb();
+        },
+        onExit: (cb) => exitListeners.push(cb),
+      }),
+      startPinningProxy: async (opts) => {
+        const record = { url: `http://127.0.0.1:${40000 + proxies.length}`, closed: 0, scope: opts.getScope };
+        proxies.push(record);
+        return {
+          port: 40000 + proxies.length - 1,
+          url: record.url,
+          close: () => {
+            record.closed += 1;
+          },
+        };
+      },
+    });
+
+    // 1. Normal open -> closeContext.
+    const ctx1 = await mgr.openContext({ engagementId: "eng_1", scope: TEST_SCOPE, kind: "interactive", label: "A" });
+    expect(mockCdp.createContextParams[0]).toEqual({
+      disposeOnDetach: true,
+      proxyServer: proxies[0]!.url,
+      proxyBypassList: "<-loopback>",
+    });
+    // Scope updates reach the proxy through its getter.
+    const updatedScope: Scope = { ...TEST_SCOPE, outOfScope: ["app.acme.test"] };
+    mgr.updateEngagementScope("eng_1", updatedScope);
+    expect(proxies[0]!.scope()).toEqual(updatedScope);
+    expect(proxies[0]!.closed).toBe(0);
+    await mgr.closeContext(ctx1.contextId);
+    expect(proxies[0]!.closed).toBe(1);
+
+    // 2. Target.createBrowserContext failure closes the freshly started proxy.
+    mockCdp.failNext.createBrowserContext = true;
+    await expect(
+      mgr.openContext({ engagementId: "eng_1", scope: TEST_SCOPE, kind: "interactive", label: "B" }),
+    ).rejects.toThrow("mock createBrowserContext failure");
+    expect(proxies[1]!.closed).toBe(1);
+
+    // 3. Each context gets its own proxy; browser process exit closes all of them.
+    await mgr.openContext({ engagementId: "eng_1", scope: TEST_SCOPE, kind: "interactive", label: "C" });
+    await mgr.openContext({ engagementId: "eng_2", scope: TEST_SCOPE, kind: "interactive", label: "D" });
+    expect(new Set(mockCdp.createContextParams.slice(2).map((p) => p.proxyServer)).size).toBe(2);
+    expect(proxies[2]!.closed).toBe(0);
+    expect(proxies[3]!.closed).toBe(0);
+    for (const cb of exitListeners.splice(0)) cb();
+    expect(proxies[2]!.closed).toBe(1);
+    expect(proxies[3]!.closed).toBe(1);
+
+    // 4. shutdown() closes proxies of live contexts.
+    await mgr.openContext({ engagementId: "eng_1", scope: TEST_SCOPE, kind: "interactive", label: "E" });
+    await mgr.shutdown();
+    expect(proxies[4]!.closed).toBe(1);
+  });
+
+  test("uses the real pinning proxy by default and stops it when the context closes", async () => {
+    tmpDir = mkdtempSync(join(tmpdir(), "riftor-bm-pinning-real-"));
+    mockCdp = createMockCdpServer();
+    const exitListeners: Array<() => void> = [];
+    mgr = new BrowserManager({
+      machineId: "mch_local",
+      runtimeDir: join(tmpDir, "runtime"),
+      resolveHostAddresses: async () => [],
+      discoverRuntime: () => ({
+        found: true,
+        source: "managed",
+        executablePath: "/mock/chrome-headless-shell",
+        canInstall: true,
+      }),
+      launchProcess: async () => ({
+        wsUrl: mockCdp!.wsUrl,
+        kill: () => {
+          for (const cb of exitListeners.splice(0)) cb();
+        },
+        onExit: (cb) => exitListeners.push(cb),
+      }),
+    });
+    const ctx = await mgr.openContext({ engagementId: "eng_1", scope: TEST_SCOPE, kind: "interactive", label: "Real" });
+    const proxyServer = String(mockCdp.createContextParams[0]?.proxyServer ?? "");
+    expect(proxyServer).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(mockCdp.createContextParams[0]?.proxyBypassList).toBe("<-loopback>");
+    const port = Number(new URL(proxyServer).port);
+
+    const canConnect = () =>
+      new Promise<boolean>((resolve) => {
+        const s = connect({ host: "127.0.0.1", port });
+        s.on("connect", () => {
+          s.destroy();
+          resolve(true);
+        });
+        s.on("error", () => resolve(false));
+      });
+    expect(await canConnect()).toBe(true);
+    await mgr.closeContext(ctx.contextId);
+    expect(await canConnect()).toBe(false);
+  });
+
+  test("launch args disable QUIC and non-proxied WebRTC UDP so traffic cannot bypass the pinning proxy", () => {
+    const args = buildBrowserLaunchArgs("/bin/chrome", "/tmp/ud", {}, () => 1000);
+    expect(args).toContain("--disable-quic");
+    expect(args).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
   });
 });

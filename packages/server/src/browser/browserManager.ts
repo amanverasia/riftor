@@ -30,6 +30,7 @@ import {
   scrubUrlCredentials,
   type BrowserScopeDecision,
 } from "./scopeGuard.ts";
+import { startPinningProxy, type PinningProxy, type PinningProxyOptions } from "./pinningProxy.ts";
 
 export class BrowserNotInstalledError extends Error {
   readonly code = "BROWSER_NOT_INSTALLED";
@@ -78,9 +79,18 @@ export interface BrowserManagerOptions {
     env: Record<string, string>;
   }) => Promise<LaunchedBrowserProcess>;
   connectCdp?: (wsUrl: string) => Promise<CdpClient>;
-  /** DNS resolver for restricted-address (rebinding) checks; defaults to system DNS. */
+  /**
+   * DNS resolver for restricted-address (rebinding) checks; defaults to system
+   * DNS. Used by both the Fetch pre-flight check and the per-context pinning
+   * proxy that Chromium dials through.
+   */
   resolveHostAddresses?: HostAddressResolver;
+  /** Bound on the fail-open Fetch pre-flight DNS check (default 500ms). */
   hostResolveTimeoutMs?: number;
+  /** Bound on the fail-closed pinning-proxy DNS resolution (default 3000ms). */
+  proxyResolveTimeoutMs?: number;
+  /** Injectable pinning-proxy factory (tests). Defaults to {@link startPinningProxy}. */
+  startPinningProxy?: (opts: PinningProxyOptions) => Promise<PinningProxy>;
 }
 
 const ALLOWLISTED_BROWSER_ENV_KEYS = [
@@ -148,6 +158,10 @@ export function buildBrowserLaunchArgs(
     "--disable-default-apps",
     "--disable-extensions",
     "--disable-sync",
+    // Every context is pinned through a local HTTP proxy (see pinningProxy.ts).
+    // QUIC and non-proxied WebRTC UDP would bypass it, so disable both.
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--metrics-recording-only",
     "--no-first-run",
     "--no-default-browser-check",
@@ -291,6 +305,8 @@ interface InternalContext {
   streamTimer?: ReturnType<typeof setInterval>;
   captureInFlight: boolean;
   unsubscribers: Array<() => void>;
+  /** Dial-time pinning proxy Chromium uses for every connection in this context. */
+  pinningProxy: PinningProxy;
 }
 
 const KEY_CODE_MAP: Record<string, { key: string; code: string; windowsVirtualKeyCode: number; text?: string }> = {
@@ -589,6 +605,7 @@ export class BrowserManager {
     for (const ctx of closedContexts) {
       this.stopStreamTimer(ctx);
       for (const unsub of ctx.unsubscribers) unsub();
+      ctx.pinningProxy.close();
       this.opts.onContextClosed?.({
         contextId: ctx.contextId,
         engagementId: ctx.engagementId,
@@ -645,10 +662,31 @@ export class BrowserManager {
     const cdp = await this.ensureWarmProcess();
     const contextId = input.contextId || `bctx_${randomUUID().slice(0, 8)}`;
 
-    const createdCtx = await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {
-      disposeOnDetach: true,
+    // Dial-time pinning: Chromium sends every request in this context through
+    // a local proxy that resolves the host once, vets every address, and dials
+    // only a vetted IP, so DNS rebinding between check and connect cannot reach
+    // a restricted address. "<-loopback>" removes Chromium's implicit
+    // localhost/127.0.0.1 proxy bypass so loopback targets are vetted too.
+    let ctxRef: InternalContext | undefined;
+    const pinningProxy = await (this.opts.startPinningProxy ?? startPinningProxy)({
+      getScope: () => ctxRef?.scope ?? input.scope,
+      resolver: this.opts.resolveHostAddresses,
+      resolveTimeoutMs: this.opts.proxyResolveTimeoutMs,
     });
-    const browserContextId = createdCtx.browserContextId;
+
+    let browserContextId: string;
+    try {
+      const createdCtx = await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {
+        disposeOnDetach: true,
+        proxyServer: pinningProxy.url,
+        proxyBypassList: "<-loopback>",
+      });
+      browserContextId = createdCtx.browserContextId;
+    } catch (err) {
+      pinningProxy.close();
+      this.scheduleIdleShutdown();
+      throw err;
+    }
 
     let targetId = "";
     let cdpSessionId = "";
@@ -689,6 +727,7 @@ export class BrowserManager {
         await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
       }
       await cdp.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {});
+      pinningProxy.close();
       this.scheduleIdleShutdown();
       throw err;
     }
@@ -720,13 +759,20 @@ export class BrowserManager {
       streamLeaseUntil: 0,
       captureInFlight: false,
       unsubscribers: [],
+      pinningProxy,
     };
+    ctxRef = ctx;
 
     this.attachSessionListeners(cdp, ctx);
     this.contexts.set(contextId, ctx);
 
     if (input.storageState) {
-      await this.applyStorageStateInternal(ctx, input.storageState, input.profileName);
+      try {
+        await this.applyStorageStateInternal(ctx, input.storageState, input.profileName);
+      } catch (err) {
+        await this.closeContext(contextId).catch(() => {});
+        throw err;
+      }
     }
 
     if (input.initialUrl && input.initialUrl !== "about:blank") {
@@ -1543,6 +1589,7 @@ export class BrowserManager {
     this.stopStreamTimer(ctx);
     for (const unsub of ctx.unsubscribers) unsub();
     this.cdp?.removeSessionListeners(ctx.cdpSessionId);
+    ctx.pinningProxy.close();
 
     if (this.cdp?.isOpen()) {
       await this.cdp.send("Target.closeTarget", { targetId: ctx.targetId }).catch(() => {});
