@@ -134,10 +134,18 @@ export function evaluateBrowserRequestScope(
  * against the restricted ranges. A resolved private/metadata address blocks
  * the request unless that address itself is explicitly listed in-scope by
  * exact IP/CIDR, so an in-scope hostname that rebinds to 127.0.0.1 or
- * 169.254.169.254 cannot reach local services. Resolution failures fail open
- * for the resolved dimension (the literal check still applies); Chromium
- * performs its own resolution, so this is a pre-flight guard rather than
- * dial-time pinning.
+ * 169.254.169.254 cannot reach local services.
+ *
+ * In the managed browser this is the **pre-flight** check run from the CDP
+ * `Fetch.requestPaused` handler: it adds resource-type-aware rules (strict-mode
+ * Document navigation) and produces operator-visible blocked-request logging.
+ * It is not the enforcement point for DNS: every browser context dials through
+ * a per-context pinning proxy (`pinningProxy.ts`) that resolves the host once,
+ * vets every address with the same rules, and connects only to a vetted IP,
+ * so a rebinding answer handed to Chromium after this check can never be
+ * dialed. Resolution failures/timeouts therefore fail open here (the literal
+ * check still applies) to avoid spurious blocks from the short pre-flight
+ * timeout; the proxy fails closed on the same condition.
  */
 export async function evaluateBrowserRequestScopeAsync(
   scope: Scope,
