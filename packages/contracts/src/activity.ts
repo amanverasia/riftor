@@ -12,6 +12,7 @@ export type ActivityType =
   | "finding.created"
   | "finding.reviewed"
   | "finding.status"
+  | "finding.deleted"
   | "evidence.captured";
 
 export const ACTIVITY_TYPES: readonly ActivityType[] = [
@@ -27,6 +28,7 @@ export const ACTIVITY_TYPES: readonly ActivityType[] = [
   "finding.created",
   "finding.reviewed",
   "finding.status",
+  "finding.deleted",
   "evidence.captured",
 ];
 

@@ -1,4 +1,4 @@
-import type { ActivityEvent } from "./activity.ts";
+import type { ActivityActorKind, ActivityEvent } from "./activity.ts";
 import type { ApprovalRequest } from "./approval.ts";
 import type { BrowserContextSummary, BrowserRuntimeStatus } from "./browser.ts";
 import type {
@@ -70,7 +70,16 @@ export type ServerWsEvent =
   | { type: "approval.created"; approval: ApprovalRequest }
   | { type: "approval.resolved"; approval: ApprovalRequest }
   | { type: "finding.upserted"; finding: Finding }
-  | { type: "finding.deleted"; engagementId: string; findingId: string }
+  | {
+      type: "finding.deleted";
+      engagementId: string;
+      findingId: string;
+      /** Snapshot taken before the row is deleted, for the activity timeline. */
+      finding?: Pick<Finding, "number" | "title" | "severity" | "reviewState" | "createdBySessionId">;
+      actor?: string;
+      actorKind?: ActivityActorKind;
+      sessionId?: string;
+    }
   | { type: "asset.upserted"; asset: Asset }
   | { type: "exploration.upserted"; node: ExplorationNode }
   | { type: "methodology.updated"; item: MethodologyItem }

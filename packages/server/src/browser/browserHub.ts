@@ -19,6 +19,7 @@ import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { SessionTokenContext } from "../runtime/sessionManager.ts";
+import { sessionFindingWriteError } from "../security/sessionAuthority.ts";
 import {
   BrowserManager,
   BrowserNotInstalledError,
@@ -491,12 +492,18 @@ export class BrowserHub {
     createdBySessionId?: string;
   }): Promise<Evidence> {
     const ctx = this.requireContextForEngagement(input.engagementId, input.contextId);
-    if (input.findingId) {
+    const checkFinding = () => {
+      if (!input.findingId) return;
       const finding = this.stores.getFinding(input.findingId, input.engagementId);
       if (!finding) {
         throw new BrowserHttpError(404, `Finding not found in engagement: ${input.findingId}`);
       }
-    }
+      if (input.source === "agent" && input.createdBySessionId) {
+        const error = sessionFindingWriteError(this.stores, input.engagementId, input.createdBySessionId, finding);
+        if (error) throw new BrowserHttpError(403, error);
+      }
+    };
+    checkFinding();
 
     const format = input.format === "png" ? "png" : "jpeg";
     const shot = await this.dispatchMachineRpc<{
@@ -512,6 +519,7 @@ export class BrowserHub {
       quality: format === "jpeg" ? 80 : undefined,
     });
 
+    checkFinding();
     const bytes = Buffer.from(shot.base64, "base64");
     const ext = format === "png" ? "png" : "jpg";
     const filename = `browser-${ctx.contextId}-${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`;
@@ -558,11 +566,7 @@ export class BrowserHub {
 
     this.wsHub.broadcast({ type: "evidence.created", evidence });
     if (input.findingId) {
-      const reopened =
-        input.source === "agent"
-          ? this.stores.reopenFindingReview(input.findingId, input.engagementId)
-          : null;
-      const updatedFinding = reopened ?? this.stores.getFinding(input.findingId, input.engagementId);
+      const updatedFinding = this.stores.getFinding(input.findingId, input.engagementId);
       if (updatedFinding) {
         this.wsHub.broadcast({ type: "finding.upserted", finding: updatedFinding });
       }

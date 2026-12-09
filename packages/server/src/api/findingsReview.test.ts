@@ -172,9 +172,12 @@ describe("Finding human review workflow", () => {
         }),
       },
     );
-    expect(forgedAttributionResponse.status).toBe(200);
-    const forgedAttribution = ((await forgedAttributionResponse.json()) as { finding: Finding }).finding;
-    expect(forgedAttribution.status).toBe("fixed");
+    // #137: a session token may not modify an approved, operator-created finding at
+    // all, so the forged attribution/status PATCH is rejected outright and the
+    // stored finding (including its human attribution) is unchanged.
+    expect(forgedAttributionResponse.status).toBe(403);
+    const forgedAttribution = srv.stores.getFinding(reviewedByHuman.id, engagementId)!;
+    expect(forgedAttribution.status).toBe(reviewedByHuman.status);
     expect(forgedAttribution.reviewState).toBe("approved");
     expect(forgedAttribution.reviewedBy).toBe("Review Operator");
     expect(forgedAttribution.reviewedAt).toBe(reviewedByHuman.reviewedAt);
@@ -275,7 +278,7 @@ describe("Finding human review workflow", () => {
     expect(fixed.reviewedAt).toBe(reviewed.reviewedAt);
   });
 
-  test("sends an approved finding back to review when a session changes its content", async () => {
+  test("preserves approved and operator-created findings against session edits and evidence links", async () => {
     const patch = (findingId: string, token: string, body: Record<string, unknown>) =>
       api(`/api/engagements/${engagementId}/findings/${findingId}`, token, {
         method: "PATCH",
@@ -288,18 +291,20 @@ describe("Finding human review workflow", () => {
     });
     expect(approved.reviewState).toBe("approved");
 
+    // #137: session tokens may not modify approved findings at all (previously a
+    // session PATCH could rewrite an approved finding and send it back to review).
     const sameValue = await patch(approved.id, sessionToken, { severity: "medium", tags: ["retested"] });
-    expect(sameValue.status).toBe(200);
-    expect(((await sameValue.json()) as { finding: Finding }).finding.reviewState).toBe("approved");
+    expect(sameValue.status).toBe(403);
+    const afterSameValue = srv.stores.getFinding(approved.id, engagementId)!;
+    expect(afterSameValue.reviewState).toBe("approved");
+    expect(afterSameValue.tags).toEqual([]);
 
     const edited = await patch(approved.id, sessionToken, { severity: "critical", description: "Agent rewrite" });
-    expect(edited.status).toBe(200);
-    const reopened = ((await edited.json()) as { finding: Finding }).finding;
-    expect(reopened.severity).toBe("critical");
-    expect(reopened.reviewState).toBe("needs_review");
-    expect(reopened.reviewedBy).toBeUndefined();
-    expect(reopened.reviewedAt).toBeUndefined();
-    expect(reopened.reviewRationale).toBeUndefined();
+    expect(edited.status).toBe(403);
+    const afterEdit = srv.stores.getFinding(approved.id, engagementId)!;
+    expect(afterEdit.severity).toBe("medium");
+    expect(afterEdit.reviewState).toBe("approved");
+    expect(afterEdit.reviewedBy).toBe("Review Operator");
 
     const humanApproved = await createFinding(operatorToken, { title: "Human edit target" });
     const humanEdit = await patch(humanApproved.id, operatorToken, { severity: "high" });
@@ -307,17 +312,20 @@ describe("Finding human review workflow", () => {
 
     const rejected = await createFinding(operatorToken, { title: "Rejected target", reviewState: "rejected" });
     const rejectedEdit = await patch(rejected.id, sessionToken, { description: "Agent retry" });
-    expect(((await rejectedEdit.json()) as { finding: Finding }).finding.reviewState).toBe("rejected");
+    expect(rejectedEdit.status).toBe(403);
+    const afterRejectedEdit = srv.stores.getFinding(rejected.id, engagementId)!;
+    expect(afterRejectedEdit.reviewState).toBe("rejected");
+    expect(afterRejectedEdit.description).toBe("");
 
     const evidenceTarget = await createFinding(operatorToken, { title: "Evidence target" });
     const evidence = await api(`/api/engagements/${engagementId}/evidence`, sessionToken, {
       method: "POST",
       body: JSON.stringify({ kind: "command_output", title: "Agent follow-up receipt", findingId: evidenceTarget.id, content: "fixture" }),
     });
-    expect(evidence.status).toBe(201);
+    expect(evidence.status).toBe(403);
     const afterEvidence = srv.stores.getFinding(evidenceTarget.id, engagementId)!;
-    expect(afterEvidence.reviewState).toBe("needs_review");
-    expect(afterEvidence.evidenceIds.length).toBe(1);
+    expect(afterEvidence.reviewState).toBe("approved");
+    expect(afterEvidence.evidenceIds).toEqual([]);
   });
 
   test("records session evidence as agent evidence and drops stale rationales", async () => {
