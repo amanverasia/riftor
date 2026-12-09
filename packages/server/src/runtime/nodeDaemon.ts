@@ -689,7 +689,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
             name: nodeName,
             capabilities,
             activeSessionIds: [...liveSessions.keys()],
-            nodeVersion: "1.7.1",
+            nodeVersion: "1.7.2",
           },
         });
         // Replay control/state frames produced while the socket was down.
