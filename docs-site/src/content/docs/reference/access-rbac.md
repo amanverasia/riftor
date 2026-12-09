@@ -14,7 +14,9 @@ Every API, WebSocket and MCP request needs a token, except `GET /api/health` and
 | **Node join token** (`rfn_...`) | `riftor node token create` | Lets a machine run `riftor node join`. Does not call the API. |
 | **Session token** | Created automatically per session | Scoped to one session. See [below](#session-tokens). |
 
-Only a SHA-256 digest of each access and node token is stored. The raw token is shown once, when you create it. Tokens can be revoked at any time.
+Only a SHA-256 digest of each access and node token is stored. The raw token is shown once, when you create it. Tokens can be revoked at any time. Revoking an access token closes its open Mission Control WebSockets. An expired token stops receiving broadcasts immediately. Idle connections close on the next expiry check, which runs every 60 seconds.
+
+Resolving an approval that has already been decided or expired returns HTTP `409 Conflict` and preserves the recorded decision.
 
 ## Roles
 
