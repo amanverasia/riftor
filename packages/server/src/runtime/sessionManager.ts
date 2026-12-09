@@ -29,9 +29,8 @@ import { parseSessionStats } from "./sessionStats.ts";
 import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
 
 /**
- * Typed error raised when an approval decision cannot be delivered to its
- * target agent runtime, distinguishing retryable transport drops (`503`)
- * from permanent runtime exits (`409`).
+ * Typed error for approval conflicts and delivery failures. Transport drops
+ * can be retried (`503`), while resolved approvals and runtime exits return `409`.
  */
 export class ApprovalDeliveryError extends Error {
   readonly statusCode: 409 | 503;
@@ -48,6 +47,14 @@ export class ApprovalDeliveryError extends Error {
     this.retryable = opts.retryable;
     this.approval = opts.approval;
   }
+}
+
+function approvalAlreadyResolved(approval: ApprovalRequest | null, id: string): ApprovalDeliveryError {
+  return new ApprovalDeliveryError(`Approval already resolved: ${id}`, {
+    statusCode: 409,
+    retryable: false,
+    approval: approval ?? undefined,
+  });
 }
 
 export interface SessionTokenContext {
@@ -1370,7 +1377,7 @@ export class SessionManager {
   ): ApprovalRequest {
     const existing = this.stores.getApproval(approvalId);
     if (!existing) throw new Error(`Approval not found: ${approvalId}`);
-    if (existing.status !== "pending") return existing;
+    if (existing.status !== "pending") throw approvalAlreadyResolved(existing, approvalId);
 
     const rt = this.runtimes.get(existing.sessionId);
     const rpcReqId = existing.rpcRequestId || this.pendingUiToApproval.get(approvalId);
@@ -1382,6 +1389,15 @@ export class SessionManager {
     if (needsRuntimeDispatch) {
       this.dispatchApprovalToRuntime(existing, rpcReqId!, decision, rt);
     }
+
+    const resolved = this.stores.resolveApproval(
+      approvalId,
+      decision.approved ? "approved" : "denied",
+      decision.note,
+      decision.value,
+      decision.resolvedBy,
+    );
+    if (!resolved) throw approvalAlreadyResolved(this.stores.getApproval(approvalId), approvalId);
 
     if (decision.approved && decision.allowHostForEngagement) {
       const rawHost = typeof existing.details?.host === "string" ? existing.details.host.trim() : "";
@@ -1405,13 +1421,6 @@ export class SessionManager {
       }
     }
 
-    const resolved = this.stores.resolveApproval(
-      approvalId,
-      decision.approved ? "approved" : "denied",
-      decision.note,
-      decision.value,
-      decision.resolvedBy,
-    )!;
     this.wsHub.broadcast({ type: "approval.resolved", approval: resolved });
 
     if (existing.kind === "browser_install") {

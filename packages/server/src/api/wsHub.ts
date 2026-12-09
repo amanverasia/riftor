@@ -3,7 +3,7 @@ import type { ServerWebSocket } from "bun";
 import { redactWsEventForViewer } from "../security/viewerRedaction.ts";
 
 export type ServerWsData =
-  | { kind: "ui"; principal: AuthPrincipal }
+  | { kind: "ui"; principal: AuthPrincipal; tokenKind: "master" | "access"; tokenId?: string; expiresAt?: number }
   | { kind: "node"; tokenId: string; label: string; machineId?: string };
 
 export type WsClientData = ServerWsData;
@@ -94,6 +94,34 @@ export class WsHub {
     this.clients.delete(ws);
   }
 
+  private closeClient(ws: ServerWebSocket<WsClientData>, reason: string): void {
+    this.clients.delete(ws);
+    try {
+      ws.close(4001, reason);
+    } catch {
+      // The transport may already be closed.
+    }
+  }
+
+  closeByTokenId(tokenId: string): void {
+    for (const ws of this.clients) {
+      if (ws.data.kind === "ui" && ws.data.tokenKind === "access" && ws.data.tokenId === tokenId) {
+        this.closeClient(ws, "Access token revoked");
+      }
+    }
+  }
+
+  private closeIfExpired(ws: ServerWebSocket<WsClientData>, now: number): boolean {
+    const expiresAt = ws.data.kind === "ui" ? ws.data.expiresAt : undefined;
+    if (expiresAt === undefined || expiresAt > now) return false;
+    this.closeClient(ws, "Access token expired");
+    return true;
+  }
+
+  closeExpired(now = Date.now()): void {
+    for (const ws of this.clients) this.closeIfExpired(ws, now);
+  }
+
   broadcast(event: ServerWsEvent): void {
     const payload = JSON.stringify(event);
     // Viewer sockets get a redacted copy (evidence, transcripts, findings, …);
@@ -105,7 +133,9 @@ export class WsHub {
       return viewerPayload;
     };
     const { engagementId: targetEng, sessionScoped } = this.engagementFor(event);
+    const nowMs = Date.now();
     for (const ws of this.clients) {
+      if (this.closeIfExpired(ws, nowMs)) continue;
       const principal = ws.data?.kind === "ui" ? ws.data.principal : undefined;
       const scopedEng = principal?.engagementId;
       if (scopedEng && targetEng && scopedEng !== targetEng) {
