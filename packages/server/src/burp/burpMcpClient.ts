@@ -1,4 +1,4 @@
-import { isIp } from "@riftor/contracts";
+import { isAmbiguousIpLiteral, isIp, isIpv6, isPlausibleHost, normalizeHost } from "@riftor/contracts";
 
 /**
  * Client for a Burp Suite MCP server (PortSwigger's "Burp MCP Server" extension).
@@ -392,15 +392,44 @@ export function parseSseMessages(text: string): JsonRpcResponse[] {
  * Extract all network destinations referenced anywhere inside Burp tool arguments
  * so scope can be enforced before any call leaves the control plane.
  */
-export function burpCallTargets(args: Record<string, unknown>): string[] {
+export function inspectBurpCallArguments(args: Record<string, unknown>): {
+  targets: string[];
+  hasDestination: boolean;
+  hasMalformedDestination: boolean;
+} {
   const out: string[] = [];
   const seen = new WeakSet<object>();
+  let hasDestination = false;
+  let hasMalformedDestination = false;
+  const pending: Array<{ value: unknown; key?: string }> = [{ value: args }];
 
-  const visit = (value: unknown, depth: number) => {
-    if (depth > 8 || value == null) return;
+  const recordDestination = (value: string) => {
+    const host = parseBurpDestination(value);
+    if (host) {
+      out.push(host);
+      hasDestination = true;
+    } else {
+      hasMalformedDestination = true;
+    }
+  };
+
+  while (pending.length) {
+    const { value, key } = pending.pop()!;
+    const destination = key !== undefined && BURP_DESTINATION_KEYS.has(key);
     if (typeof value === "string") {
+      if (destination) recordDestination(value);
+      const requestTarget = key && BURP_RAW_REQUEST_KEYS.has(key)
+        ? value.match(/^[A-Z]+[ \t]+(\S+)[ \t]+HTTP\/\d(?:\.\d)?\r?\n/)?.[1]
+        : undefined;
+      if (requestTarget) {
+        if (/^https?:\/\//i.test(requestTarget)) recordDestination(requestTarget);
+        const headers = value.split(/\r?\n\r?\n/, 1)[0] ?? "";
+        for (const header of headers.matchAll(/^host:[ \t]*([^\r\n]*)/gim)) {
+          recordDestination(header[1] ?? "");
+        }
+      }
       for (const match of value.matchAll(/\bhttps?:\/\/(?:(?!https?:\/\/)[^\s"'<>])+/gi)) {
-        const cleaned = match[0].replace(/[,;)\]]+$/, "");
+        const cleaned = match[0].replace(/[,;)]+$/, "");
         if (cleaned) out.push(cleaned);
       }
       // Raw HTTP requests carry destinations in Host headers, and SSRF payloads
@@ -418,20 +447,59 @@ export function burpCallTargets(args: Record<string, unknown>): string[] {
       ) {
         out.push(trimmed);
       }
-      return;
+      continue;
     }
-    if (typeof value !== "object") return;
-    if (seen.has(value)) return;
+    if (!value || typeof value !== "object") {
+      if (destination) hasMalformedDestination = true;
+      continue;
+    }
+    if (seen.has(value)) continue;
     seen.add(value);
     if (Array.isArray(value)) {
-      for (const item of value) visit(item, depth + 1);
-      return;
+      for (const item of value) pending.push({ value: item, key });
+      continue;
     }
-    for (const item of Object.values(value as Record<string, unknown>)) {
-      visit(item, depth + 1);
+    for (const [key, item] of Object.entries(value).reverse()) {
+      pending.push({ value: item, key: key.toLowerCase().replace(/[-_]/g, "") });
     }
-  };
+  }
 
-  visit(args, 0);
-  return [...new Set(out)];
+  return { targets: [...new Set(out)], hasDestination, hasMalformedDestination };
+}
+
+export function burpCallTargets(args: Record<string, unknown>): string[] {
+  return inspectBurpCallArguments(args).targets;
+}
+
+const BURP_DESTINATION_KEYS = new Set([
+  "host", "hostname", "target", "url", "baseurl", "domain", "ip", "ipaddress", "address",
+  "targethost", "targeturl", "targethostname", "destination", "destinationhost", "endpoint", "authority", ":authority",
+  "hosts", "targets", "urls", "domains", "addresses",
+]);
+
+const BURP_RAW_REQUEST_KEYS = new Set(["request", "raw", "rawrequest", "httprequest", "content", "requests"]);
+
+const LOCAL_BURP_TOOLS = new Set([
+  "get_proxy_history", "get_proxy_history_regex", "get_proxy_http_history", "get_proxy_http_history_regex",
+  "get_proxy_websocket_history", "get_proxy_websocket_history_regex", "get_scanner_issues",
+  "get_active_editor_contents", "set_active_editor_contents", "create_repeater_tab",
+  "url_encode", "url_decode", "base64_encode", "base64_decode", "generate_random_string",
+]);
+
+export function burpToolRequiresDestination(name: string): boolean {
+  return !LOCAL_BURP_TOOLS.has(name);
+}
+
+function parseBurpDestination(value: string): string {
+  if (/[\p{Cc}\u2028\u2029]/u.test(value)) return "";
+  const candidate = value.trim();
+  if (isIpv6(candidate)) return normalizeHost(candidate);
+  const authority = candidate.match(/^(?:https?:\/\/|\/\/)?(\[[^\]]+\]|[^\s:/?#@\\]+)(?::(\d{1,5}))?(?:[/?#]\S*)?$/i);
+  if (!authority || (authority[2] && Number(authority[2]) > 65535)) return "";
+  const host = normalizeHost(authority[1] ?? "");
+  if (authority[1]?.startsWith("[") && !isIpv6(host)) return "";
+  if (isPlausibleHost(host) || isAmbiguousIpLiteral(host) || /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) {
+    return host;
+  }
+  return "";
 }
