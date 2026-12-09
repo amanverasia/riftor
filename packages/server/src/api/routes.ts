@@ -728,6 +728,12 @@ export function createHttpHandler(deps: RouteDeps) {
           if (body.source !== undefined && !["caido", "http", "agent", "manual"].includes(body.source)) {
             return errJson("Invalid evidence source");
           }
+          if (body.findingId && !stores.getFinding(body.findingId, engId)) {
+            return errJson("Finding not found in this engagement", 404);
+          }
+          if (body.assetId && !stores.listAssets(engId).some((a) => a.id === body.assetId)) {
+            return errJson("Asset not found in this engagement", 404);
+          }
           const evidence = stores.addEvidence(engId, {
             ...body,
             kind: body.kind,
@@ -888,6 +894,12 @@ export function createHttpHandler(deps: RouteDeps) {
             provider?: ProviderKind;
             model?: string;
           }>(req);
+          if (body.parentSessionId) {
+            const parent = stores.getSession(body.parentSessionId);
+            if (!parent || parent.engagementId !== engId) {
+              return errJson("parentSessionId must be an existing session in the same engagement", 400);
+            }
+          }
           const allowed = new Set(["orchestrator", "red_teamer", "report_maker", "planner"]);
           const role = body.role && allowed.has(body.role) ? body.role : "orchestrator";
           const res = await orchestrator.startOrchestratorTeam({
@@ -1158,9 +1170,16 @@ export function createHttpHandler(deps: RouteDeps) {
         if (principal?.engagementId && engagementId !== principal.engagementId) {
           return errJson("Forbidden: token restricted to another engagement", 403);
         }
+        const delegateParentId = sessionCtx?.sessionId || body.parentSessionId;
+        if (delegateParentId) {
+          const parent = stores.getSession(delegateParentId);
+          if (!parent || parent.engagementId !== engagementId) {
+            return errJson("parentSessionId must be an existing session in the same engagement", 400);
+          }
+        }
         const session = await sessionManager.createSession({
           engagementId,
-          parentSessionId: sessionCtx?.sessionId || body.parentSessionId,
+          parentSessionId: delegateParentId,
           role: body.role ?? "recon",
           machineId: body.machineId,
           provider: body.provider ?? "omp",
@@ -1324,6 +1343,12 @@ export function createHttpHandler(deps: RouteDeps) {
         if (!body.engagementId) return errJson("engagementId is required");
         if (principal?.engagementId && body.engagementId !== principal.engagementId) {
           return errJson("Forbidden: token restricted to another engagement", 403);
+        }
+        if (body.parentSessionId) {
+          const parent = stores.getSession(body.parentSessionId);
+          if (!parent || parent.engagementId !== body.engagementId) {
+            return errJson("parentSessionId must be an existing session in the same engagement", 400);
+          }
         }
         const session = await sessionManager.createSession({
           engagementId: body.engagementId,
@@ -1564,6 +1589,14 @@ export function createHttpHandler(deps: RouteDeps) {
         if (sub === "attach" && method === "POST") {
           const body = await readJsonBody<{ engagementId?: string; findingId?: string; title?: string }>(req);
           if (!body.engagementId) return errJson("engagementId required");
+          const scopedEng = sessionCtx?.engagementId ?? principal?.engagementId;
+          if (scopedEng && body.engagementId !== scopedEng) {
+            return errJson("Forbidden: token restricted to another engagement", 403);
+          }
+          if (!stores.getEngagement(body.engagementId)) return errJson("Engagement not found", 404);
+          if (body.findingId && !stores.getFinding(body.findingId, body.engagementId)) {
+            return errJson("Finding not found in this engagement", 404);
+          }
           const evidence = stores.addEvidence(body.engagementId, {
             findingId: body.findingId,
             kind: "caido_request",
