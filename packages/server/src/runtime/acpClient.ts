@@ -188,7 +188,7 @@ export class AcpClient {
   async initialize(cwd: string): Promise<void> {
     await this.request("initialize", {
       protocolVersion: 1,
-      clientInfo: { name: "riftor", version: "1.10.0" },
+      clientInfo: { name: "riftor", version: "1.11.0" },
       capabilities: {},
     });
     const created = await this.request<{ sessionId?: string }>("session/new", {
