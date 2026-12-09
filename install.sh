@@ -6,6 +6,7 @@ VERSION="${RIFTOR_VERSION:-}"
 INSTALL_DIR="${RIFTOR_INSTALL_DIR:-${HOME}/.local/share/riftor}"
 BIN_DIR="${RIFTOR_BIN_DIR:-${HOME}/.local/bin}"
 BASE_URL="${RIFTOR_RELEASE_BASE_URL:-}"
+PROFILE="${RIFTOR_INSTALL_PROFILE:-}"
 
 TMP_DIR=""
 STAGING_DIR=""
@@ -39,11 +40,17 @@ Options:
   --bin-dir <dir>       Wrapper binary directory (default: $HOME/.local/bin)
   --base-url <url>      Custom release base URL containing SHA256SUMS.txt and tarballs
   --repo <owner/repo>   GitHub repository slug (default: amanverasia/riftor)
+  --minimal             Install Riftor only (default when not run interactively)
+  --full                Also set up headless Chromium for the Riftor Browser
   -h, --help            Show this help message
+
+When run from a terminal without --minimal or --full, the installer asks
+which profile you want.
 
 Environment overrides:
   RIFTOR_VERSION, RIFTOR_INSTALL_DIR, RIFTOR_BIN_DIR,
-  RIFTOR_RELEASE_BASE_URL, RIFTOR_REPO
+  RIFTOR_RELEASE_BASE_URL, RIFTOR_REPO,
+  RIFTOR_INSTALL_PROFILE (minimal or full)
 EOF
 }
 
@@ -109,11 +116,24 @@ while [ "$#" -gt 0 ]; do
       [ -n "${REPO}" ] || fail "Missing value for option --repo"
       shift
       ;;
+    --minimal)
+      PROFILE="minimal"
+      shift
+      ;;
+    --full)
+      PROFILE="full"
+      shift
+      ;;
     *)
       fail "Unknown option: $1 (run with --help for usage)"
       ;;
   esac
 done
+
+case "${PROFILE}" in
+  ""|minimal|full) ;;
+  *) fail "Invalid install profile: ${PROFILE} (expected minimal or full)" ;;
+esac
 
 case "${INSTALL_DIR}" in
   ""|"/")
@@ -159,14 +179,75 @@ else
   fail "Neither sha256sum nor shasum is installed to verify download integrity"
 fi
 
+# Show a progress bar only when a person is watching stderr. Piped and CI
+# output stays quiet.
+SHOW_PROGRESS=0
+if [ -t 2 ]; then
+  SHOW_PROGRESS=1
+fi
+
+WGET_PROGRESS=0
+if [ "${DOWNLOADER}" = "wget" ] && [ "${SHOW_PROGRESS}" = "1" ]; then
+  # BusyBox wget has no --show-progress.
+  if wget --help 2>&1 | grep -q -- '--show-progress'; then
+    WGET_PROGRESS=1
+  fi
+fi
+
+# download_file <url> <dest> [progress]
 download_file() {
   src_url="$1"
   dest_path="$2"
+  want_progress="${3:-}"
   if [ "${DOWNLOADER}" = "curl" ]; then
-    curl -fsSL -H "User-Agent: riftor-installer" "$src_url" -o "$dest_path"
+    if [ -n "${want_progress}" ] && [ "${SHOW_PROGRESS}" = "1" ]; then
+      curl -fL --progress-bar -H "User-Agent: riftor-installer" "$src_url" -o "$dest_path"
+    else
+      curl -fsSL -H "User-Agent: riftor-installer" "$src_url" -o "$dest_path"
+    fi
   else
-    wget -qO "$dest_path" --header="User-Agent: riftor-installer" "$src_url"
+    if [ -n "${want_progress}" ] && [ "${WGET_PROGRESS}" = "1" ]; then
+      wget -q --show-progress -O "$dest_path" --header="User-Agent: riftor-installer" "$src_url"
+    else
+      wget -qO "$dest_path" --header="User-Agent: riftor-installer" "$src_url"
+    fi
   fi
+}
+
+step() {
+  printf '\n[%s/%s] %s\n' "$1" "${TOTAL_STEPS}" "$2"
+}
+
+# Ask for a profile only when a person is at a terminal. Under `curl | sh`
+# stdin is the script, so read the answer from /dev/tty. Tests and CI run
+# without a terminal and never block here.
+choose_profile() {
+  if [ -n "${PROFILE}" ]; then
+    return
+  fi
+  PROFILE="minimal"
+  if [ -n "${CI:-}" ] || [ ! -t 1 ]; then
+    return
+  fi
+  if ! { : </dev/tty; } 2>/dev/null; then
+    return
+  fi
+  printf '\nChoose an install profile:\n'
+  printf '  1) Minimal  Riftor CLI, control plane and Web UI\n'
+  printf '  2) Full     Minimal + headless Chromium for the Riftor Browser (about 100 MB more)\n'
+  while :; do
+    printf 'Profile [1]: '
+    answer=""
+    if ! IFS= read -r answer </dev/tty; then
+      printf '\n'
+      return
+    fi
+    case "${answer}" in
+      ""|1|m|M|minimal) PROFILE="minimal"; return ;;
+      2|f|F|full)       PROFILE="full"; return ;;
+      *)                printf 'Enter 1 or 2.\n' ;;
+    esac
+  done
 }
 
 compute_sha256() {
@@ -216,12 +297,25 @@ SUMS_FILE="${TMP_DIR}/SHA256SUMS.txt"
 ARCHIVE_FILE="${TMP_DIR}/${ARCHIVE_NAME}"
 EXTRACT_DIR="${TMP_DIR}/extract"
 
-printf 'Installing Riftor (%s-%s)...\n' "${OS}" "${ARCH}"
+printf 'Installing Riftor (%s-%s)\n' "${OS}" "${ARCH}"
+
+choose_profile
+
+if [ "${PROFILE}" = "full" ]; then
+  TOTAL_STEPS=4
+else
+  TOTAL_STEPS=3
+fi
+printf 'Profile: %s\n' "${PROFILE}"
+
+step 1 "Downloading"
 printf '  Checksums: %s\n' "${SUMS_URL}"
 printf '  Archive:   %s\n' "${ARCHIVE_URL}"
 
 download_file "${SUMS_URL}" "${SUMS_FILE}" || fail "Failed to download ${SUMS_URL}"
-download_file "${ARCHIVE_URL}" "${ARCHIVE_FILE}" || fail "Failed to download ${ARCHIVE_URL}"
+download_file "${ARCHIVE_URL}" "${ARCHIVE_FILE}" progress || fail "Failed to download ${ARCHIVE_URL}"
+
+step 2 "Verifying"
 
 EXPECTED_SHA=$(tr -d '\r' < "${SUMS_FILE}" | awk -v target="${ARCHIVE_NAME}" '
   /^[[:space:]]*(#|$)/ { next }
@@ -254,6 +348,7 @@ fi
 
 printf '  SHA-256:   %s (verified)\n' "${ACTUAL_SHA}"
 
+step 3 "Installing"
 mkdir -p "${EXTRACT_DIR}"
 tar -xzf "${ARCHIVE_FILE}" -C "${EXTRACT_DIR}" || fail "Failed to extract ${ARCHIVE_NAME}"
 
@@ -315,9 +410,32 @@ EOF
 chmod 0755 "${WRAPPER_TMP}"
 mv -f "${WRAPPER_TMP}" "${WRAPPER_PATH}"
 
-printf '\nRiftor installed successfully!\n'
 printf '  Bundle:  %s\n' "${INSTALL_DIR}"
 printf '  Wrapper: %s\n' "${WRAPPER_PATH}"
+
+BROWSER_NOTE=""
+if [ "${PROFILE}" = "full" ]; then
+  step 4 "Setting up the Riftor Browser"
+  # Releases before `riftor browser` fall back to the on-demand install
+  # Mission Control already offers, so a missing subcommand is not fatal.
+  if "${WRAPPER_PATH}" help 2>/dev/null | grep -q 'riftor browser install'; then
+    if ! "${WRAPPER_PATH}" browser install; then
+      BROWSER_NOTE="Chromium setup did not finish. Retry with: riftor browser install"
+    fi
+  else
+    BROWSER_NOTE="This release cannot pre-install Chromium. Riftor will offer to download it the first time an agent uses the browser."
+  fi
+fi
+
+printf '\nRiftor installed successfully!\n'
+if [ -n "${BROWSER_NOTE}" ]; then
+  printf '\nNote: %s\n' "${BROWSER_NOTE}"
+fi
+
+if ! command -v omp >/dev/null 2>&1 && ! command -v pi >/dev/null 2>&1; then
+  printf '\nNote: no agent CLI (omp or pi) found on PATH. Install and sign in to one\n'
+  printf 'on each machine that will run sessions.\n'
+fi
 
 case ":${PATH:-}:" in
   *":${BIN_DIR}:"*)

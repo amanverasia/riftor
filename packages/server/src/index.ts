@@ -18,6 +18,7 @@ import { WebhookNotifier } from "./network/webhookNotifier.ts";
 import { TelemetrySender, type TelemetrySenderOptions } from "./telemetry/sender.ts";
 
 export * from "./config.ts";
+export * from "./browser/runtimeProvisioner.ts";
 export * from "./db/archive.ts";
 export * from "./db/database.ts";
 export * from "./db/stores.ts";
