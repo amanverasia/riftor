@@ -227,7 +227,11 @@ export function createHttpHandler(deps: RouteDeps) {
         }
       }
 
-      const isAdminOnlyPath =
+      // Admin-only surfaces that act on the whole install rather than one
+      // engagement (#133). Keep this list as the single source of truth: the
+      // role check and the scoped-admin check below both use it, so a new
+      // install-wide endpoint cannot be guarded by one and missed by the other.
+      const isInstallWideAdminPath =
         path.startsWith("/api/access/") ||
         path.startsWith("/api/nodes/") ||
         path === "/api/tailscale/serve" ||
@@ -236,10 +240,27 @@ export function createHttpHandler(deps: RouteDeps) {
         path === "/api/caido/config" ||
         (path === "/api/settings/telemetry" && method === "PUT") ||
         (path === "/api/machines" && method === "POST") ||
-        (/^\/api\/machines\/[^/]+$/.test(path) && method === "DELETE") ||
+        (/^\/api\/machines\/[^/]+$/.test(path) && method === "DELETE");
+
+      // POST /api/engagements is admin-only only for scoped principals:
+      // scoped admins may create engagements, scoped operators may not. It is
+      // engagement-specific rather than install-wide, so it is not part of the
+      // scoped-admin block below.
+      const isAdminOnlyPath =
+        isInstallWideAdminPath ||
         (path === "/api/engagements" && method === "POST" && Boolean(principal.engagementId));
       if (isAdminOnlyPath && principal.role !== "admin") {
         return errJson("Forbidden: admin role required", 403);
+      }
+
+      // Install-wide endpoints require an unscoped admin (#133): an
+      // engagement-scoped admin must not escape its engagement pin by minting
+      // access/node tokens, managing machines, rewriting global secrets or
+      // integration config (Caido/Burp/webhook via /api/secrets), toggling
+      // Tailscale serve, or changing telemetry. The telemetry PUT handler keeps
+      // its own scoped check as defense in depth.
+      if (isInstallWideAdminPath && principal.engagementId) {
+        return errJson("Forbidden: install-wide endpoint requires an unscoped admin token", 403);
       }
     }
 
@@ -288,6 +309,13 @@ export function createHttpHandler(deps: RouteDeps) {
         }
         if (body.expiresInHours !== undefined && (!Number.isFinite(body.expiresInHours) || body.expiresInHours <= 0)) {
           return errJson("expiresInHours must be a positive number", 400);
+        }
+        // Defense in depth (#133): the install-wide guard above already
+        // rejects engagement-scoped principals on this path, but a scoped
+        // caller must never mint a token for another engagement or unscoped
+        // if that guard ever changes.
+        if (principal?.engagementId && body.engagementId !== principal.engagementId) {
+          return errJson("Forbidden: engagement-scoped token cannot mint tokens for another engagement or unscoped", 403);
         }
         const role: AccessRole = body.role ?? "operator";
         const created = stores.createAccessToken({
