@@ -196,6 +196,23 @@ export function createHttpHandler(deps: RouteDeps) {
       return errJson("Unauthorized", 401);
     }
 
+    // Install-wide side effects that are not admin-only (#195): they act on
+    // the shared Chromium runtime, global machines, or create engagements
+    // outside any pin, so they require an unscoped principal (master token or
+    // an access token without an engagement). Unscoped operators keep access;
+    // engagement-scoped tokens of any role and session tokens get 403. This is
+    // checked before the engagement-pin regex so /api/engagements/sample gets
+    // the explicit install-wide error instead of an incidental "another
+    // engagement" 403.
+    const isInstallWideOperatorPath =
+      (path === "/api/browser/install" && method === "POST") ||
+      (path === "/api/engagements/sample" && method === "POST") ||
+      (path === "/api/engagements/import" && method === "POST") ||
+      (/^\/api\/machines\/[^/]+\/(probe|readiness)$/.test(path) && method === "POST");
+    if (isInstallWideOperatorPath && (!principal || principal.engagementId)) {
+      return errJson("Forbidden: install-wide action requires an unscoped token", 403);
+    }
+
     // Session-scoped tokens can only touch their own engagement or /api/agent/*.
     // The global /mcp endpoint is operator-only: agent sessions get MCP tools through the extension.
     if (sessionCtx && !principal) {
@@ -1627,6 +1644,14 @@ export function createHttpHandler(deps: RouteDeps) {
           note?: string;
           allowHostForEngagement?: boolean;
         }>(req);
+        // Approving a browser_install gate installs the shared Chromium runtime
+        // on a machine for the whole install (#195), so only an unscoped
+        // principal may approve it. Agents still request the install via
+        // /api/agent/browser/action, and scoped principals may still deny it
+        // (no side effect beyond unblocking the session).
+        if (existing.kind === "browser_install" && Boolean(body.approved) && principal?.engagementId) {
+          return errJson("Forbidden: approving a browser runtime install requires an unscoped token", 403);
+        }
         const approval = sessionManager.resolveApproval(aprId, {
           approved: Boolean(body.approved),
           value: body.value,

@@ -28,6 +28,8 @@ interface Props {
   machines: Machine[];
   isAdmin?: boolean;
   readOnly?: boolean;
+  /** False for engagement-scoped tokens: probing a machine is install-wide (#195). */
+  canManageInstall?: boolean;
   highlightMachineId?: string | null;
   onMachineUpdated: (m: Machine) => void;
   onMachineDeleted: (id: string) => void;
@@ -37,6 +39,7 @@ export function MachinesView({
   machines,
   isAdmin = true,
   readOnly = false,
+  canManageInstall = true,
   highlightMachineId,
   onMachineUpdated,
   onMachineDeleted,
@@ -343,7 +346,7 @@ export function MachinesView({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {!readOnly && (
+                {!readOnly && canManageInstall && (
                   <button
                     type="button"
                     onClick={() => probe(m.id)}
