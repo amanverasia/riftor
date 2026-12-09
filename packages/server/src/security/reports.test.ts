@@ -39,7 +39,10 @@ test("uses the same review decisions and receipt citations across the four forma
     const report = generateReport(format, reportContext);
     expect(report).toContain(approved.title);
     expect(report).toContain(approved.reviewedBy!);
-    expect(report).toContain(receipt.id);
+    const receiptId = format === "markdown" || format === "hackerone"
+      ? receipt.id.replaceAll("_", "\\_")
+      : receipt.id;
+    expect(report).toContain(receiptId);
     expect(report).toContain(receipt.sha256.slice(0, 16));
     expect(report).not.toContain(rejected.title);
     expect(report).not.toContain(rejectedReceipt.id);
