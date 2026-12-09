@@ -26,6 +26,20 @@ Only a SHA-256 digest of each access and node token is stored. The raw token is 
 
 A `viewer` gets HTTP `403` on every mutation, on Burp tool calls, and on unredacted report requests (`?redacted=false`). In the web UI, mutating controls are hidden and a `Viewer · read-only` indicator is shown.
 
+### Viewer redaction of raw engagement data
+
+Viewers never receive raw captured credentials, even on read endpoints. For `viewer` principals the server projects responses and WebSocket broadcasts through the same deterministic report redactor used for report exports (`[REDACTED_BEARER_1]`, `[REDACTED_COOKIE_1]`, `[REDACTED_LOCAL_PATH_1]`, …), consistently within a single response. This covers:
+
+- evidence `rawRequest` / `rawResponse` / `curlCommand` fields, including the evidence embedded in the engagement snapshot;
+- engagement reads whose text can embed the same secrets (findings, notes, methodology notes, activity entries, assets, exploration);
+- session transcripts: `content` and `toolInput` on the session-message endpoints; and
+- live WebSocket traffic, including the initial connect snapshot and `evidence.created`, `session.message` / `session.delta` and `finding.upserted` events — each viewer socket gets a redacted copy while operators on the same broadcast receive the raw event. Browser runtime status for viewers additionally omits the executable path, as before.
+- the global listings that mirror the WebSocket snapshot (`GET /api/state`, engagements, machines, sessions and approvals), so the same data cannot be read raw over HTTP instead.
+
+Caido request listings and details (`GET /api/caido/requests`, `GET /api/caido/requests/<id>`) are redacted the same way.
+
+This is a read-time projection only: stored evidence, findings and transcripts are never mutated, and the SHA-256 evidence chain is unaffected. `operator` and `admin` tokens — and per-session agent tokens, which need raw tool output to work — continue to receive raw values.
+
 ### Admin-only endpoints
 
 These return `403` to anyone who is not `admin`. Every endpoint below is install-wide, so they also return `403` to an `admin` token that is pinned to an engagement (`engagementId` set): those actions require an **unscoped** admin token, even inside your own engagement.

@@ -48,6 +48,7 @@ import { probeLocalMachine, probeSshMachine } from "../runtime/sshTransport.ts";
 import { assessMachineReadiness, findRecentProviderAuthError, SESSION_PROVIDERS, type ProviderModelCheck } from "../runtime/readiness.ts";
 import { classifySessionError } from "../runtime/errorClassifier.ts";
 import { ReportRedactor } from "../security/redact.ts";
+import { redactForViewer } from "../security/viewerRedaction.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
 import { parseScopeText } from "../security/scopeParser.ts";
 import { recordReportGenerated } from "../telemetry/rollup.ts";
@@ -354,12 +355,12 @@ export function createHttpHandler(deps: RouteDeps) {
         const approvals = scopedEng
           ? stores.listApprovals().filter((a) => a.engagementId === scopedEng)
           : stores.listApprovals();
-        return json({
+        return json(redactForViewer(principal, {
           engagements,
           machines: stores.listMachines(),
           sessions,
           approvals,
-        });
+        }));
       }
 
       // ── Scope Text Parser ──
@@ -374,7 +375,7 @@ export function createHttpHandler(deps: RouteDeps) {
         const engagements = scopedEng
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
-        return json({ engagements });
+        return json(redactForViewer(principal, { engagements }));
       }
       if (path === "/api/engagements/sample" && method === "POST") {
         const result = seedSampleEngagement(stores);
@@ -473,7 +474,7 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "snapshot" && method === "GET") {
-          return json(stores.getSnapshot(engId));
+          return json(redactForViewer(principal, stores.getSnapshot(engId)));
         }
 
         if (sub === "archive" && method === "GET") {
@@ -511,7 +512,7 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "assets" && method === "GET") {
-          return json({ assets: stores.listAssets(engId) });
+          return json(redactForViewer(principal, { assets: stores.listAssets(engId) }));
         }
 
         if (sub === "assets/bulk" && method === "POST") {
@@ -548,7 +549,7 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "exploration" && method === "GET") {
-          return json({ nodes: stores.listExploration(engId) });
+          return json(redactForViewer(principal, { nodes: stores.listExploration(engId) }));
         }
 
         if (sub === "exploration" && method === "POST") {
@@ -603,7 +604,7 @@ export function createHttpHandler(deps: RouteDeps) {
           if (since === null || until === null) return errJson("since/until must be ISO-8601 timestamps");
           const limit = p.get("limit") ? Number(p.get("limit")) : undefined;
           if (limit !== undefined && !Number.isFinite(limit)) return errJson("limit must be a number");
-          return json(
+          return json(redactForViewer(principal,
             stores.listActivity(engId, {
               q: p.get("q") || undefined,
               sessionId: p.get("sessionId") || undefined,
@@ -613,12 +614,12 @@ export function createHttpHandler(deps: RouteDeps) {
               until,
               limit,
               cursor: p.get("cursor") || undefined,
-            }),
+            })),
           );
         }
 
         if (sub === "findings" && method === "GET") {
-          return json({ findings: stores.listFindings(engId) });
+          return json(redactForViewer(principal, { findings: stores.listFindings(engId) }));
         }
 
         if (sub === "findings" && method === "POST") {
@@ -669,7 +670,7 @@ export function createHttpHandler(deps: RouteDeps) {
 
         if (sub === "findings/duplicates" && method === "GET") {
           const groups = findCandidateDuplicates(stores.listFindings(engId));
-          return json({ groups });
+          return json(redactForViewer(principal, { groups }));
         }
 
         const findingMergeMatch = sub.match(/^findings\/([^/]+)\/merge$/);
@@ -748,7 +749,7 @@ export function createHttpHandler(deps: RouteDeps) {
           const findingId = url.searchParams.get("findingId") || undefined;
           const evidence = stores.listEvidence(engId, findingId);
           const verify = stores.verifyEvidenceChain(engId);
-          return json({ evidence, chainValid: verify.valid, brokenAtId: verify.brokenAtId });
+          return json(redactForViewer(principal, { evidence, chainValid: verify.valid, brokenAtId: verify.brokenAtId }));
         }
 
         if (sub === "evidence" && method === "POST") {
@@ -798,7 +799,7 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "methodology" && method === "GET") {
-          return json({ items: stores.listMethodology(engId) });
+          return json(redactForViewer(principal, { items: stores.listMethodology(engId) }));
         }
 
         if (sub === "methodology/toggle" && method === "POST") {
@@ -811,7 +812,7 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "notes" && method === "GET") {
-          return json({ notes: stores.listNotes(engId) });
+          return json(redactForViewer(principal, { notes: stores.listNotes(engId) }));
         }
 
         if (sub === "notes" && method === "POST") {
@@ -1148,11 +1149,11 @@ export function createHttpHandler(deps: RouteDeps) {
         return json(await browserHub.handleAgentAction(sessionCtx, body));
       }
       if (path === "/api/agent/machines" && method === "GET") {
-        return json({ machines: stores.listMachines() });
+        return json(redactForViewer(principal, { machines: stores.listMachines() }));
       }
       if (path === "/api/agent/sessions" && method === "GET") {
         const scopedEng = sessionCtx?.engagementId ?? principal?.engagementId;
-        return json({ sessions: stores.listSessions(scopedEng) });
+        return json(redactForViewer(principal, { sessions: stores.listSessions(scopedEng) }));
       }
       const agentSesMatch = path.match(/^\/api\/agent\/sessions\/([^/]+)\/(messages|prompt|settle|archive)$/);
       if (agentSesMatch) {
@@ -1170,7 +1171,7 @@ export function createHttpHandler(deps: RouteDeps) {
           }
           const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 40)));
           const allMsgs = stores.listSessionMessages(sId);
-          return json({ messages: allMsgs.slice(-limit) });
+          return json(redactForViewer(principal, { messages: allMsgs.slice(-limit) }));
         }
         if (action === "prompt" && method === "POST") {
           const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
@@ -1235,7 +1236,7 @@ export function createHttpHandler(deps: RouteDeps) {
 
       // ── Machines ──
       if (path === "/api/machines" && method === "GET") {
-        return json({ machines: stores.listMachines() });
+        return json(redactForViewer(principal, { machines: stores.listMachines() }));
       }
       if (path === "/api/machines" && method === "POST") {
         const body = await readJsonBody<{
@@ -1369,7 +1370,7 @@ export function createHttpHandler(deps: RouteDeps) {
       if (path === "/api/sessions" && method === "GET") {
         const scopedEng = principal?.engagementId ?? sessionCtx?.engagementId;
         const engId = scopedEng || url.searchParams.get("engagementId") || undefined;
-        return json({ sessions: stores.listSessions(engId) });
+        return json(redactForViewer(principal, { sessions: stores.listSessions(engId) }));
       }
       if (path === "/api/sessions" && method === "POST") {
         const body = await readJsonBody<{
@@ -1420,7 +1421,7 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "messages" && method === "GET") {
-          return json({ messages: stores.listSessionMessages(sId) });
+          return json(redactForViewer(principal, { messages: stores.listSessionMessages(sId) }));
         }
         if (sub === "models" && method === "GET") {
           const models = await sessionManager.listModels(sId);
@@ -1523,7 +1524,9 @@ export function createHttpHandler(deps: RouteDeps) {
         const status = url.searchParams.get("status") as "pending" | "approved" | "denied" | undefined;
         const scopedEng = principal?.engagementId ?? sessionCtx?.engagementId;
         const list = stores.listApprovals(status);
-        return json({ approvals: scopedEng ? list.filter((a) => a.engagementId === scopedEng) : list });
+        return json(redactForViewer(principal, {
+          approvals: scopedEng ? list.filter((a) => a.engagementId === scopedEng) : list,
+        }));
       }
       const aprMatch = path.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
       if (aprMatch && method === "POST") {
@@ -1625,7 +1628,7 @@ export function createHttpHandler(deps: RouteDeps) {
         const filter = url.searchParams.get("filter") || "";
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 30)));
         const requests = await caido.listRequests(filter, limit);
-        return json({ requests });
+        return json(redactForViewer(principal, { requests }));
       }
       const caidoReqMatch = path.match(/^\/api\/caido\/requests\/([^/]+)(?:\/(.*))?$/);
       if (caidoReqMatch) {
@@ -1634,7 +1637,7 @@ export function createHttpHandler(deps: RouteDeps) {
         const detail = await caido.getRequest(reqId);
         if (!detail) return errJson("Caido request not found", 404);
         if (sub === "" && method === "GET") {
-          return json({ request: detail, curl: buildCurlFromCaido(detail) });
+          return json(redactForViewer(principal, { request: detail, curl: buildCurlFromCaido(detail) }));
         }
         if (sub === "attach" && method === "POST") {
           const body = await readJsonBody<{ engagementId?: string; findingId?: string; title?: string }>(req);
