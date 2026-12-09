@@ -551,6 +551,28 @@ const KNOWN_TLDS = new Set([
 ]);
 
 const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const REGEX_META_RE = /[\[\](){}*+?|^$\\]/;
+const PLAUSIBLE_TLD_RE = /^(?:[a-z]{2,}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$/;
+
+/**
+ * Whether a host string is a plausible network target (valid IPv4/IPv6,
+ * `localhost`, or RFC-1123 multi-label hostname with an alphabetic or punycode
+ * TLD and no trailing dot or regex/glob metacharacters).
+ */
+export function isPlausibleHost(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  if (REGEX_META_RE.test(host)) return false;
+  if (host.startsWith(".") || host.endsWith(".") || host.includes("..")) return false;
+  const h = host.toLowerCase();
+  if (h === "localhost") return true;
+  if (isIp(h) || isIpv6(h)) return true;
+  if (h.includes(":")) return false;
+  const labels = h.split(".");
+  if (labels.length < 2) return false;
+  if (!labels.every((label) => DOMAIN_LABEL_RE.test(label))) return false;
+  const tld = labels[labels.length - 1] ?? "";
+  return PLAUSIBLE_TLD_RE.test(tld);
+}
 
 /**
  * Whether a token normalizes to a real destination (valid IPv4/IPv6 or multi-label domain
@@ -749,14 +771,48 @@ const LOCAL_FILE_CMDS = new Set([
   "dirname",
   "mktemp",
   "tee",
-  "xargs",
+  "strings",
+  "diff",
 ]);
 
-function splitShellSegments(cmd: string): string[] {
-  const segments: string[] = [];
+/** Local output generators whose arguments can still feed a downstream network tool via a pipe. */
+const DATA_PIPE_CMDS = new Set(["echo", "printf"]);
+
+const XARGS_VALUE_FLAGS = new Set([
+  "-I",
+  "-L",
+  "-n",
+  "-P",
+  "-d",
+  "-E",
+  "-s",
+  "-a",
+  "-J",
+  "--max-args",
+  "--max-procs",
+  "--max-lines",
+  "--delimiter",
+  "--arg-file",
+  "--eof",
+]);
+
+function splitShellPipelines(cmd: string): string[][] {
+  const pipelines: string[][] = [];
+  let curPipeline: string[] = [];
   let cur = "";
   let quote: "'" | '"' | null = null;
   let escaped = false;
+
+  const flushSeg = () => {
+    const trimmed = cur.trim();
+    if (trimmed) curPipeline.push(trimmed);
+    cur = "";
+  };
+  const flushPipeline = () => {
+    flushSeg();
+    if (curPipeline.length > 0) pipelines.push(curPipeline);
+    curPipeline = [];
+  };
 
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]!;
@@ -779,33 +835,57 @@ function splitShellSegments(cmd: string): string[] {
     }
     if (!quote) {
       if (ch === ";" || ch === "\n") {
-        if (cur.trim()) segments.push(cur.trim());
-        cur = "";
+        flushPipeline();
         continue;
       }
       if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
-        if (cur.trim()) segments.push(cur.trim());
-        cur = "";
+        flushPipeline();
         i++;
         continue;
       }
       if (ch === "|") {
-        if (cur.trim()) segments.push(cur.trim());
-        cur = "";
+        flushSeg();
         continue;
       }
     }
     cur += ch;
   }
-  if (cur.trim()) segments.push(cur.trim());
-  return segments;
+  flushPipeline();
+  return pipelines;
+}
+
+function hasUnquotedCommandSubstitution(seg: string): boolean {
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      if (!quote) quote = ch;
+      else if (quote === ch) quote = null;
+      continue;
+    }
+    if (quote !== "'") {
+      if (ch === "`") return true;
+      if (ch === "$" && seg[i + 1] === "(") return true;
+    }
+  }
+  return false;
 }
 
 function extractLeadingCommand(segment: string): string {
   const tokens = segment.trim().split(/\s+/);
   let i = 0;
   while (i < tokens.length) {
-    let tok = tokens[i]!.replace(/^[({]+/, "");
+    const tok = tokens[i]!.replace(/^[({]+/, "");
     if (!tok) {
       i++;
       continue;
@@ -826,6 +906,31 @@ function extractLeadingCommand(segment: string): string {
       if (i < tokens.length && /^\d+[smhd]?$/i.test(tokens[i]!)) i++;
       continue;
     }
+    if (base === "command") {
+      i++;
+      let isLookup = false;
+      while (i < tokens.length && tokens[i]!.startsWith("-")) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === "--") break;
+        if (/[vV]/.test(flag)) isLookup = true;
+      }
+      if (isLookup) return "command";
+      continue;
+    }
+    if (base === "xargs") {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith("-")) {
+        const flag = tokens[i]!;
+        i++;
+        if (flag === "--") break;
+        if (XARGS_VALUE_FLAGS.has(flag) && i < tokens.length) {
+          i++;
+        }
+      }
+      if (i >= tokens.length) return "echo";
+      continue;
+    }
     return base;
   }
   return "";
@@ -835,6 +940,27 @@ function isNumericHostToken(host: string): boolean {
   return host
     .split(".")
     .every((label) => /^(?:0x[0-9a-f]+|\d+)$/.test(label));
+}
+
+/**
+ * Validates the raw URL authority before `normalizeHost` strips brackets/ports
+ * so regex classes like `[a-zA-Z0-9.-]*` are not mistaken for bracketed IPv6.
+ */
+function hasValidRawUrlAuthority(rawAuth: string): boolean {
+  const withoutQuery = rawAuth.split("#")[0]?.split("?")[0] ?? "";
+  if (!withoutQuery) return false;
+  const atIdx = withoutQuery.lastIndexOf("@");
+  const hostPort = atIdx >= 0 ? withoutQuery.slice(atIdx + 1) : withoutQuery;
+  if (!hostPort) return false;
+  if (hostPort.startsWith("[")) {
+    const bracketMatch = hostPort.match(/^\[([^\]]+)\](?::(?:\d*))?$/);
+    if (!bracketMatch) return false;
+    return isIpv6(bracketMatch[1] ?? "");
+  }
+  const rawHost = hostPort.includes(":") ? (hostPort.split(":")[0] ?? "") : hostPort;
+  if (!rawHost || REGEX_META_RE.test(rawHost)) return false;
+  if (rawHost.endsWith("..")) return false;
+  return true;
 }
 
 export function extractHostsFromCommand(cmd: string): string[] {
@@ -851,58 +977,68 @@ export function extractHostsFromCommand(cmd: string): string[] {
   const bareRe =
     /(?:^|[\s'"`=,(])((?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})/gi;
 
-  for (const seg of splitShellSegments(withoutHeredocs)) {
-    const leadingCmd = extractLeadingCommand(seg);
-    if (NON_NETWORK_RIFTOR_CMDS.has(leadingCmd)) continue;
+  for (const pipeline of splitShellPipelines(withoutHeredocs)) {
+    const leadingCmds = pipeline.map(extractLeadingCommand);
 
-    let match: RegExpExecArray | null;
-    urlRe.lastIndex = 0;
-    while ((match = urlRe.exec(seg)) !== null) {
-      const rawAuth = match[1] ?? "";
-      const host = normalizeHost(rawAuth);
-      if (
-        host &&
-        !host.startsWith("$") &&
-        (host.includes(".") || host === "localhost" || isIpv6(host) || isNumericHostToken(host))
-      ) {
+    for (let idx = 0; idx < pipeline.length; idx++) {
+      const seg = pipeline[idx]!;
+      const leadingCmd = leadingCmds[idx] ?? "";
+      if (NON_NETWORK_RIFTOR_CMDS.has(leadingCmd)) continue;
+
+      if (LOCAL_FILE_CMDS.has(leadingCmd)) {
+        const feedsNonLocalPipe =
+          DATA_PIPE_CMDS.has(leadingCmd) &&
+          leadingCmds
+            .slice(idx + 1)
+            .some((c) => Boolean(c) && !LOCAL_FILE_CMDS.has(c) && !NON_NETWORK_RIFTOR_CMDS.has(c));
+        if (!feedsNonLocalPipe && !hasUnquotedCommandSubstitution(seg)) continue;
+      }
+
+      let match: RegExpExecArray | null;
+      urlRe.lastIndex = 0;
+      while ((match = urlRe.exec(seg)) !== null) {
+        const rawAuth = match[1] ?? "";
+        if (!hasValidRawUrlAuthority(rawAuth)) continue;
+        const host = normalizeHost(rawAuth);
+        if (host && !host.startsWith("$") && (isPlausibleHost(host) || isNumericHostToken(host))) {
+          out.add(host);
+        }
+      }
+
+      // Bare IPv6 addresses and IPv6 CIDRs (IPv6 URLs are handled above).
+      for (const token of seg.split(/\s+/)) {
+        if (!token.includes(":")) continue;
+        const cleaned = token.replace(/^[(\[{'"]+/, "").replace(/[)\]}'",;]+$/, "");
+        const slash = cleaned.indexOf("/");
+        const addr = slash >= 0 ? cleaned.slice(0, slash) : cleaned;
+        const bits = slash >= 0 ? cleaned.slice(slash + 1) : "";
+        // Skip short hex-colon fragments like "a::b" that are valid IPv6 but are
+        // far more likely to be code or shell syntax.
+        const hexGroups = addr.split(":").filter(Boolean);
+        if (!bits && hexGroups.length < 3 && !hexGroups.some((g) => g.length >= 2)) continue;
+        const host = normalizeHost(addr);
+        if (!host || host === "::" || !isIpv6(host)) continue;
+        if (bits && !(/^\d{1,3}$/.test(bits) && Number(bits) <= 128)) continue;
         out.add(host);
       }
-    }
 
-    if (LOCAL_FILE_CMDS.has(leadingCmd)) continue;
-
-    // Bare IPv6 addresses and IPv6 CIDRs (IPv6 URLs are handled above).
-    for (const token of seg.split(/\s+/)) {
-      if (!token.includes(":")) continue;
-      const cleaned = token.replace(/^[(\[{'"]+/, "").replace(/[)\]}'",;]+$/, "");
-      const slash = cleaned.indexOf("/");
-      const addr = slash >= 0 ? cleaned.slice(0, slash) : cleaned;
-      const bits = slash >= 0 ? cleaned.slice(slash + 1) : "";
-      // Skip short hex-colon fragments like "a::b" that are valid IPv6 but are
-      // far more likely to be code or shell syntax.
-      const hexGroups = addr.split(":").filter(Boolean);
-      if (!bits && hexGroups.length < 3 && !hexGroups.some((g) => g.length >= 2)) continue;
-      const host = normalizeHost(addr);
-      if (!host || host === "::" || !isIpv6(host)) continue;
-      if (bits && !(/^\d{1,3}$/.test(bits) && Number(bits) <= 128)) continue;
-      out.add(host);
-    }
-
-    // Only match bare tokens not immediately preceded by '/' so local paths like /etc/hosts or poc/file.txt are skipped.
-    bareRe.lastIndex = 0;
-    while ((match = bareRe.exec(seg)) !== null) {
-      const token = match[1] ?? "";
-      const host = normalizeHost(token);
-      if (!host || !host.includes(".")) continue;
-      if (isIp(host)) {
+      // Only match bare tokens not immediately preceded by '/' so local paths like /etc/hosts or poc/file.txt are skipped.
+      bareRe.lastIndex = 0;
+      while ((match = bareRe.exec(seg)) !== null) {
+        const token = match[1] ?? "";
+        const host = normalizeHost(token);
+        if (!host || !host.includes(".")) continue;
+        if (isIp(host)) {
+          out.add(host);
+          continue;
+        }
+        if (NON_HOST_LITERALS.has(host)) continue;
+        const lastDot = host.lastIndexOf(".");
+        const tld = lastDot >= 0 ? host.slice(lastDot + 1) : "";
+        if (FILE_EXTENSION_TLDS.has(tld)) continue;
+        if (!isPlausibleHost(host)) continue;
         out.add(host);
-        continue;
       }
-      if (NON_HOST_LITERALS.has(host)) continue;
-      const lastDot = host.lastIndexOf(".");
-      const tld = lastDot >= 0 ? host.slice(lastDot + 1) : "";
-      if (FILE_EXTENSION_TLDS.has(tld)) continue;
-      out.add(host);
     }
   }
 
