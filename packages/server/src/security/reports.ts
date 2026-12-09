@@ -97,13 +97,46 @@ function reviewDetails(finding: Finding) {
   };
 }
 
+function escapeMarkdown(text: string): string {
+  // Keep redaction markers readable. Escaping brackets, parentheses and link
+  // definition colons around them prevents the markers becoming links.
+  return text
+    .replace(/\[REDACTED_[A-Z_]+_[0-9]+\]|[\\`*_\[\]()#+!|<>&~]/g, (token) =>
+      token.length === 1 ? "\\" + token : token,
+    )
+    .replace(/^[-=:]/gm, "\\$&")
+    .replace(/^(\d{1,9})\.(?=[ \t]|$)/gm, "$1\\.")
+    // Entities keep the separators visible without triggering GFM autolinks.
+    .replace(/:(?=\/\/)|(?<=\bwww)\.|@|(?<=\]):/gi, (separator) => "&#" + separator.charCodeAt(0) + ";");
+}
+
+function inlineMarkdown(text: string): string {
+  const lines = text.split(/[\r\n\u2028\u2029]+/).map((line) => line.trim()).filter(Boolean);
+  return escapeMarkdown(lines.join(" "));
+}
+
+function proseMarkdown(text: string): string {
+  return escapeMarkdown(text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/^[ \t]+/gm, ""));
+}
+
+function stepsMarkdown(steps: string[]): string {
+  return steps.map((step, index) => {
+    const marker = `${index + 1}. `;
+    return marker + proseMarkdown(step).replace(/\n/g, "\n" + " ".repeat(marker.length));
+  }).join("\n");
+}
+
+function referencesMarkdown(references: string[]): string {
+  return references.map((reference) => "- " + inlineMarkdown(reference)).join("\n");
+}
+
 function reviewMarkdown(finding: Finding, prefix = ""): string {
   const review = reviewDetails(finding);
   return [
     '**Review state:** ' + review.reviewState,
-    review.reviewedBy && '**Reviewer:** ' + review.reviewedBy,
-    review.reviewedAt && '**Reviewed at:** ' + review.reviewedAt,
-    review.reviewRationale && '**Rationale:** ' + review.reviewRationale,
+    review.reviewedBy && '**Reviewer:** ' + inlineMarkdown(review.reviewedBy),
+    review.reviewedAt && '**Reviewed at:** ' + inlineMarkdown(review.reviewedAt),
+    review.reviewRationale && '**Rationale:** ' + inlineMarkdown(review.reviewRationale),
   ].filter(Boolean).map((line) => prefix + line).join("\n");
 }
 
@@ -127,9 +160,9 @@ function citeMarkdown(receipt: Evidence): string {
     details.source,
     details.createdBySessionId && "session " + details.createdBySessionId,
     details.machineId && "machine " + details.machineId,
-  ].filter(Boolean);
+  ].filter((value): value is string => Boolean(value));
   const metadata = [details.id, details.kind, details.createdAt, ...provenance, "SHA-256 " + details.sha256Prefix];
-  return "- " + details.title + " (" + metadata.join(", ") + ")" +
+  return "- " + inlineMarkdown(details.title) + " (" + metadata.map(inlineMarkdown).join(", ") + ")" +
     (details.excerpt ? "\n\n" + fencedExcerpt(details.excerpt) + "\n" : "");
 }
 
@@ -146,7 +179,7 @@ function fencedExcerpt(excerpt: string): string {
     : excerpt;
   const longestRun = Math.max(0, ...[...body.matchAll(/`+/g)].map((run) => run[0].length));
   const fence = "`".repeat(Math.max(3, longestRun + 1));
-  return [fence, ...body.split(/\r?\n/), fence].map((line) => "  " + line).join("\n");
+  return [fence, ...body.split(/\r\n?|\n/), fence].map((line) => "  " + line).join("\n");
 }
 
 function renderMarkdown({ engagement, findings, evidence, assets, methodology, chainValid, redacted }: ReportContext): string {
@@ -159,10 +192,10 @@ function renderMarkdown({ engagement, findings, evidence, assets, methodology, c
     info: sorted.filter((f) => f.severity === "info").length,
   };
 
-  let md = `# Security Assessment Report — ${engagement.name}\n\n`;
+  let md = `# Security Assessment Report — ${inlineMarkdown(engagement.name)}\n\n`;
   md += `**Date:** ${new Date().toISOString().split("T")[0]}\n`;
-  md += `**Target:** ${engagement.scope.target}\n`;
-  md += `**Platform:** ${engagement.scope.platform || "N/A"}\n`;
+  md += `**Target:** ${inlineMarkdown(engagement.scope.target)}\n`;
+  md += `**Platform:** ${inlineMarkdown(engagement.scope.platform || "N/A")}\n`;
   md += `**Engagement status:** ${engagement.status}\n\n`;
 
   md += `## Executive Summary\n\n`;
@@ -179,13 +212,13 @@ function renderMarkdown({ engagement, findings, evidence, assets, methodology, c
     state + " " + sorted.filter((finding) => reviewDetails(finding).reviewState === state).length,
   ).join(", ") + "\n\n";
   const highRisk = sorted.filter((finding) => finding.severity === "critical" || finding.severity === "high");
-  md += "High-risk findings: " + (highRisk.map((finding) => "#" + finding.number + " " + finding.title).join(", ") || "None") + "\n\n";
+  md += "High-risk findings: " + (highRisk.map((finding) => "#" + finding.number + " " + inlineMarkdown(finding.title)).join(", ") || "None") + "\n\n";
   md += "Stored evidence chain: " + (chainValid === undefined ? "Not verified" : chainValid ? "Verified" : "Integrity alert") + "\n\n";
   if (redacted !== undefined) md += "Report redaction: " + (redacted ? "Enabled" : "Disabled") + "\n\n";
 
   md += "## Scope & Coverage\n\n";
-  md += "In scope: " + (engagement.scope.inScope.join(", ") || "(none)") + "\n\n";
-  md += "Out of scope: " + (engagement.scope.outOfScope.join(", ") || "(none)") + "\n\n";
+  md += "In scope: " + (engagement.scope.inScope.map(inlineMarkdown).join(", ") || "(none)") + "\n\n";
+  md += "Out of scope: " + (engagement.scope.outOfScope.map(inlineMarkdown).join(", ") || "(none)") + "\n\n";
   md += "Assets tested: " + assets.filter((asset) => asset.coverageStatus === "tested").length + " / " + assets.length + "\n\n";
   md += "Methodology checked: " + methodology.filter((item) => item.checked).length + " / " + methodology.length + "\n\n";
   const categories = new Map<string, { checked: number; total: number }>();
@@ -196,38 +229,32 @@ function renderMarkdown({ engagement, findings, evidence, assets, methodology, c
     categories.set(item.category, category);
   }
   for (const [name, category] of categories) {
-    md += "- " + name + ": " + category.checked + " / " + category.total + "\n";
+    md += "- " + inlineMarkdown(name) + ": " + category.checked + " / " + category.total + "\n";
   }
   if (categories.size) md += "\n";
 
   md += `## Findings\n\n`;
   for (const f of sorted) {
-    md += `### #${f.number} [${f.severity.toUpperCase()}] ${f.title}\n\n`;
+    md += `### #${f.number} [${f.severity.toUpperCase()}] ${inlineMarkdown(f.title)}\n\n`;
     md += `- **Status:** ${f.status} | **Confidence:** ${f.confidence}\n`;
     md += reviewMarkdown(f, "- ") + "\n";
-    if (f.cvss) md += `- **CVSS:** ${f.cvss}\n`;
-    if (f.cwe) md += `- **CWE:** ${f.cwe}\n`;
-    if (f.endpoint) md += `- **Endpoint:** \`${f.endpoint}\`\n`;
-    if (f.tags.length) md += `- **Tags:** ${f.tags.join(", ")}\n`;
-    md += `\n**Description**\n\n${f.description || "(none)"}\n\n`;
+    if (f.cvss) md += `- **CVSS:** ${inlineMarkdown(f.cvss)}\n`;
+    if (f.cwe) md += `- **CWE:** ${inlineMarkdown(f.cwe)}\n`;
+    if (f.endpoint) md += `- **Endpoint:** ${inlineMarkdown(f.endpoint)}\n`;
+    if (f.tags.length) md += `- **Tags:** ${f.tags.map(inlineMarkdown).join(", ")}\n`;
+    md += `\n**Description**\n\n${f.description ? proseMarkdown(f.description) : "(none)"}\n\n`;
     if (f.steps.length > 0) {
-      md += `**Steps to Reproduce**\n\n`;
-      f.steps.forEach((step, idx) => {
-        md += `${idx + 1}. ${step}\n`;
-      });
-      md += `\n`;
+      md += `**Steps to Reproduce**\n\n${stepsMarkdown(f.steps)}\n\n`;
     }
-    if (f.impact) md += `**Impact**\n\n${f.impact}\n\n`;
-    if (f.remediation) md += `**Remediation**\n\n${f.remediation}\n\n`;
+    if (f.impact) md += `**Impact**\n\n${proseMarkdown(f.impact)}\n\n`;
+    if (f.remediation) md += `**Remediation**\n\n${proseMarkdown(f.remediation)}\n\n`;
     const attached = receiptsFor(f, evidence);
     if (attached.length > 0) {
       md += `**Evidence**\n\n`;
       md += attached.map(citeMarkdown).join("\n") + "\n\n";
     }
     if (f.references.length > 0) {
-      md += `**References**\n\n`;
-      for (const r of f.references) md += `- ${r}\n`;
-      md += `\n`;
+      md += `**References**\n\n${referencesMarkdown(f.references)}\n\n`;
     }
     md += `---\n\n`;
   }
@@ -237,29 +264,30 @@ function renderMarkdown({ engagement, findings, evidence, assets, methodology, c
 function renderHackerOne({ engagement, findings, evidence }: ReportContext): string {
   const active = [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
 
-  if (active.length === 0) return `# No matching findings for ${engagement.name}.\n`;
+  if (active.length === 0) return `# No matching findings for ${inlineMarkdown(engagement.name)}.\n`;
 
   return active
     .map((f) => {
       const parts = [
-        `## ${f.title}`,
-        `**Target:** ${engagement.scope.target}`,
+        `## ${inlineMarkdown(f.title)}`,
+        `**Target:** ${inlineMarkdown(engagement.scope.target)}`,
         `**Status:** ${f.status}`,
         reviewMarkdown(f),
-        `**Severity:** ${f.severity}${f.cvss ? ` (CVSS: ${f.cvss})` : ""}`,
+        `**Severity:** ${f.severity}${f.cvss ? ` (CVSS: ${inlineMarkdown(f.cvss)})` : ""}`,
       ];
-      if (f.cwe) parts.push(`**Weakness:** ${f.cwe}`);
-      if (f.endpoint) parts.push(`**Asset:** ${f.endpoint}`);
-      parts.push(`\n### Summary\n\n${f.description}`);
+      if (f.cwe) parts.push(`**Weakness:** ${inlineMarkdown(f.cwe)}`);
+      if (f.endpoint) parts.push(`**Asset:** ${inlineMarkdown(f.endpoint)}`);
+      parts.push(`\n### Summary\n\n${proseMarkdown(f.description)}`);
       if (f.steps.length) {
         parts.push(
-          `\n### Steps To Reproduce\n\n${f.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}`,
+          `\n### Steps To Reproduce\n\n${stepsMarkdown(f.steps)}`,
         );
       }
-      if (f.impact) parts.push(`\n### Impact\n\n${f.impact}`);
-      if (f.remediation) parts.push(`\n### Suggested Remediation\n\n${f.remediation}`);
+      if (f.impact) parts.push(`\n### Impact\n\n${proseMarkdown(f.impact)}`);
+      if (f.remediation) parts.push(`\n### Suggested Remediation\n\n${proseMarkdown(f.remediation)}`);
       const receipts = receiptsFor(f, evidence);
       if (receipts.length) parts.push("\n### Evidence receipts\n\n" + receipts.map(citeMarkdown).join("\n"));
+      if (f.references.length) parts.push("\n### References\n\n" + referencesMarkdown(f.references));
       return parts.join("\n");
     })
     .join("\n\n---\n\n");

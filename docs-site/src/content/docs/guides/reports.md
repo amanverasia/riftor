@@ -16,6 +16,8 @@ Riftor builds reports from the engagement's findings, evidence, assets and metho
 | HTML | `html` | Self-contained page. |
 | PDF | `pdf` | Zero-dependency PDF 1.4. |
 
+Markdown and HackerOne exports display finding text, evidence titles, and references as literal text. Evidence excerpts appear in fenced code blocks.
+
 Preview and download from the **Findings** view, or call the API:
 
 ```text
