@@ -8,10 +8,22 @@ The Riftor Browser gives agents a real browser for single-page apps and authenti
 ## What it does
 
 - Runs headless Chromium on the machine where the session runs, in browser contexts that belong to an engagement.
-- Checks **every** navigation and subresource request against engagement scope on the control plane. Out-of-scope requests and private, loopback or metadata addresses that are not explicitly in scope are blocked. Hostnames are resolved and every A/AAAA record is checked for all request types, so an in-scope name that resolves to `127.0.0.1` or a metadata address (DNS rebinding) is blocked too, unless that address range is itself listed in-scope. The agent-side `riftor_browser` tool applies the same shared check before navigating.
+- Checks **every** navigation and subresource request against engagement scope on the control plane. Out-of-scope requests and private, loopback or metadata addresses that are not explicitly in scope are blocked. Hostnames are resolved and every A/AAAA record is checked for all request types, so an in-scope name that resolves to `127.0.0.1` or a metadata address (DNS rebinding) is blocked too, unless that address range is itself listed in-scope. The agent-side `riftor_browser` tool applies the same shared check before navigating. Connections are pinned to the checked addresses, as described in [Network pinning](#network-pinning).
 - Mirrors the page live in Mission Control so you can watch, and lets you click and type to log in yourself.
 - Saves and reuses **auth profiles** (cookies and storage) per engagement, so an agent can start already signed in.
 - Captures screenshots as evidence in the [SHA-256 chain](/concepts/evidence-chain/), optionally linked to a finding.
+
+## Network pinning
+
+Chromium never resolves target hostnames itself. Each browser context sends all of its traffic through its own small proxy on `127.0.0.1`, which runs alongside the browser on the same machine (the control plane or a remote node). For every connection, the proxy:
+
+1. Resolves the hostname once and checks **every** returned address against the engagement's scope and the private, loopback, link-local and metadata rules.
+2. Connects to one of those checked IP addresses, never to the hostname. A DNS-rebinding server that gives the check a public address and then gives the browser `127.0.0.1` or `169.254.169.254` cannot redirect the connection, because there is no second lookup.
+3. Tunnels HTTPS and `wss://` with `CONNECT`, so TLS stays end-to-end between Chromium and the site and certificates are still validated against the hostname. Riftor does not intercept TLS.
+
+DNS failures and timeouts **fail closed**: the request is refused with `502`. A blocked destination gets `403`. Loopback addresses are not exempt from the proxy, so a local lab target is reachable only when its address is listed in scope, for example `127.0.0.1` or `192.168.1.0/24`. Each proxy connection carries one destination. Plain HTTP requests are sent with `Connection: close`, so the browser opens a new connection, which is checked again, for its next request. Chromium is launched with QUIC disabled and with a policy that keeps WebRTC from using UDP outside the proxy.
+
+The pre-flight check on each request still runs as well. It applies strict-mode navigation rules and records blocked requests for the **Browser** view. If its quicker DNS lookup fails, it lets the request through, and the proxy then makes the final decision.
 
 ## Runtime provisioning
 
