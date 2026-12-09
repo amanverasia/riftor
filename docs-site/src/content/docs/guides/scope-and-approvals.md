@@ -21,6 +21,9 @@ The matcher (`scopeMatcher.ts` in `@riftor/contracts`) is anchored on label boun
 
 - It strips the scheme, user info, path, query, fragment, port and trailing dot from a host, and a leading `*.` from wildcard entries.
 - It validates IPv4 octets (0 to 255) and CIDR prefix lengths (0 to 32).
+- IPv4-mapped IPv6 addresses (`::ffff:10.0.0.5`, `::ffff:a00:5`) are compared as their IPv4 address, so they match IPv4 and CIDR rules in both lists.
+- An entry containing `/` that looks like a CIDR range but is not valid (for example `10.0.0.0/33` or `10.0.0.0/`) never matches, and the API rejects it with HTTP 400 when you create an engagement or update its scope. Trailing commas, semicolons and whitespace (`10.10.99.0/24,`) are trimmed.
+- `riftor_http` and `riftor_probe` only accept `http:` and `https:` URLs; `file://`, `gopher://` and other schemes are refused before any scope check or request.
 - It checks `outOfScope` before `inScope`, so an exclusion always wins.
 - Ambiguous numeric IP spellings (octal, hex, 32-bit integer) are treated as out of scope rather than guessed at.
 - Well-known OSINT infrastructure such as `crt.sh`, `api.shodan.io` and `web.archive.org` is exempt.

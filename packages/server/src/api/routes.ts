@@ -3,6 +3,7 @@ import { join, normalize, resolve } from "node:path";
 import {
   ACTIVITY_TYPES,
   evaluateScopeHost,
+  validateScopeEntries,
   isInfraHost,
   normalizeHost,
   type AccessRole,
@@ -382,6 +383,10 @@ export function createHttpHandler(deps: RouteDeps) {
           mode: body.scope?.mode ?? "strict",
           notes: body.scope?.notes,
         };
+        const scopeWarnings = validateScopeEntries(scope);
+        if (scopeWarnings.length) {
+          return errJson(`Invalid scope: ${scopeWarnings.map((w) => w.message).join("; ")}`, 400);
+        }
         const engagement = stores.createEngagement({
           name: body.name,
           workdir: body.workdir,
@@ -411,6 +416,12 @@ export function createHttpHandler(deps: RouteDeps) {
             status?: "active" | "paused" | "archived";
             scope?: Scope;
           }>(req);
+          if (body.scope) {
+            const scopeWarnings = validateScopeEntries(body.scope);
+            if (scopeWarnings.length) {
+              return errJson(`Invalid scope: ${scopeWarnings.map((w) => w.message).join("; ")}`, 400);
+            }
+          }
           const updated = stores.updateEngagement(engId, body)!;
           wsHub.broadcast({ type: "engagement.updated", engagement: updated });
           if (body.scope) {
@@ -454,6 +465,10 @@ export function createHttpHandler(deps: RouteDeps) {
             inScope: body.inScope ?? eng.scope.inScope,
             outOfScope: body.outOfScope ?? eng.scope.outOfScope,
           };
+          const scopeWarnings = validateScopeEntries(nextScope);
+          if (scopeWarnings.length) {
+            return errJson(`Invalid scope: ${scopeWarnings.map((w) => w.message).join("; ")}`, 400);
+          }
           const updated = stores.updateEngagement(engId, { scope: nextScope })!;
           wsHub.broadcast({ type: "engagement.updated", engagement: updated });
           void browserHub?.updateEngagementScope(engId, updated.scope);
