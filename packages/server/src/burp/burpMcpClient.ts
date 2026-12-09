@@ -328,7 +328,7 @@ export class BurpMcpClient {
     await this.rpc("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "riftor", version: "1.9.0" },
+      clientInfo: { name: "riftor", version: "1.10.0" },
     });
     this.initialized = true;
     try {
