@@ -156,6 +156,24 @@ function headerName(header: string): string {
 }
 
 /**
+ * Parse a tool-supplied URL and require an http(s) scheme. Anything else
+ * (file://, gopher://, ftp://, ...) is refused before scope evaluation or curl.
+ */
+export function parseHttpUrl(raw: unknown): URL {
+  if (typeof raw !== "string" || !raw.trim()) throw new Error("Invalid URL: url is required");
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid URL: ${raw}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`BLOCKED: Disallowed URL scheme "${parsed.protocol}" (only http/https allowed).`);
+  }
+  return parsed;
+}
+
+/**
  * Decide what the next hop of a redirect chain may send.
  * Returns null when the response is not a followable redirect.
  * `assertInScope` receives the next hop's host and is expected to throw when it
@@ -378,7 +396,7 @@ export default function riftorExtension(pi: ExtensionApi) {
       if (typeof raw !== "string" || !raw.trim()) continue;
       let host: string;
       try {
-        host = new URL(raw).hostname;
+        host = parseHttpUrl(raw).hostname;
       } catch {
         return { block: true, reason: `Blocked ${event.toolName}: "${raw}" is not a valid http(s) URL.` };
       }
@@ -646,6 +664,9 @@ export default function riftorExtension(pi: ExtensionApi) {
     async execute(_id, params, signal) {
       await refreshSnapshot();
       assertSafeTarget(params.target);
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(params.target) && !/^https?:\/\//i.test(params.target)) {
+        throw new Error(`BLOCKED: Disallowed URL scheme in target "${params.target}" (only http/https allowed).`);
+      }
       assertScopeForHost(params.target);
 
       const profile = cachedSnapshot?.engagement.noiseProfile ?? noiseProfile;
@@ -743,12 +764,7 @@ export default function riftorExtension(pi: ExtensionApi) {
     }),
     async execute(_id, params, signal) {
       await refreshSnapshot();
-      let host: string;
-      try {
-        host = new URL(params.url).hostname;
-      } catch {
-        throw new Error(`Invalid URL: ${params.url}`);
-      }
+      const host = parseHttpUrl(params.url).hostname;
       assertScopeForHost(host);
 
       const method = params.method || "GET";
@@ -866,12 +882,7 @@ export default function riftorExtension(pi: ExtensionApi) {
     }),
     async execute(_id, params, signal) {
       await refreshSnapshot();
-      let host: string;
-      try {
-        host = new URL(params.url).hostname;
-      } catch {
-        throw new Error(`Invalid URL: ${params.url}`);
-      }
+      const host = parseHttpUrl(params.url).hostname;
       assertScopeForHost(host);
 
       const probeClass = params.vulnClass as ProbeClass;
