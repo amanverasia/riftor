@@ -45,9 +45,13 @@ Each host gets one of three verdicts: `in_scope`, `out_of_scope` or `unlisted` (
 
 **Operator prompt.** Before the agent runs a `bash` command, a Caido sender tool (`caido_send_request`, `caido_batch_send`, `caido_edit_request`, `caido_race_window_send`) or `riftor_probe`, the extension checks the target host. If the verdict is "stopped", the session pauses and asks you, as described [below](#the-approval-flow). In bash commands, loopback addresses and the OSINT infrastructure hosts are skipped. If no operator interface is available to ask, the call is blocked.
 
-**Hard block.** The tools `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp` and `riftor_browser` check the host again inside the tool and refuse with a `BLOCKED` error. There is no prompt here. To let the agent continue, add the host to the engagement's in-scope list (for example from an earlier **Allow Host for Engagement**, or in **Attack Surface**). `riftor_burp` scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks every non-OSINT host.
+**Hard block.** The tools `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp` and `riftor_browser` check the host again inside the tool and refuse with a `BLOCKED` error. There is no prompt here when scope is known (unknown scope is handled separately, [below](#when-scope-cannot-be-loaded)). To let the agent continue, add the host to the engagement's in-scope list (for example from an earlier **Allow Host for Engagement**, or in **Attack Surface**). `riftor_burp` scans the whole argument tree for URLs, `Host:` headers and IPv4 literals and checks every non-OSINT host.
 
 The [Riftor Browser](/guides/browser/) is additionally guarded on the control plane: it blocks out-of-scope requests, blocks private, loopback and metadata addresses unless they are explicitly in scope, and in strict mode blocks top-level navigation to unlisted hosts.
+
+## When scope cannot be loaded
+
+If the extension is connected to the control plane but the engagement snapshot cannot be fetched (an error, or a response without a readable scope), checks do not silently skip. The extension retries the fetch on subsequent tool calls and warns the operator once with a `scope_unavailable` warning. While scope is unknown, network-bearing calls — `bash` commands with hosts, Caido sender tools, and `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp` and `riftor_browser` — pause for operator confirmation like an out-of-scope prompt; if no operator interface is available, they are blocked with a `scope_unavailable` reason. If a usable scope was already fetched earlier in the session, a transient failure keeps using that cached scope instead. Running standalone with no control plane configured is unchanged: no scope is set and no such prompts appear.
 
 ## Dangerous commands
 
