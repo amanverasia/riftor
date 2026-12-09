@@ -330,11 +330,27 @@ describe("Resilient Remote Node Disconnect & Failure Tracking", () => {
       connectionWarning: "machine_offline",
     });
 
-    stores.reconcileStaleOnStartup();
+    const localWorking = stores.createSessionRecord({
+      engagementId,
+      machineId: "mch_local",
+      provider: "omp",
+      role: "recon",
+      title: "Startup Reconcile Local",
+      workdir: "/tmp/eng",
+    });
+    stores.updateSessionState(localWorking.id, { status: "working", connectionWarning: "machine_offline" });
 
-    expect(stores.getSession(working.id)?.status).toBe("stopped");
-    expect(stores.getSession(working.id)?.connectionWarning).toBeUndefined();
-    expect(stores.getSession(idle.id)?.connectionWarning).toBeUndefined();
+    const waiting = stores.reconcileStaleOnStartup();
+
+    // #138: local agents died with the server, so their sessions stop; remote
+    // sessions may still run on the node, so they stay live (with the offline
+    // warning) until the node reconnects and reattaches or retires them.
+    expect(stores.getSession(localWorking.id)?.status).toBe("stopped");
+    expect(stores.getSession(localWorking.id)?.connectionWarning).toBeUndefined();
+    expect(stores.getSession(working.id)?.status).toBe("working");
+    expect(stores.getSession(working.id)?.connectionWarning).toBe("machine_offline");
+    expect(stores.getSession(idle.id)?.status).toBe("idle");
+    expect(waiting).toEqual([machineId]);
 
     // Verify offline remote_daemon createSession sets errorCategory: "machine_offline"
     nodeHub.handleClose(sock.ws);
