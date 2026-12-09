@@ -232,7 +232,7 @@ export class RiftorMcpServer {
         id,
         result: {
           protocolVersion: "2024-11-05",
-          serverInfo: { name: "riftor", version: "1.7.2" },
+          serverInfo: { name: "riftor", version: "1.8.0" },
           capabilities: { tools: {} },
         },
       };

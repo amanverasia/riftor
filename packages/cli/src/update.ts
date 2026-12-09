@@ -142,9 +142,9 @@ export function resolveSourceRoot(
   }
 
   throw new Error(
-    "Could not find a Riftor source checkout. `riftor update` updates a git clone of the repository; " +
-      "standalone installs update by re-running the installer or `brew upgrade --formula riftor`. " +
-      "Pass --dir <path> to point at a checkout.",
+    "Could not find a Riftor install to update: this binary is not from Homebrew or install.sh, and no " +
+      "source checkout was found from the current directory. Pass --dir <path> to point at a checkout, or " +
+      "reinstall with `curl -fsSL https://riftor.dev/install.sh | sh`.",
   );
 }
 
