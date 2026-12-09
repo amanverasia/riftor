@@ -32,6 +32,7 @@ import {
   parseRole,
   parseScopeMode,
 } from "./args.ts";
+import { BROWSER_USAGE, runBrowserCommand } from "./browser.ts";
 import { apiRequest, normalizeBaseUrl, resolveClientTarget, type ClientTarget } from "./client.ts";
 import { formatDoctorReport, runDoctor, summarizeDoctor } from "./doctor.ts";
 import {
@@ -81,6 +82,8 @@ Usage:
   riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
   riftor doctor [--json]
   riftor update [--check] [--no-build] [--dir <path>]
+  riftor browser status [--json] [--dir <path>]
+  riftor browser install [--force] [--dir <path>]     (headless Chromium for the Riftor Browser)
   riftor status [--json]
   riftor tailscale [--json]
   riftor sessions list [--json]
@@ -846,6 +849,11 @@ async function main() {
   if (cmd === "start") return await cmdStart(flags);
   if (cmd === "doctor") return await cmdDoctor(flags);
   if (cmd === "update") return await cmdUpdate(flags);
+  if (cmd === "browser") {
+    assertKnownFlags(flags, ["json", "dir", "force"], BROWSER_USAGE);
+    process.exitCode = await runBrowserCommand(rest, flags);
+    return;
+  }
   if (cmd === "status") return await cmdStatus(flags);
   if (cmd === "tailscale") return await cmdTailscale(flags);
   if (cmd === "sessions") return await cmdSessions(rest, flags);
