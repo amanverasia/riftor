@@ -13,6 +13,7 @@ import {
   isIpInCidr,
   isIpv6,
   isLoopbackHost,
+  isPlausibleHost,
   isTailscaleOrLoopbackIp,
   matchesScopeEntry,
   normalizeHost,
@@ -442,5 +443,105 @@ describe("extractHostsFromCommand IPv6", () => {
     expect(extractHostsFromCommand("curl -s http://[::ffff:10.0.0.5]/")).toContain("::ffff:10.0.0.5");
     // Short hex fragments are valid IPv6 but almost always code, not targets.
     expect(extractHostsFromCommand("nmap a::b")).toEqual([]);
+  });
+});
+
+describe("isPlausibleHost and local file scan filtering (#97)", () => {
+  test("validates plausible network hostnames and rejects regex/glob fragments", () => {
+    for (const valid of [
+      "api.hookdeck.com",
+      "sub.example.co.uk",
+      "xn--mnchen-3ya.de",
+      "xn--r8jz45g.xn--zckzah",
+      "localhost",
+      "10.10.1.5",
+      "2001:db8::1",
+    ]) {
+      expect(isPlausibleHost(valid)).toBe(true);
+    }
+
+    for (const invalid of [
+      "a-za-z0-9.-",
+      "-bad.example.com",
+      "bad-.example.com",
+      "example.com.",
+      "a..example.com",
+      "example.a",
+      "v1.2",
+      "[a-z].example.com",
+      "foo*.example.com",
+      "foo+bar.com",
+      "(a|b).com",
+      "foo?bar.com",
+      "foo^bar.com",
+      "foo$bar.com",
+      "foo\\bar.com",
+      "foo{1}.com",
+      "",
+    ]) {
+      expect(isPlausibleHost(invalid)).toBe(false);
+    }
+  });
+
+  test("ignores URL regex patterns and literal URLs inside local file/text commands", () => {
+    // Exact command from issue #97
+    expect(
+      extractHostsFromCommand(
+        "cd .../recon/dashboard && grep -rhoaE 'https://[a-zA-Z0-9.-]*hookdeck[a-zA-Z0-9./_-]*' js/*.js | sort | uniq -c | sort -rn | head -30",
+      ),
+    ).toEqual([]);
+
+    for (const localCmd of [
+      "grep -Eo 'https://api.hookdeck.com/[^\"\\']+' bundle.js",
+      "egrep 'https://[a-z]+\\.example\\.com' access.log",
+      "rg 'https://([a-z0-9-]+\\.)+hookdeck\\.com' dist/",
+      "sed -n 's|https://api.hookdeck.com|replacement|gp' dump.txt",
+      "awk '/https:\\/\\/api.hookdeck.com/ {print $1}' log.txt",
+      "cat saved-urls.txt | head -n 10 | tail -n 5",
+      "jq -r '.url // \"https://api.hookdeck.com\"' data.json",
+      "strings app.bin | grep 'https://api.hookdeck.com'",
+      "diff -u old.txt new.txt",
+      'echo "Found https://other.example.com"',
+      "cat patterns.txt | xargs grep 'https://api.hookdeck.com'",
+      "command -v curl",
+    ]) {
+      expect(extractHostsFromCommand(localCmd)).toEqual([]);
+    }
+  });
+
+  test("still extracts real hosts from network commands, wrappers, pipes, and command substitutions", () => {
+    expect(extractHostsFromCommand("curl -s https://api.hookdeck.com/v1")).toEqual(["api.hookdeck.com"]);
+    expect(
+      extractHostsFromCommand("cd recon && grep 'https://api.hookdeck.com' js/*.js && curl -s https://api.hookdeck.com/v1"),
+    ).toEqual(["api.hookdeck.com"]);
+    expect(extractHostsFromCommand("curl -s https://api.hookdeck.com?foo=bar")).toEqual(["api.hookdeck.com"]);
+    expect(extractHostsFromCommand("curl -s https://api.hookdeck.com./v1")).toEqual(["api.hookdeck.com"]);
+    expect(extractHostsFromCommand("curl -s https://例え.テスト/")).toEqual(["xn--r8jz45g.xn--zckzah"]);
+    expect(extractHostsFromCommand("command curl -s https://api.hookdeck.com/v1")).toEqual(["api.hookdeck.com"]);
+    expect(extractHostsFromCommand("cat urls.txt | xargs -I{} curl -s https://api.hookdeck.com/{}")).toEqual([
+      "api.hookdeck.com",
+    ]);
+    expect(extractHostsFromCommand("cat urls.txt | xargs -P 4 -n 1 curl -s https://api.hookdeck.com/")).toEqual([
+      "api.hookdeck.com",
+    ]);
+    expect(extractHostsFromCommand("echo https://api.hookdeck.com | httpx -silent")).toEqual(["api.hookdeck.com"]);
+    expect(extractHostsFromCommand("echo $(curl -s https://api.hookdeck.com/v1)")).toEqual(["api.hookdeck.com"]);
+  });
+
+  test("ignores regex, glob, and malformed URL fragments even in non-local commands", () => {
+    expect(
+      extractHostsFromCommand(
+        "python3 -c \"re.findall(r'https://[a-zA-Z0-9.-]*hookdeck[a-zA-Z0-9./_-]*', s)\"",
+      ),
+    ).not.toContain("a-za-z0-9.-");
+    expect(
+      extractHostsFromCommand(
+        "python3 -c \"pattern = r'https://[a-zA-Z0-9.-]*hookdeck[a-zA-Z0-9./_-]*'\"",
+      ),
+    ).toEqual([]);
+    expect(extractHostsFromCommand('curl "https://[api.hookdeck.com]*/x"')).toEqual([]);
+    expect(extractHostsFromCommand('curl "https://foo*.example.com/"')).toEqual([]);
+    expect(extractHostsFromCommand('curl "https://foo+bar.example.com/"')).toEqual([]);
+    expect(extractHostsFromCommand('curl "https://example.com../"')).toEqual([]);
   });
 });

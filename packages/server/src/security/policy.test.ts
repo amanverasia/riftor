@@ -19,6 +19,14 @@ describe("Security Policy, Scope Parser & Reports", () => {
     expect(evaluateCommandPolicy("curl https://crt.sh/?q=target.com", scope).action).toBe("allow");
     expect(evaluateCommandPolicy("rm -rf /", scope).action).toBe("block");
     expect(evaluateCommandPolicy("hping3 --flood target.com", scope).action).toBe("ask");
+
+    const localScan = evaluateCommandPolicy(
+      "cd .../recon/dashboard && grep -rhoaE 'https://[a-zA-Z0-9.-]*hookdeck[a-zA-Z0-9./_-]*' js/*.js | sort | uniq -c | sort -rn | head -30",
+      scope,
+    );
+    expect(localScan.action).toBe("allow");
+    expect(localScan.matchedHosts).toEqual([]);
+    expect(evaluateCommandPolicy("curl -s https://api.hookdeck.com/v1", scope).action).toBe("ask");
   });
 
   test("frames untrusted tool output with nonce markers and sanitizes collision", () => {
