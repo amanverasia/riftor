@@ -1874,6 +1874,21 @@ export class RiftorStores {
     this.db.query("UPDATE node_tokens SET machine_id = ?, last_used_at = ? WHERE id = ?").run(machineId, nowIso(), tokenId);
   }
 
+  /** Machine id a node token is bound to, if any (authoritative DB value). */
+  getNodeTokenMachineId(tokenId: string): string | undefined {
+    const row = this.db.query("SELECT machine_id FROM node_tokens WHERE id = ?").get(tokenId) as
+      | { machine_id: string | null }
+      | null;
+    return row?.machine_id || undefined;
+  }
+
+  /** True when a different, non-revoked node token is already bound to this machine. */
+  isMachineBoundToOtherNodeToken(machineId: string, tokenId: string): boolean {
+    return !!this.db
+      .query("SELECT 1 FROM node_tokens WHERE machine_id = ? AND id != ? AND revoked_at IS NULL LIMIT 1")
+      .get(machineId, tokenId);
+  }
+
   revokeNodeToken(id: string): boolean {
     const res = this.db
       .query("UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")

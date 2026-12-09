@@ -61,6 +61,32 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface ParsedHello {
+  machineId?: string;
+  name?: string;
+  capabilities: MachineCapabilities;
+  activeSessionIds?: string[];
+}
+
+function parseHelloPayload(payload: unknown): ParsedHello | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const p = payload as Record<string, unknown>;
+  if (p.machineId != null && (typeof p.machineId !== "string" || !p.machineId.trim())) return null;
+  if (p.name != null && typeof p.name !== "string") return null;
+  if (!p.capabilities || typeof p.capabilities !== "object" || Array.isArray(p.capabilities)) return null;
+  let activeSessionIds: string[] | undefined;
+  if (p.activeSessionIds != null) {
+    if (!Array.isArray(p.activeSessionIds) || !p.activeSessionIds.every((x) => typeof x === "string")) return null;
+    activeSessionIds = p.activeSessionIds as string[];
+  }
+  return {
+    machineId: (p.machineId as string | undefined) || undefined,
+    name: p.name as string | undefined,
+    capabilities: p.capabilities as MachineCapabilities,
+    activeSessionIds,
+  };
+}
+
 export class NodeHub {
   private static readonly TERMINAL_SESSION_STATUSES: ReadonlySet<string> = new Set([
     "stopped",
@@ -221,26 +247,48 @@ export class NodeHub {
     } catch {
       return;
     }
+    if (!frame || typeof frame !== "object" || typeof (frame as { type?: unknown }).type !== "string") return;
 
     if (frame.type === "node.hello") {
-      const requestedId = frame.payload.machineId;
-      let existingId: string | undefined;
-      if (requestedId) {
-        const m = this.stores.getMachine(requestedId);
-        if (m && m.kind === "remote_daemon") existingId = m.id;
+      const hello = parseHelloPayload((frame as { payload?: unknown }).payload);
+      if (!hello) {
+        console.warn(`[riftor] Rejected malformed node.hello from token ${ws.data.tokenId}`);
+        this.rejectHello(ws, "Malformed node.hello");
+        return;
       }
-      if (!existingId) {
-        const prev = this.tokenToMachine.get(ws.data.tokenId);
-        if (prev && this.stores.getMachine(prev)?.kind === "remote_daemon") {
-          existingId = prev;
+      const requestedId = hello.machineId;
+      // The DB binding is authoritative: ws.data.machineId is only a snapshot
+      // from socket upgrade time.
+      const boundId = this.stores.getNodeTokenMachineId(ws.data.tokenId);
+      let existingId: string | undefined;
+      if (boundId) {
+        if (requestedId && requestedId !== boundId) {
+          console.warn(
+            `[riftor] Rejected node.hello: token ${ws.data.tokenId} is bound to ${boundId} but requested ${requestedId}`,
+          );
+          this.rejectHello(ws, "Node token is bound to a different machine");
+          return;
+        }
+        if (this.stores.getMachine(boundId)?.kind === "remote_daemon") existingId = boundId;
+      } else if (requestedId) {
+        const m = this.stores.getMachine(requestedId);
+        if (m && m.kind === "remote_daemon") {
+          if (this.stores.isMachineBoundToOtherNodeToken(m.id, ws.data.tokenId)) {
+            console.warn(
+              `[riftor] Rejected node.hello: machine ${requestedId} is bound to a different node token than ${ws.data.tokenId}`,
+            );
+            this.rejectHello(ws, "Machine is bound to a different node token");
+            return;
+          }
+          existingId = m.id;
         }
       }
 
-      const name = frame.payload.name?.trim() || ws.data.label || "remote-node";
+      const name = hello.name?.trim() || ws.data.label || "remote-node";
       let machine = this.stores.upsertRemoteNodeMachine({
         id: existingId,
         name,
-        capabilities: frame.payload.capabilities,
+        capabilities: hello.capabilities,
       });
       this.stores.linkNodeTokenMachine(ws.data.tokenId, machine.id);
 
@@ -253,6 +301,11 @@ export class NodeHub {
         }
       }
 
+      const prevMachineId = ws.data.machineId;
+      if (prevMachineId && prevMachineId !== machine.id && this.sockets.get(prevMachineId) === ws) {
+        this.sockets.delete(prevMachineId);
+        this.clearHeartbeatWatchdog(prevMachineId);
+      }
       ws.data.machineId = machine.id;
       this.sockets.set(machine.id, ws);
       this.tokenToMachine.set(ws.data.tokenId, machine.id);
@@ -285,8 +338,8 @@ export class NodeHub {
       ws.send(JSON.stringify(welcome));
       this.wsHub.broadcast({ type: "machine.updated", machine });
       this.sessionHandlers?.onNodeReconnected?.(machine.id);
-      if (Array.isArray(frame.payload.activeSessionIds)) {
-        this.reconcileSessions(machine.id, frame.payload.activeSessionIds);
+      if (hello.activeSessionIds) {
+        this.reconcileSessions(machine.id, hello.activeSessionIds);
       }
       return;
     }
@@ -321,6 +374,10 @@ export class NodeHub {
     if (frame.type === "node.session.started") {
       const pending = this.pendingRpc.get(frame.requestId);
       if (!pending) return;
+      if (pending.machineId !== machineId) {
+        console.warn(`[riftor] Dropped RPC result from ${machineId} for a request sent to ${pending.machineId}`);
+        return;
+      }
       clearTimeout(pending.timer);
       this.pendingRpc.delete(frame.requestId);
       if (frame.ok) {
@@ -334,6 +391,10 @@ export class NodeHub {
     if (frame.type === "node.rpc.result") {
       const pending = this.pendingRpc.get(frame.requestId);
       if (!pending) return;
+      if (pending.machineId !== machineId) {
+        console.warn(`[riftor] Dropped RPC result from ${machineId} for a request sent to ${pending.machineId}`);
+        return;
+      }
       clearTimeout(pending.timer);
       this.pendingRpc.delete(frame.requestId);
       if (frame.ok) {
@@ -345,21 +406,25 @@ export class NodeHub {
     }
 
     if (frame.type === "node.session.frame") {
+      if (!this.ownsSession(machineId, frame.sessionId, "frame")) return;
       this.sessionHandlers?.onFrame(frame.sessionId, frame.frame);
       return;
     }
 
     if (frame.type === "node.session.ui_request") {
+      if (!this.ownsSession(machineId, frame.sessionId, "ui_request")) return;
       this.sessionHandlers?.onUiRequest(frame.sessionId, frame.request as unknown as RpcUiRequestFrame);
       return;
     }
 
     if (frame.type === "node.session.stderr") {
+      if (!this.ownsSession(machineId, frame.sessionId, "stderr")) return;
       this.sessionHandlers?.onStderr(frame.sessionId, frame.chunk);
       return;
     }
 
     if (frame.type === "node.session.exit") {
+      if (!this.ownsSession(machineId, frame.sessionId, "exit")) return;
       this.sessionHandlers?.onExit(frame.sessionId, frame.code);
       return;
     }
@@ -371,6 +436,21 @@ export class NodeHub {
 
     if (frame.type === "node.browser.status") {
       this.browserHandlers?.onStatus(machineId, frame.status);
+    }
+  }
+
+  /** True only when the stored session lives on the machine bound to the sending socket. */
+  private ownsSession(machineId: string, sessionId: unknown, kind: string): boolean {
+    if (typeof sessionId === "string" && this.stores.getSession(sessionId)?.machineId === machineId) return true;
+    console.warn(`[riftor] Dropped node.session.${kind} from ${machineId} for session it does not own`);
+    return false;
+  }
+
+  private rejectHello(ws: ServerWebSocket<ServerWsData>, reason: string): void {
+    try {
+      ws.close(4003, reason);
+    } catch {
+      // ignore
     }
   }
 
