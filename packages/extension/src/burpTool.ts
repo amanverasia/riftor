@@ -23,7 +23,9 @@ export interface BurpToolDeps {
   client: Pick<RiftorApiClient, "isConnected" | "burpStatus" | "burpTools" | "burpCall">;
   nonce: string;
   refreshSnapshot: () => Promise<unknown>;
-  assertScopeForHost: (host: string) => void;
+  assertScopeForHost: (host: string, opts?: { allowScopeUnknown?: boolean }) => void;
+  isScopeUnknown?: () => boolean;
+  requireScopeKnownOrConfirmed?: (ctx: any, toolName: string, hosts: string[]) => Promise<boolean>;
   wrapUntrusted: (text: string, nonce: string, source: string) => string;
   truncateText: (text: string, maxChars?: number) => string;
 }
@@ -96,7 +98,7 @@ export function extractBurpTargets(value: unknown, depth = 0, seen = new WeakSet
 }
 
 export function registerBurpTool(deps: BurpToolDeps): void {
-  const { pi, client, nonce, refreshSnapshot, assertScopeForHost, wrapUntrusted, truncateText } = deps;
+  const { pi, client, nonce, refreshSnapshot, assertScopeForHost, isScopeUnknown, requireScopeKnownOrConfirmed, wrapUntrusted, truncateText } = deps;
 
   pi.registerTool({
     name: "riftor_burp",
@@ -115,7 +117,7 @@ export function registerBurpTool(deps: BurpToolDeps): void {
       toolName: strSchema("Burp tool name for action=call", true),
       argsJson: strSchema("JSON object of tool arguments, or @/path/to/args.json", true),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       if (!client.isConnected) {
         throw new Error("riftor_burp requires an active Riftor Control Plane connection.");
       }
@@ -158,9 +160,21 @@ export function registerBurpTool(deps: BurpToolDeps): void {
         }
 
         await refreshSnapshot();
-        for (const host of extractBurpTargets(args)) {
-          if (isInfraHost(host)) continue;
-          assertScopeForHost(host);
+        const hosts = extractBurpTargets(args).filter((host) => !isInfraHost(host));
+        // A Burp call can contact a target in ways the host extractor may not
+        // see, so while scope is unknown every call requires confirmation
+        // (the helper/fallback below is a no-op when scope is known).
+        let allowScopeUnknown = false;
+        if (requireScopeKnownOrConfirmed) {
+          allowScopeUnknown = await requireScopeKnownOrConfirmed(ctx, "riftor_burp", hosts);
+        } else if (isScopeUnknown?.()) {
+          const target = hosts.length > 0 ? hosts.join(", ") : "the configured target";
+          throw new Error(
+            `BLOCKED riftor_burp: scope_unavailable — engagement scope could not be fetched from the control plane; refusing to contact target(s) ${target} until scope is known or an operator confirms.`,
+          );
+        }
+        for (const host of hosts) {
+          assertScopeForHost(host, { allowScopeUnknown });
         }
 
         const res = await client.burpCall(params.toolName, args);
