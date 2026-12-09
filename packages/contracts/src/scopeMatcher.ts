@@ -638,6 +638,11 @@ const KNOWN_TLDS = new Set([
   "local", "internal", "test", "example", "invalid", "localhost",
 ]);
 
+/** Pentest-lab / private-network pseudo-TLDs accepted for bare command tokens. */
+const BARE_LAB_TLDS = new Set([
+  "htb", "thm", "lan", "corp", "home", "intranet", "localdomain", "lab", "ctf", "vl",
+]);
+
 const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const REGEX_META_RE = /[\[\](){}*+?|^$\\]/;
 const PLAUSIBLE_TLD_RE = /^(?:[a-z]{2,}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$/;
@@ -931,6 +936,13 @@ function splitShellPipelines(cmd: string): string[][] {
         i++;
         continue;
       }
+      // A single unquoted `&` backgrounds the current command and starts a
+      // new one, but `2>&1`, `<&3`, `&>`/`&>>` and `|&` are not separators.
+      const prev = cmd[i - 1];
+      if (ch === "&" && next !== ">" && prev !== ">" && prev !== "<" && prev !== "|") {
+        flushPipeline();
+        continue;
+      }
       if (ch === "|") {
         flushSeg();
         continue;
@@ -1063,7 +1075,41 @@ export function extractHostsFromCommand(cmd: string): string[] {
   const urlRe =
     /(?:https?|wss?|ftps?|sftp|ssh|ldaps?|rdp|smb|mysql|postgres(?:ql)?|redis|mongodb|grpc|tcp|udp|tls):\/\/([^\s'"`|;&<>()\\\/${},]+)/gi;
   const bareRe =
-    /(?:^|[\s'"`=,(])((?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})/gi;
+    /(?:^|[\s'"`=,(])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:xn--[a-z0-9-]+|[a-z]{2,})|(?:\d{1,3}\.){3}\d{1,3})/gi;
+
+  // Explicit remote-target syntaxes whose host is not preceded by a bare-token
+  // delimiter, so the regexes above miss them: `user@host[:path]` (ssh/scp/
+  // rsync/git), `//host/share` (smbclient, UNC, protocol-relative URLs), and
+  // `@host` server tokens (dig `@10.10.99.1`). The host token also covers
+  // bracketed IPv6 and ambiguous numeric spellings, surfaced like URL hosts.
+  const tokenBoundary = "(?:^|[\\s'\"`=,(;|&:-])";
+  const explicitHostToken =
+    "(?:\\[[^\\]\\s'\"`]+\\]|" +
+    "(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+(?:xn--[a-z0-9-]+|[a-z]{2,})|" +
+    "(?:0x[0-9a-f]+|\\d+)(?:\\.(?:0x[0-9a-f]+|\\d+))*)";
+  const hostBoundary = "(?![A-Za-z0-9-]|\\.[A-Za-z0-9]|\\.\\.)";
+  const userAtHostRe = new RegExp(
+    tokenBoundary + "(?:[A-Za-z0-9._%+\\-$]+@)(" + explicitHostToken + ")" + hostBoundary,
+    "gi",
+  );
+  const slashSlashHostRe = new RegExp(
+    tokenBoundary + "//(?:[A-Za-z0-9._%+\\-$]+@)?(" + explicitHostToken + ")" + hostBoundary,
+    "gi",
+  );
+  const atHostRe = new RegExp(tokenBoundary + "@(" + explicitHostToken + ")" + hostBoundary, "gi");
+
+  const addExplicitHost = (rawHost: string, rejectFileExtensions = false) => {
+    const host = normalizeHost(rawHost);
+    if (!host || host.startsWith("$") || host === "::") return;
+    // Bracketed authorities must be genuine IPv6, not `[regex]` fragments.
+    if (rawHost.startsWith("[") && !isIpv6(host)) return;
+    if (NON_HOST_LITERALS.has(host)) return;
+    if (rejectFileExtensions && !isIp(host) && !isIpv6(host)) {
+      const tld = host.slice(host.lastIndexOf(".") + 1);
+      if (FILE_EXTENSION_TLDS.has(tld)) return;
+    }
+    if (isPlausibleHost(host) || isNumericHostToken(host)) out.add(host);
+  };
 
   for (const pipeline of splitShellPipelines(withoutHeredocs)) {
     const leadingCmds = pipeline.map(extractLeadingCommand);
@@ -1093,6 +1139,20 @@ export function extractHostsFromCommand(cmd: string): string[] {
         }
       }
 
+      // `user@host[:path]`, `//host/share`, and `@host` (dig server) tokens.
+      // A host immediately followed by `(` is a call target, not a remote host.
+      for (const [re, rejectFileExtensions] of [
+        [userAtHostRe, false],
+        [slashSlashHostRe, false],
+        [atHostRe, true],
+      ] as const) {
+        re.lastIndex = 0;
+        while ((match = re.exec(seg)) !== null) {
+          if (seg[match.index + match[0].length] === "(") continue;
+          addExplicitHost(match[1] ?? "", rejectFileExtensions);
+        }
+      }
+
       // Bare IPv6 addresses and IPv6 CIDRs (IPv6 URLs are handled above).
       for (const token of seg.split(/\s+/)) {
         if (!token.includes(":")) continue;
@@ -1116,6 +1176,14 @@ export function extractHostsFromCommand(cmd: string): string[] {
         const token = match[1] ?? "";
         const host = normalizeHost(token);
         if (!host || !host.includes(".")) continue;
+        // A token immediately followed by `(` is a call target (`res.send(`),
+        // not a bare remote host. A trailing alphanumeric/`-`/dot-label means
+        // the capture is only a prefix of a longer token, so skip it too.
+        const afterIdx = match.index + match[0].length;
+        if (seg[afterIdx] === "(") continue;
+        const afterCh = seg[afterIdx] ?? "";
+        const afterNext = seg[afterIdx + 1] ?? "";
+        if (/[A-Za-z0-9-]/.test(afterCh) || (afterCh === "." && /[A-Za-z0-9.]/.test(afterNext))) continue;
         if (isIp(host)) {
           out.add(host);
           continue;
@@ -1124,7 +1192,16 @@ export function extractHostsFromCommand(cmd: string): string[] {
         const lastDot = host.lastIndexOf(".");
         const tld = lastDot >= 0 ? host.slice(lastDot + 1) : "";
         if (FILE_EXTENSION_TLDS.has(tld)) continue;
-        if (!isPlausibleHost(host)) continue;
+        // Bare tokens carry no syntax proving they are remote targets, so
+        // require addable-host plausibility (known/cc/punycode TLD). This
+        // rejects code fragments such as `obj.value` and `d.items` while
+        // keeping real hosts such as `api.example.com`.
+        if (
+          !isAddableHost(host) &&
+          !(tld.startsWith("xn--") && isPlausibleHost(host)) &&
+          !(BARE_LAB_TLDS.has(tld) && isPlausibleHost(host))
+        )
+          continue;
         out.add(host);
       }
     }
