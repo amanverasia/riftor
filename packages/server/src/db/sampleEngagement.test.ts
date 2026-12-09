@@ -351,11 +351,11 @@ describe("POST /api/engagements/sample", () => {
     });
     const scopedResponse = await api("/api/engagements/sample", scoped.rawToken, { method: "POST" });
     expect(scopedResponse.status).toBe(403);
-    expect(await scopedResponse.json()).toEqual({ error: "Forbidden: token restricted to another engagement" });
+    expect(await scopedResponse.json()).toEqual({ error: "Forbidden: install-wide action requires an unscoped token" });
 
     const sessionResponse = await api("/api/engagements/sample", "session-fixture-token", { method: "POST" });
     expect(sessionResponse.status).toBe(403);
-    expect(await sessionResponse.json()).toEqual({ error: "Forbidden: token scoped to another engagement" });
+    expect(await sessionResponse.json()).toEqual({ error: "Forbidden: install-wide action requires an unscoped token" });
 
     expect(stores.listEngagements()).toHaveLength(0);
     expect(events).toHaveLength(0);

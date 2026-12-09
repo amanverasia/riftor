@@ -35,6 +35,8 @@ interface Props {
   statuses: BrowserRuntimeStatus[];
   contexts: BrowserContextSummary[];
   readOnly: boolean;
+  /** False for engagement-scoped tokens: installing the browser runtime is install-wide (#195). */
+  canManageInstall?: boolean;
   initialContextId?: string | null;
   onStatusesChange: (statuses: BrowserRuntimeStatus[]) => void;
   onContextUpserted: (ctx: BrowserContextSummary) => void;
@@ -75,6 +77,7 @@ export function BrowserView({
   statuses,
   contexts,
   readOnly,
+  canManageInstall = true,
   initialContextId,
   onStatusesChange,
   onContextUpserted,
@@ -238,7 +241,7 @@ export function BrowserView({
   const statusBadge = RUNTIME_BADGE[selectedStatus.state];
 
   async function installBrowserRuntime() {
-    if (readOnly) return;
+    if (readOnly || !canManageInstall) return;
     setInstallBusy(true);
     setErrorMsg(null);
     setNoticeMsg(null);
@@ -558,7 +561,7 @@ export function BrowserView({
                     : "Riftor never downloads browsers during startup. Installing official Chrome for Testing (chrome-headless-shell, ~90 MB) happens strictly on demand."}
                 </p>
               </div>
-              {!readOnly && selectedStatus.canInstall && selectedStatus.state !== "installing" && (
+              {!readOnly && canManageInstall && selectedStatus.canInstall && selectedStatus.state !== "installing" && (
                 <button
                   type="button"
                   disabled={installBusy}
