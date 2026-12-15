@@ -57,7 +57,7 @@ describe("engagement activity timeline", () => {
   }
 
   test("records engagement creation", async () => {
-    const page = await activity(engA.id);
+    const page = await activity(engA.id, "?type=engagement.created");
     expect(page.events.map((e) => e.type)).toEqual(["engagement.created"]);
     expect(page.events[0]!.summary).toContain("Activity A");
     expect(page.events[0]!.actorKind).toBe("operator");

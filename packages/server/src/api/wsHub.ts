@@ -57,6 +57,7 @@ function eventSessionId(event: ServerWsEvent): string | undefined {
 export type WsBroadcastListener = (event: ServerWsEvent) => void;
 
 export class WsHub {
+  private static readonly MAX_SESSION_CACHE = 2_000;
   private readonly clients = new Set<ServerWebSocket<WsClientData>>();
   private readonly listeners = new Set<WsBroadcastListener>();
   private readonly sessionEngagementCache = new Map<string, string>();
@@ -73,15 +74,29 @@ export class WsHub {
     return () => this.listeners.delete(listener);
   }
 
+  private setCachedSessionEngagement(sessionId: string, engagementId: string): void {
+    if (this.sessionEngagementCache.has(sessionId)) {
+      this.sessionEngagementCache.delete(sessionId);
+    } else if (this.sessionEngagementCache.size >= WsHub.MAX_SESSION_CACHE) {
+      const oldest = this.sessionEngagementCache.keys().next().value;
+      if (oldest !== undefined) this.sessionEngagementCache.delete(oldest);
+    }
+    this.sessionEngagementCache.set(sessionId, engagementId);
+  }
+
   private engagementFor(event: ServerWsEvent): { engagementId?: string; sessionScoped: boolean } {
     const direct = eventEngagementId(event);
     if (direct) return { engagementId: direct, sessionScoped: false };
     const sessionId = eventSessionId(event);
     if (!sessionId) return { sessionScoped: false };
     let engagementId = this.sessionEngagementCache.get(sessionId);
-    if (!engagementId && this.resolveSessionEngagement) {
+    if (engagementId) {
+      // Refresh LRU ordering.
+      this.sessionEngagementCache.delete(sessionId);
+      this.sessionEngagementCache.set(sessionId, engagementId);
+    } else if (this.resolveSessionEngagement) {
       engagementId = this.resolveSessionEngagement(sessionId);
-      if (engagementId) this.sessionEngagementCache.set(sessionId, engagementId);
+      if (engagementId) this.setCachedSessionEngagement(sessionId, engagementId);
     }
     return { engagementId, sessionScoped: true };
   }
@@ -123,6 +138,13 @@ export class WsHub {
   }
 
   broadcast(event: ServerWsEvent): void {
+    if (event.type === "engagement.deleted") {
+      for (const [sid, engId] of this.sessionEngagementCache) {
+        if (engId === event.engagementId) {
+          this.sessionEngagementCache.delete(sid);
+        }
+      }
+    }
     const payload = JSON.stringify(event);
     // Viewer sockets get a redacted copy (evidence, transcripts, findings, …);
     // computed lazily once and shared by every viewer client on this broadcast.

@@ -54,6 +54,8 @@ interface PendingReq {
   timer: ReturnType<typeof setTimeout>;
 }
 
+const MAX_STDOUT_LINE_CHARS = 4 * 1024 * 1024;
+
 export class PiRpcClient {
   private proc: ReturnType<typeof Bun.spawn> | null = null;
   private pending = new Map<string, PendingReq>();
@@ -95,26 +97,68 @@ export class PiRpcClient {
     const reader = stream.getReader();
     const decoder = new TextDecoder("utf-8");
     let buf = "";
+    let droppingOversizedLine = false;
     try {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
+
+        if (droppingOversizedLine) {
+          const nlIdx = buf.indexOf("\n");
+          if (nlIdx === -1) {
+            buf = "";
+            continue;
+          }
+          buf = buf.slice(nlIdx + 1);
+          droppingOversizedLine = false;
+        }
+
         const lines = buf.split("\n");
         buf = lines.pop() ?? "";
+        if (buf.length > MAX_STDOUT_LINE_CHARS) {
+          if (!this.closed) {
+            this.opts.handlers?.onStderr?.(
+              `[stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
+            );
+          }
+          buf = "";
+          droppingOversizedLine = true;
+        }
+
         for (const rawLine of lines) {
           const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
           if (!line.trim()) continue;
+          if (line.length > MAX_STDOUT_LINE_CHARS) {
+            if (!this.closed) {
+              this.opts.handlers?.onStderr?.(
+                `[stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
+              );
+            }
+            continue;
+          }
           this.handleLine(line);
         }
       }
       const tail = decoder.decode();
-      if (buf + tail) {
+      if (!droppingOversizedLine && buf + tail) {
         const line = (buf + tail).replace(/\r$/, "");
-        if (line.trim()) this.handleLine(line);
+        if (line.trim()) {
+          if (line.length > MAX_STDOUT_LINE_CHARS) {
+            if (!this.closed) {
+              this.opts.handlers?.onStderr?.(
+                `[stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
+              );
+            }
+          } else {
+            this.handleLine(line);
+          }
+        }
       }
     } catch (err) {
-      this.opts.handlers?.onStderr?.(String(err));
+      if (!this.closed) {
+        this.opts.handlers?.onStderr?.(String(err));
+      }
     }
   }
 
@@ -246,6 +290,19 @@ export class PiRpcClient {
 
   stop(): void {
     this.closed = true;
+    for (const [id, req] of this.pending) {
+      clearTimeout(req.timer);
+      req.reject(new Error(`RPC client stopped before completing ${id}`));
+    }
+    this.pending.clear();
+    const stdin = this.proc?.stdin;
+    if (stdin && typeof stdin !== "number" && "end" in stdin && typeof stdin.end === "function") {
+      try {
+        stdin.end();
+      } catch {
+        // ignore if already closed
+      }
+    }
     try {
       this.proc?.kill();
     } catch {
