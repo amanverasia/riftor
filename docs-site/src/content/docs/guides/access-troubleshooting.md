@@ -15,6 +15,20 @@ an administrator restricted to one engagement cannot change an installation's
 telemetry preference. Check the [role and engagement restrictions](/reference/access-rbac/).
 Retrying the same request does not change those permissions.
 
+## “Your sign-in changed in another tab”
+
+The browser's saved identity has changed. The previous workspace is hidden so
+its contents do not carry over. Reload to use the current sign-in. If the
+change was unexpected, check with your administrator before continuing.
+
+## “Internal server error” (500)
+
+For an unexpected HTTP 500, the API returns a `requestId` in the JSON body
+and the same value in the `X-Request-Id` response header. Share that ID and
+the approximate time with the administrator instead of copying the request,
+headers or response into a ticket. The server records the ID, method, status
+and available source locations without the exception message or raw request.
+
 ## “Riftor cannot read … config.json”
 
 Look for **“NO new auth token was generated”** and the backup path in the

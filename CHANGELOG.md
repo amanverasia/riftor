@@ -6,6 +6,11 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- Mission Control removes rejected tokens and hides private views after sign-out
+  or a change of identity in another tab. Connection failures no longer retry
+  indefinitely after a rejected sign-in.
+- API JSON and report downloads opt out of caching. Unexpected HTTP 500 errors
+  return a request ID instead of private exception text.
 - The public sites serve fonts locally and improve keyboard navigation,
   contrast and theme selection. The docs theme can follow the system again.
 - The docs clarify telemetry opt-out, token lifetimes and which reports show

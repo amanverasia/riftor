@@ -38,3 +38,12 @@ The UI follows your token. A `viewer` token sees a `Viewer · read-only` indicat
 ## Connection status
 
 A status label in the header reads `Live`, `Connecting...`, `Reconnecting...` or `Disconnected`, so you can tell when the live stream drops.
+
+After five unsuccessful automatic retries, the status changes to **Disconnected**.
+**Reconnect now** starts another attempt. A network error does not remove the
+saved sign-in.
+
+When the server rejects the current token, Mission Control closes the private
+views, removes that token from the browser and shows an empty sign-in form.
+Changing the saved sign-in in another tab also hides the previous workspace.
+See [Access and privacy troubleshooting](/guides/access-troubleshooting/).
