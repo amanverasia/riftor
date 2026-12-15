@@ -63,7 +63,7 @@ describe("connection", () => {
     ["a rejected token", () => new Response("no", { status: 401 }), "Caido GraphQL HTTP 401"],
     ["an error from Caido", () => ({ errors: [{ message: "first" }, { message: "second" }] }), "first; second"],
     ["an answer without data", () => ({}), "Empty Caido GraphQL response"],
-    ["an answer that isn't JSON", () => new Response("<html>"), /./],
+    ["an answer that isn't JSON", () => new Response("<html>"), "Empty Caido GraphQL response"],
   ])("explains %s instead of throwing, without repeating the token", async (_, answer, message) => {
     const status = await caido(answer).client.getStatus();
     expect(status).toMatchObject({ configured: true, connected: false });
@@ -75,6 +75,7 @@ describe("connection", () => {
     const { url, client } = caido(() => ({}));
     servers.pop()!.stop(true);
     expect(await client.getStatus()).toMatchObject({ configured: true, connected: false, url });
+    await expect(client.listRequests()).rejects.toThrow("Can't reach Caido: ");
     expect(await new CaidoClient({ url: "" }).getStatus()).toEqual({ configured: false, connected: false });
     await expect(new CaidoClient({ url: "" }).listRequests()).rejects.toThrow("Caido URL not configured");
   });

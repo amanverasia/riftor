@@ -18,6 +18,7 @@ import type {
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { ExpectedError } from "../expectedError.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
 import type { SessionTokenContext } from "../runtime/sessionManager.ts";
 import { sessionFindingWriteError } from "../security/sessionAuthority.ts";
@@ -30,13 +31,9 @@ import {
 import { BrowserProfileStore, validateProfileName } from "./browserProfiles.ts";
 import { evaluateBrowserRequestScopeAsync } from "./scopeGuard.ts";
 
-export class BrowserHttpError extends Error {
-  constructor(
-    public readonly statusCode: number,
-    message: string,
-  ) {
-    super(message);
-    this.name = "BrowserHttpError";
+export class BrowserHttpError extends ExpectedError {
+  constructor(statusCode: number, message: string) {
+    super(message, statusCode);
   }
 }
 
@@ -216,7 +213,7 @@ export class BrowserHub {
       }
     }
     if (!this.nodeHub || !this.nodeHub.isConnected(machineId)) {
-      throw new BrowserHttpError(502, `Remote node "${machine.name}" is offline`);
+      throw new BrowserHttpError(503, `Remote node "${machine.name}" is offline`);
     }
     try {
       return await this.nodeHub.sendBrowserRpc<T>(machineId, method, params, method === "install" ? 120_000 : 25_000);

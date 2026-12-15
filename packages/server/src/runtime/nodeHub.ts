@@ -17,6 +17,7 @@ import type { ServerWebSocket } from "bun";
 import type { ServerWsData, WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { ExpectedError } from "../expectedError.ts";
 import type { RpcUiRequestFrame } from "./piRpcClient.ts";
 
 export interface NodeHubOptions {
@@ -176,7 +177,7 @@ export class NodeHub {
       if (pending.machineId === machineId) {
         clearTimeout(pending.timer);
         this.pendingRpc.delete(reqId);
-        pending.reject(new Error(`Remote node "${machineId}" disconnected`));
+        pending.reject(new ExpectedError(`Remote node "${this.nameOf(machineId)}" disconnected`, 503));
       }
     }
 
@@ -201,13 +202,26 @@ export class NodeHub {
     }
   }
 
+  /** What people call the machine, or its id if the database is already closed. */
+  private nameOf(machineId: string): string {
+    try {
+      return this.stores.getMachine(machineId)?.name ?? machineId;
+    } catch {
+      return machineId;
+    }
+  }
+
+  private offline(machineId: string): ExpectedError {
+    return new ExpectedError(`Remote node "${this.nameOf(machineId)}" is offline`, 503);
+  }
+
   private sendFrame(machineId: string, frame: ControlToNodeFrame): void {
     const ws = this.sockets.get(machineId);
-    if (!ws) throw new Error(`Remote node "${machineId}" is offline`);
+    if (!ws) throw this.offline(machineId);
     const result = ws.send(JSON.stringify(frame));
     // Bun's ServerWebSocket.send() returns 0 instead of throwing when already closed.
     if (result === 0) {
-      throw new Error(`Remote node "${machineId}" connection is closed`);
+      throw this.offline(machineId);
     }
   }
 
@@ -217,13 +231,13 @@ export class NodeHub {
     timeoutMs = 15_000,
   ): Promise<T> {
     const ws = this.sockets.get(machineId);
-    if (!ws) return Promise.reject(new Error(`Remote node "${machineId}" is offline`));
+    if (!ws) return Promise.reject(this.offline(machineId));
 
     const requestId = randomUUID();
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRpc.delete(requestId);
-        reject(new Error(`Node RPC timeout after ${timeoutMs}ms (${machineId})`));
+        reject(new ExpectedError(`Node RPC timeout after ${timeoutMs}ms (${machineId})`, 502));
       }, timeoutMs);
 
       this.pendingRpc.set(requestId, {
@@ -388,7 +402,7 @@ export class NodeHub {
       if (frame.ok) {
         pending.resolve({ model: frame.model, thinkingLevel: frame.thinkingLevel });
       } else {
-        pending.reject(new Error(frame.error || "Remote session failed to start"));
+        pending.reject(new ExpectedError(frame.error || "Remote session failed to start", 502));
       }
       return;
     }
@@ -405,7 +419,7 @@ export class NodeHub {
       if (frame.ok) {
         pending.resolve(frame.data);
       } else {
-        pending.reject(new Error(frame.error || "Remote node RPC error"));
+        pending.reject(new ExpectedError(frame.error || "Remote node RPC error", 502));
       }
       return;
     }
@@ -499,7 +513,7 @@ export class NodeHub {
    */
   reconcileSessions(machineId: string, activeSessionIds: string[]): NodeSessionReconciliation {
     const alive = new Set(activeSessionIds);
-    const machineName = this.stores.getMachine(machineId)?.name ?? machineId;
+    const machineName = this.nameOf(machineId);
     const reattachedSessionIds: string[] = [];
     const lostSessionIds: string[] = [];
 
@@ -693,7 +707,7 @@ export class NodeHub {
     for (const [reqId, pending] of this.pendingRpc) {
       clearTimeout(pending.timer);
       this.pendingRpc.delete(reqId);
-      pending.reject(new Error("Control plane shutting down"));
+      pending.reject(new ExpectedError("Control plane shutting down", 503));
     }
     for (const machineId of [...this.heartbeatTimers.keys()]) {
       this.clearHeartbeatWatchdog(machineId);

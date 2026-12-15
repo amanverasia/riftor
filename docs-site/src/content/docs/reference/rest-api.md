@@ -40,10 +40,10 @@ Errors have a JSON body with an `error` message.
 | `401` | No token, or one that is wrong, expired or revoked. |
 | `403` | The token is valid but not allowed to do this, or the scope policy blocked it. |
 | `404` | No such item, or no such endpoint. |
-| `409` | The approval was already decided, or could not be delivered. The body includes `approval` and `retryable`. |
+| `409` | Not possible right now, for example because the session isn't running or the approval was already decided. For approvals, the body includes `approval` and `retryable`. |
 | `500` | Unexpected failure. The body has a `requestId` that also appears in the server log. |
-| `502` | Burp could not be reached or returned an error. |
-| `503` | The approval is still pending because the agent's node is offline. Try again when it is back. |
+| `502` | An agent, node, Burp or Caido failed or didn't answer. An agent that isn't installed is reported like this too. |
+| `503` | The machine's node is offline. Try again when it is back. An approval stays pending until then. |
 
 ## Status
 

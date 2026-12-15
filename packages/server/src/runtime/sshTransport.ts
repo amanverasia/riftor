@@ -5,6 +5,7 @@ import { homedir, hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import type { BrokenToolInfo, Machine, MachineCapabilities, MachineProviders } from "@riftor/contracts";
 import { omitUndefined } from "@riftor/contracts";
+import { ExpectedError } from "../expectedError.ts";
 import { checkLocalPiCredentialExpiry } from "./readiness.ts";
 
 function shq(value: string): string {
@@ -486,7 +487,7 @@ export async function stageExtensionToSshMachine(
   extensionBundlePath: string,
   timeoutMs = 15_000,
 ): Promise<string> {
-  if (!machine.sshTarget) throw new Error("Missing sshTarget");
+  if (!machine.sshTarget) throw new ExpectedError("Missing sshTarget", 409);
   const bytes = await readFile(extensionBundlePath);
   const remotePath = "~/.riftor/runtime/riftor-extension.mjs";
   const { stderr, code, timedOut } = await runProcessWithTimeout(
@@ -501,10 +502,10 @@ export async function stageExtensionToSshMachine(
     { timeoutMs, stdin: bytes },
   );
   if (timedOut) {
-    throw new Error(`Staging extension to ${machine.sshTarget} timed out after ${timeoutMs}ms`);
+    throw new ExpectedError(`Staging extension to ${machine.sshTarget} timed out after ${timeoutMs}ms`, 502);
   }
   if (code !== 0) {
-    throw new Error(`Failed to stage extension to ${machine.sshTarget}: ${stderr.trim() || code}`);
+    throw new ExpectedError(`Failed to stage extension to ${machine.sshTarget}: ${stderr.trim() || code}`, 502);
   }
   return remotePath;
 }

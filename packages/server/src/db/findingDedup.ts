@@ -1,4 +1,5 @@
 import { severityRank, type Finding, omitUndefined } from "@riftor/contracts";
+import { ExpectedError } from "../expectedError.ts";
 import type { RiftorStores } from "./stores.ts";
 
 export interface DuplicateCandidate {
@@ -22,15 +23,7 @@ export interface DuplicateGroup {
   candidates: DuplicateCandidate[];
 }
 
-export class FindingMergeError extends Error {
-  constructor(
-    message: string,
-    public readonly statusCode: 400 | 404,
-  ) {
-    super(message);
-    this.name = "FindingMergeError";
-  }
-}
+export class FindingMergeError extends ExpectedError {}
 
 const HTTP_METHOD_RE = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/i;
 const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

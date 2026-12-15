@@ -72,7 +72,7 @@ All of these end the agent process. The transcript, findings and evidence stay.
 | **Settle** | The work is done. | Listed as `settled`. Orchestrators do this for agents they started. |
 | **Archive** | You don't need to see it anymore. | Moves to **Archived** at the bottom of the session list. |
 
-**Resume** starts the agent again with its earlier context. It works for stopped, settled and archived sessions, and after an error. Sessions on your local machine also stop when the control plane restarts, and can be resumed the same way. To delete a session with its transcript, use the API: `DELETE /api/sessions/<id>`.
+**Resume** starts the agent again with its earlier context. It works for stopped, settled and archived sessions, and after an error. Sessions on your local machine also stop when the control plane restarts, and can be resumed the same way. A session can't be resumed once its machine was removed. To delete a session with its transcript, use the API: `DELETE /api/sessions/<id>`.
 
 ## Put a session under an orchestrator
 

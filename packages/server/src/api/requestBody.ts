@@ -1,8 +1,7 @@
-/** Data from outside that can't be used. The message names the field and is safe to show. */
-export class InvalidBodyError extends Error {}
+import { ExpectedError } from "../expectedError.ts";
 
 /**
- * Returns a value if it fits, and otherwise throws an `InvalidBodyError` about the field `name`.
+ * Returns a value if it fits, and otherwise throws an `ExpectedError` about the field `name`.
  * Only sees values that were sent: `fields` leaves out missing ones.
  */
 interface Check<T> {
@@ -21,7 +20,7 @@ type Fields<S extends Shape> =
   & { [K in Exclude<keyof S, RequiredKeys<S>>]?: ReturnType<S[K]> };
 
 function fail(name: string, problem: string): never {
-  throw new InvalidBodyError(`${name} ${problem}`);
+  throw new ExpectedError(`${name} ${problem}`, 400);
 }
 
 export const text: Check<string> = (value, name) =>
@@ -103,7 +102,7 @@ export async function readJson(req: Request): Promise<unknown> {
     const body = await req.text();
     return body.trim() ? JSON.parse(body) : {};
   } catch {
-    throw new InvalidBodyError("The body is not valid JSON");
+    throw new ExpectedError("The body is not valid JSON", 400);
   }
 }
 

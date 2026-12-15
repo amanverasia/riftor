@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { ExpectedError } from "../expectedError.ts";
+import { type AgentProcessOptions, startAgentProcess } from "./agentProcess.ts";
 
 export type RpcResponseFrame = {
   id?: string;
@@ -40,11 +42,7 @@ export interface PiRpcHandlers {
   onExit?: (code: number | null) => void;
 }
 
-export interface PiRpcSpawnOptions {
-  command: string;
-  args: string[];
-  cwd?: string | undefined;
-  env?: Record<string, string | undefined>;
+export interface PiRpcSpawnOptions extends AgentProcessOptions {
   handlers?: PiRpcHandlers;
 }
 
@@ -71,13 +69,7 @@ export class PiRpcClient {
 
   start(): void {
     if (this.proc) return;
-    const proc = Bun.spawn([this.opts.command, ...this.opts.args], {
-      ...(this.opts.cwd ? { cwd: this.opts.cwd } : {}),
-      env: this.opts.env ?? process.env,
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const proc = startAgentProcess(this.opts);
     this.proc = proc;
     void this.readStdout(proc.stdout);
     void this.readStderr(proc.stderr);
@@ -85,7 +77,7 @@ export class PiRpcClient {
       this.closed = true;
       for (const [id, req] of this.pending) {
         clearTimeout(req.timer);
-        req.reject(new Error(`RPC process exited (${code}) before completing ${id}`));
+        req.reject(new ExpectedError(`RPC process exited (${code}) before completing ${id}`, 502));
       }
       this.pending.clear();
       this.opts.handlers?.onExit?.(code);
@@ -212,7 +204,7 @@ export class PiRpcClient {
 
   sendRaw(payload: Record<string, unknown>): void {
     if (this.closed || !this.proc?.stdin || typeof this.proc.stdin === "number") {
-      throw new Error("RPC process stdin is not writable");
+      throw new ExpectedError("RPC process stdin is not writable", 502);
     }
     this.proc.stdin.write(`${JSON.stringify(payload)}\n`);
   }
@@ -225,7 +217,7 @@ export class PiRpcClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`RPC request ${String(command.type)} timed out after ${timeoutMs}ms`));
+        reject(new ExpectedError(`RPC request ${String(command.type)} timed out after ${timeoutMs}ms`, 502));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -240,7 +232,7 @@ export class PiRpcClient {
 
   async getState(timeoutMs = 10_000): Promise<Record<string, unknown> | undefined> {
     const res = await this.request({ type: "get_state" }, timeoutMs);
-    if (!res.success) throw new Error(res.error || "get_state failed");
+    if (!res.success) throw new ExpectedError(res.error || "get_state failed", 502);
     return res.data;
   }
 
@@ -253,27 +245,27 @@ export class PiRpcClient {
 
   async prompt(message: string): Promise<void> {
     const res = await this.request({ type: "prompt", message }, 30_000);
-    if (!res.success) throw new Error(res.error || "prompt failed");
+    if (!res.success) throw new ExpectedError(res.error || "prompt failed", 502);
   }
 
   async steer(message: string): Promise<void> {
     const res = await this.request({ type: "steer", message }, 15_000);
-    if (!res.success) throw new Error(res.error || "steer failed");
+    if (!res.success) throw new ExpectedError(res.error || "steer failed", 502);
   }
 
   async abort(): Promise<void> {
     const res = await this.request({ type: "abort" }, 10_000);
-    if (!res.success) throw new Error(res.error || "abort failed");
+    if (!res.success) throw new ExpectedError(res.error || "abort failed", 502);
   }
 
   async setModel(provider: string, modelId: string): Promise<void> {
     const res = await this.request({ type: "set_model", provider, modelId }, 10_000);
-    if (!res.success) throw new Error(res.error || "set_model failed");
+    if (!res.success) throw new ExpectedError(res.error || "set_model failed", 502);
   }
 
   async setThinkingLevel(level: string): Promise<void> {
     const res = await this.request({ type: "set_thinking_level", level }, 10_000);
-    if (!res.success) throw new Error(res.error || "set_thinking_level failed");
+    if (!res.success) throw new ExpectedError(res.error || "set_thinking_level failed", 502);
   }
 
   respondUiConfirm(id: string, confirmed: boolean): void {
@@ -292,7 +284,7 @@ export class PiRpcClient {
     this.closed = true;
     for (const [id, req] of this.pending) {
       clearTimeout(req.timer);
-      req.reject(new Error(`RPC client stopped before completing ${id}`));
+      req.reject(new ExpectedError(`RPC client stopped before completing ${id}`, 502));
     }
     this.pending.clear();
     const stdin = this.proc?.stdin;
