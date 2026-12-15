@@ -11,8 +11,9 @@ Release builds of the control plane send anonymous usage counts. Telemetry is on
 
 **Daily summary, once per finished UTC day:**
 
-- per runtime and model: sessions started and settled, their summed cost, agent findings logged, and review decisions (approved, rejected, needs more evidence)
+- per runtime and model: sessions started and settled, summed cost, token totals (input, output, cache reads and writes), agent findings logged, and review decisions (approved, rejected, needs more evidence)
 - report generations by format, and whether they were redacted
+- injection-probe counts by class
 
 Model names outside a fixed list of public models are sent as `other`. The synthetic sample engagement and manually added findings are left out.
 
@@ -23,6 +24,8 @@ Both messages carry a random install id that is replaced every 30 days.
 Targets, hostnames, IPs, scope, finding text, evidence, severities, reports, prompts, agent output, credentials, file paths, engagement names or ids, and operator identities.
 
 ## See exactly what would be sent
+
+Run `riftor telemetry status` to see the saved preference, whether sending is active and why. `riftor telemetry preview` shows the next heartbeat and daily summary locally, without sending anything or starting the control plane. Both commands accept `--json`. See the [CLI reference](/reference/cli/#riftor-telemetry) for directory and connection options.
 
 In **Settings → Usage data**, choose **Show exactly what's sent** to view the next payload. The same data is available from `GET /api/settings/telemetry/preview`.
 
@@ -37,6 +40,7 @@ Aggregate usage data is private and not published publicly.
 
 Any one of these works:
 
+- Run `riftor telemetry off` for the local installation. To opt back in, run `riftor telemetry on`.
 - In the web UI: **Settings → Usage data** (admins only).
 - Set `DO_NOT_TRACK=1` in the environment of `riftor start`.
 - Set `RIFTOR_TELEMETRY=0`. `false`, `off` and `no` also work.

@@ -9,7 +9,7 @@ Unknown flags are rejected with a usage message instead of being ignored.
 
 ## Connection flags
 
-Every command except `start`, `doctor` and `node join` talks to a running control plane. They accept these flags:
+Commands that talk to the control plane accept the flags below. `update`, `browser` and local `telemetry` commands work without a running control plane. `start`, `doctor` and `node join` have their own options.
 
 | Flag | Meaning | Default |
 | --- | --- | --- |
@@ -21,6 +21,21 @@ Every command except `start`, `doctor` and `node join` talks to a running contro
 | `--timeout <seconds>` | Request timeout. | 15 |
 
 Read-only commands never create `~/.riftor/config.json`. Only `riftor start` does. Add `--json` to any command that lists it below for machine-readable output.
+
+## `riftor telemetry`
+
+```text
+riftor telemetry [status | on | off | preview] [--data-dir <dir>] [--json]
+```
+
+| Command | Effect |
+| --- | --- |
+| `status` (default) | Show the saved preference, effective status, endpoint and settings path. |
+| `off` | Save a local opt-out. |
+| `on` | Enable the local setting. Environment opt-outs still take precedence and source builds do not send. |
+| `preview` | Show the next heartbeat and daily summary without sending them. |
+
+These commands use the local data directory (`--data-dir`, then `RIFTOR_DATA_DIR`, then `~/.riftor`). Only `preview` can query a running control plane: it does so when you explicitly pass `--url`, `--host`, `--port` or `--token`. See [Telemetry and opt-out](/reference/telemetry/) for the fields and environment overrides.
 
 ## `riftor start`
 
@@ -177,21 +192,23 @@ riftor machines probe <machineId> [--no-auth] [--refresh] [--json]
 ## `riftor share`
 
 ```text
-riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
+riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours <hours>]
 riftor share list [--json]
 riftor share revoke <tokenId>
 ```
 
-Manages [access tokens](/reference/access-rbac/). `create` prints the raw token once, plus ready-to-open URLs. The default role is `operator`. `--engagement` pins the token to one engagement. `--expires-hours` takes a positive integer.
+Manages [access tokens](/reference/access-rbac/). `create` prints the raw token once, plus ready-to-open URLs. The default role is `operator`. `--engagement` pins the token to one engagement. `--expires-hours` takes a positive integer. **There is no automatic expiry if you omit it.**
 
 ## `riftor node`
 
 ```text
 riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node] [--machine-id <id>]
-riftor node token create <label> [--expires-hours 168]
+riftor node token create <label> [--expires-hours <hours>]
 riftor node token list [--json]
 riftor node token revoke <tokenId>
 ```
+
+Node tokens have **no automatic expiry** unless you specify a positive integer with `--expires-hours`.
 
 `join` runs the node daemon in the foreground until you press Ctrl+C. The URL can also be passed as `--url`. The join token is resolved from `--token-stdin` (first line of stdin), else the `RIFTOR_NODE_TOKEN` environment variable, else `--token` — prefer stdin or the environment so the token never appears in `ps` output or shell history. The daemon sends it in the WebSocket `Authorization` header, never in the URL. See [Remote nodes](/guides/remote-nodes/).
 

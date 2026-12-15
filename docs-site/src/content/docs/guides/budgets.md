@@ -29,4 +29,4 @@ A newer prompt supersedes an older pending budget approval for the same session.
 
 ## Where you see spend
 
-The Dashboard shows engagement spend against `budgetUsd`, and the Attention Queue raises budget-limit approvals. Spend per session is the `costUsd` the agent runtime reports.
+The Attention Queue shows spend and the limit when reported costs reach 80% of the budget, and flags the limit at 100%. The Dashboard has no separate spend meter. Spend per session is the `costUsd` the agent runtime reports.

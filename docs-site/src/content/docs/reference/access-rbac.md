@@ -75,7 +75,7 @@ riftor share revoke <tokenId>
 | --- | --- |
 | `--role` | `admin`, `operator` (default) or `viewer`. |
 | `--engagement <id>` | Pin the token to one engagement. |
-| `--expires-hours <n>` | Expire after `n` hours. |
+| `--expires-hours <n>` | Expire after `n` hours. If omitted, the token has no automatic expiry. |
 
 `create` prints the token and pairing URLs of the form `<url>/#token=<token>` for each way to reach the control plane (Tailscale DNS, Tailscale IP, Tailscale HTTPS and local). Send the right one to the person.
 
