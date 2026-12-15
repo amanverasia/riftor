@@ -55,5 +55,37 @@ const imageAlt = 'Riftor · a pixel-art crew gathered around a terminal';
   </head>
   <body>
     <slot />
+    <script>
+      const key = 'riftor-theme';
+      const root = document.documentElement;
+      const toggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
+      const darkOS = matchMedia('(prefers-color-scheme: dark)');
+      const isDark = () => root.dataset.theme ? root.dataset.theme === 'dark' : darkOS.matches;
+      const syncToggle = () => toggle?.setAttribute('aria-pressed', String(isDark()));
+
+      function restoreTheme() {
+        try {
+          const saved = localStorage.getItem(key);
+          if (saved === 'light' || saved === 'dark') root.dataset.theme = saved;
+          else delete root.dataset.theme; // Let the system color scheme take over.
+        } catch { /* Keep the current choice if storage is unavailable. */ }
+        syncToggle();
+      }
+
+      toggle?.addEventListener('click', () => {
+        const next = isDark() ? 'light' : 'dark';
+        root.dataset.theme = next;
+        syncToggle();
+        try { localStorage.setItem(key, next); } catch {}
+      });
+      darkOS.addEventListener('change', syncToggle);
+      window.addEventListener('storage', (event) => {
+        if (event.key === key || event.key === null) restoreTheme();
+      });
+      window.addEventListener('pageshow', ({ persisted }) => {
+        if (persisted) restoreTheme();
+      });
+      restoreTheme();
+    </script>
   </body>
 </html>

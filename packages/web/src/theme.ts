@@ -1,8 +1,11 @@
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+
 export type ThemeMode = "light" | "dark" | "system";
 
 const STORAGE_KEY = "riftor_theme";
+const darkScheme = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: dark)") : undefined;
 
-export function getSavedTheme(): ThemeMode {
+function getSavedTheme(): ThemeMode {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw === "dark" || raw === "light" || raw === "system") return raw;
@@ -12,38 +15,35 @@ export function getSavedTheme(): ThemeMode {
   return "light";
 }
 
-export function resolveEffectiveAppearance(mode: ThemeMode): "light" | "dark" {
-  if (mode === "system") {
-    return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches
-      ? "dark"
-      : "light";
-  }
-  return mode;
+function resolveEffectiveAppearance(mode: ThemeMode): "light" | "dark" {
+  return mode === "system" ? (darkScheme?.matches ? "dark" : "light") : mode;
 }
 
-export function applyTheme(mode: ThemeMode): "light" | "dark" {
-  try {
-    localStorage.setItem(STORAGE_KEY, mode);
-  } catch {
-    // ignore
-  }
-  const effective = resolveEffectiveAppearance(mode);
-  if (typeof document !== "undefined") {
-    document.documentElement.classList.toggle("dark", effective === "dark");
-  }
-  return effective;
+function subscribeToAppearance(onChange: () => void) {
+  darkScheme?.addEventListener?.("change", onChange);
+  return () => darkScheme?.removeEventListener?.("change", onChange);
 }
 
-export function initTheme(): ThemeMode {
-  const mode = getSavedTheme();
-  applyTheme(mode);
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    mq.addEventListener?.("change", () => {
-      if (getSavedTheme() === "system") {
-        applyTheme("system");
-      }
-    });
-  }
-  return mode;
+/** Apply the saved palette before React mounts. */
+export function initTheme() {
+  document.documentElement.classList.toggle("dark", resolveEffectiveAppearance(getSavedTheme()) === "dark");
+}
+
+export function useTheme() {
+  const [themeMode, changeTheme] = useState(getSavedTheme);
+  const effectiveTheme = useSyncExternalStore(subscribeToAppearance, () => resolveEffectiveAppearance(themeMode));
+
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle("dark", effectiveTheme === "dark");
+  }, [effectiveTheme]);
+
+  useLayoutEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, themeMode);
+    } catch {
+      // Keep the in-memory preference when storage is unavailable.
+    }
+  }, [themeMode]);
+
+  return { themeMode, effectiveTheme, changeTheme };
 }

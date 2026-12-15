@@ -46,8 +46,8 @@ import { EngagementMenu } from "./components/EngagementMenu.tsx";
 import { Modal } from "./components/Modal.tsx";
 import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts";
 import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
-import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
-import { TelemetryNoticeBanner } from "./components/TelemetrySettings.tsx";
+import { useTheme } from "./theme.ts";
+import { TelemetryNoticeBanner, useTelemetrySettings } from "./components/TelemetrySettings.tsx";
 
 const AccessTailscaleView = lazy(() =>
   import("./components/AccessTailscaleView.tsx").then((m) => ({ default: m.AccessTailscaleView })),
@@ -92,14 +92,15 @@ type WsConnectionState = "connecting" | "live" | "reconnecting" | "disconnected"
 const MAX_AUTOMATIC_RETRIES = 5;
 
 export function App() {
+  const theme = useTheme();
   return (
     <AuthBoundary>
-      <Workspace />
+      <Workspace {...theme} />
     </AuthBoundary>
   );
 }
 
-function Workspace() {
+function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof useTheme>) {
   // Read after the token bootstrap, which strips only `token` and keeps navigation params.
   const [initialUrl] = useState<NavUrlState>(() =>
     typeof window === "undefined" ? {} : parseNavParams(window.location.search),
@@ -107,9 +108,6 @@ function Workspace() {
   const pendingUrlSessionRef = useRef<string | null>(initialUrl.sessionId ?? null);
   const [initialStateLoaded, setInitialStateLoaded] = useState(false);
   const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
-
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedTheme());
-  const effectiveTheme = resolveEffectiveAppearance(themeMode);
 
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [machines, setMachines] = useState<Machine[]>([]);
@@ -203,12 +201,6 @@ function Workspace() {
   // Delete confirmation modal
   const [showDeleteEng, setShowDeleteEng] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
-
-  // Single source of truth for appearance: the sidebar toggle and Settings both go through here.
-  function changeTheme(next: ThemeMode) {
-    setThemeMode(next);
-    applyTheme(next);
-  }
 
   function toggleQuickTheme() {
     changeTheme(effectiveTheme === "dark" ? "light" : "dark");
@@ -810,6 +802,7 @@ function Workspace() {
   // Install-wide actions (machine probe, browser runtime install, sample seeding)
   // need an unscoped token (#133, #195).
   const canManageInstall = Boolean(principal && !principal.engagementId);
+  const telemetry = useTelemetrySettings(isAdmin && canManageInstall, activeTab === "settings");
   const isStale =
     wsState !== "live" &&
     lastSyncedAt !== null &&
@@ -1163,7 +1156,7 @@ function Workspace() {
           </div>
         )}
 
-        <TelemetryNoticeBanner isAdmin={isAdmin && !principal?.engagementId} onOpenSettings={() => setActiveTab("settings")} />
+        <TelemetryNoticeBanner telemetry={telemetry} onOpenSettings={() => setActiveTab("settings")} />
 
         {activePendingApprovals.length > 0 && (
           <div className="flex items-center justify-between gap-3 border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn">
@@ -1211,6 +1204,7 @@ function Workspace() {
               canImport={canDeleteEngagement}
               canAccessCaido={canManageInstall}
               readOnly={isReadOnly}
+              telemetry={telemetry}
               themeMode={themeMode}
               onThemeChange={changeTheme}
               onEngagementImported={(eng) => {
@@ -1504,6 +1498,7 @@ function Workspace() {
                   canImport={canDeleteEngagement}
                   canAccessCaido={canManageInstall}
                   readOnly={isReadOnly}
+                  telemetry={telemetry}
                   themeMode={themeMode}
                   onThemeChange={changeTheme}
                   onEngagementImported={(eng) => {

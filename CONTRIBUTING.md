@@ -35,7 +35,9 @@ switch them to the base config as those are removed.
 
 The [public site](site/README.md) and [docs site](docs-site/README.md) have
 independent npm lockfiles. Use `npm ci`, `npm run check` and `npm run build`
-in the site you changed. For `site/`, also run `npm test` and `npm run test:build`.
+in the site you changed. Run `npx playwright install --only-shell chromium`
+once per Playwright version, then `npm run test:browser` against the build.
+For `site/`, also run `npm test` and `npm run test:build`.
 Keep `*.test.ts` and `*.test.js` out of `docs-site/` to avoid root test discovery.
 
 ## Submit a pull request

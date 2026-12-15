@@ -3,10 +3,15 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ["site/**", "install.sh", "package.json", ".github/workflows/site.yml"]
+    paths: &site-paths
+      - "site/**"
+      - "install.sh"
+      - "package.json"
+      - "scripts/astro.playwright.mjs"
+      - ".github/workflows/site.yml"
   pull_request:
     branches: [main]
-    paths: ["site/**", "install.sh", "package.json", ".github/workflows/site.yml"]
+    paths: *site-paths
 
 permissions:
   contents: read
@@ -51,3 +56,9 @@ jobs:
 
       - name: Check install.sh is served
         run: cmp ../install.sh dist/install.sh
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Check mobile navigation and theme changes
+        run: npm run test:browser

@@ -290,6 +290,11 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
 <script>
   const menu = document.querySelector<HTMLDetailsElement>('.menu');
   if (menu) {
+    menu.addEventListener('focusout', (event) => {
+      if (menu.open && event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget)) {
+        menu.open = false;
+      }
+    });
     document.addEventListener('click', (event) => {
       if (menu.open && event.target instanceof Element &&
           (!menu.contains(event.target) || event.target.closest('a'))) {
@@ -303,20 +308,6 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
       }
     });
   }
-
-  const toggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
-  const root = document.documentElement;
-  const darkOS = matchMedia('(prefers-color-scheme: dark)');
-  const isDark = () => (root.dataset.theme ?? (darkOS.matches ? 'dark' : 'light')) === 'dark';
-  const syncToggle = () => toggle?.setAttribute('aria-pressed', String(isDark()));
-  syncToggle();
-  darkOS.addEventListener('change', syncToggle);
-  toggle?.addEventListener('click', () => {
-    const next = isDark() ? 'light' : 'dark';
-    root.dataset.theme = next;
-    syncToggle();
-    try { localStorage.setItem('riftor-theme', next); } catch {}
-  });
 
   const status = document.getElementById('copy-status')!;
   for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
