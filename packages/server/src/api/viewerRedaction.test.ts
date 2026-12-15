@@ -113,8 +113,8 @@ describe("viewer redaction at read/broadcast time (#134)", () => {
       },
     });
 
-    viewerToken = srv.stores.createAccessToken({ label: "Fixture viewer", role: "viewer" }).rawToken;
-    operatorToken = srv.stores.createAccessToken({ label: "Fixture operator", role: "operator" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Fixture viewer", role: "viewer" }).rawToken;
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Fixture operator", role: "operator" }).rawToken;
   }, 60_000);
 
   afterAll(() => {

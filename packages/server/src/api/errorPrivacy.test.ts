@@ -11,7 +11,7 @@ function handler(error: unknown) {
   }
   return createHttpHandler({
     config: { authToken: master },
-    stores: { verifyAccessToken: fail, listEngagements: fail },
+    stores: { tokens: { verifyAccessToken: fail }, listEngagements: fail },
   } as unknown as RouteDeps);
 }
 

@@ -56,10 +56,10 @@ describe("Access token input validation", () => {
   });
 
   test("stores reject invalid expiry values directly", () => {
-    expect(() => srv.stores.createAccessToken({ label: "neg", role: "viewer", expiresInHours: -1 })).toThrow();
-    expect(() => srv.stores.createAccessToken({ label: "nan", role: "viewer", expiresInHours: Number.NaN })).toThrow();
-    expect(() => srv.stores.createNodeToken({ label: "neg-node", expiresInHours: -5 })).toThrow();
-    expect(() => srv.stores.createNodeToken({ label: "nan-node", expiresInHours: Number.NaN })).toThrow();
-    expect(srv.stores.createNodeToken({ label: "ok-node" }).record.expiresAt).toBeUndefined();
+    expect(() => srv.stores.tokens.createAccessToken({ label: "neg", role: "viewer", expiresInHours: -1 })).toThrow();
+    expect(() => srv.stores.tokens.createAccessToken({ label: "nan", role: "viewer", expiresInHours: Number.NaN })).toThrow();
+    expect(() => srv.stores.tokens.createNodeToken({ label: "neg-node", expiresInHours: -5 })).toThrow();
+    expect(() => srv.stores.tokens.createNodeToken({ label: "nan-node", expiresInHours: Number.NaN })).toThrow();
+    expect(srv.stores.tokens.createNodeToken({ label: "ok-node" }).record.expiresAt).toBeUndefined();
   });
 });

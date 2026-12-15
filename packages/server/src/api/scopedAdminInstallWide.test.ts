@@ -33,8 +33,8 @@ describe("engagement-scoped admin cannot perform install-wide actions (#133)", (
     });
     engAId = engA.id;
     engBId = engB.id;
-    scopedAdminToken = srv.stores.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: engA.id }).rawToken;
-    scopedOperatorToken = srv.stores.createAccessToken({ label: "Scoped operator", role: "operator", engagementId: engA.id }).rawToken;
+    scopedAdminToken = srv.stores.tokens.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: engA.id }).rawToken;
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({ label: "Scoped operator", role: "operator", engagementId: engA.id }).rawToken;
   });
 
   afterAll(() => {
@@ -68,14 +68,14 @@ describe("engagement-scoped admin cannot perform install-wide actions (#133)", (
       expect(res.status).toBe(403);
       expect(res.payload.error).toContain("install-wide");
     }
-    expect(srv.stores.listAccessTokens().map((t) => t.label)).not.toContain("esc-unscoped-admin");
-    expect(srv.stores.listAccessTokens().map((t) => t.label)).not.toContain("esc-other-engagement");
-    expect(srv.stores.listAccessTokens().map((t) => t.label)).not.toContain("esc-same-engagement");
+    expect(srv.stores.tokens.listAccessTokens().map((t) => t.label)).not.toContain("esc-unscoped-admin");
+    expect(srv.stores.tokens.listAccessTokens().map((t) => t.label)).not.toContain("esc-other-engagement");
+    expect(srv.stores.tokens.listAccessTokens().map((t) => t.label)).not.toContain("esc-same-engagement");
 
-    const victim = srv.stores.createAccessToken({ label: "victim-access-token", role: "operator" }).record;
+    const victim = srv.stores.tokens.createAccessToken({ label: "victim-access-token", role: "operator" }).record;
     const del = await call(scopedAdminToken, "DELETE", `/api/access/tokens/${victim.id}`);
     expect(del.status).toBe(403);
-    expect(srv.stores.listAccessTokens().find((t) => t.id === victim.id)?.revokedAt).toBeUndefined();
+    expect(srv.stores.tokens.listAccessTokens().find((t) => t.id === victim.id)?.revokedAt).toBeUndefined();
 
     // Control: the unscoped master admin can still list and mint.
     expect((await call(masterToken, "GET", "/api/access/tokens")).status).toBe(200);
@@ -87,12 +87,12 @@ describe("engagement-scoped admin cannot perform install-wide actions (#133)", (
 
     const mint = await call(scopedAdminToken, "POST", "/api/nodes/tokens", { label: "esc-node" });
     expect(mint.status).toBe(403);
-    expect(srv.stores.listNodeTokens().map((t) => t.label)).not.toContain("esc-node");
+    expect(srv.stores.tokens.listNodeTokens().map((t) => t.label)).not.toContain("esc-node");
 
-    const victim = srv.stores.createNodeToken({ label: "victim-node-token" }).record;
+    const victim = srv.stores.tokens.createNodeToken({ label: "victim-node-token" }).record;
     const del = await call(scopedAdminToken, "DELETE", `/api/nodes/tokens/${victim.id}`);
     expect(del.status).toBe(403);
-    expect(srv.stores.listNodeTokens().find((t) => t.id === victim.id)?.revokedAt).toBeUndefined();
+    expect(srv.stores.tokens.listNodeTokens().find((t) => t.id === victim.id)?.revokedAt).toBeUndefined();
 
     // Control: unscoped master admin can still list node tokens.
     expect((await call(masterToken, "GET", "/api/nodes/tokens")).status).toBe(200);
@@ -163,7 +163,7 @@ describe("engagement-scoped admin cannot perform install-wide actions (#133)", (
 
     const mint = await call(scopedOperatorToken, "POST", "/api/access/tokens", { label: "esc-operator-mint", role: "operator", engagementId: engAId });
     expect(mint.status).toBe(403);
-    expect(srv.stores.listAccessTokens().map((t) => t.label)).not.toContain("esc-operator-mint");
+    expect(srv.stores.tokens.listAccessTokens().map((t) => t.label)).not.toContain("esc-operator-mint");
   });
 
   test("still allows scoped admin engagement-scoped work", async () => {

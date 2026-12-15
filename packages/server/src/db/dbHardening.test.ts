@@ -224,7 +224,7 @@ describe("DB reliability & dedup hardening (#142-#146, #159)", () => {
       const roDb = new Database(dbPath, { readonly: true });
       try {
         const roStores = new RiftorStores(roDb, dir);
-        expect(roStores.verifyEvidenceChain(engLegacy.id, { verifyOnly: true })).toEqual({ valid: true, count: 1 });
+        expect(roStores.verifyEvidenceChain(engLegacy.id)).toEqual({ valid: true, count: 1 });
       } finally {
         roDb.close();
       }
@@ -251,8 +251,8 @@ describe("DB reliability & dedup hardening (#142-#146, #159)", () => {
       const syncRow = db.query("PRAGMA synchronous").get() as Record<string, unknown>;
       expect(Number(Object.values(syncRow)[0])).toBe(1);
 
-      const access = stores.createAccessToken({ label: "Viewer poll", role: "viewer" });
-      expect(stores.verifyAccessToken(access.rawToken)?.tokenId).toBe(access.record.id);
+      const access = stores.tokens.createAccessToken({ label: "Viewer poll", role: "viewer" });
+      expect(stores.tokens.verifyAccessToken(access.rawToken)?.tokenId).toBe(access.record.id);
       const firstAccessRow = db
         .query("SELECT last_used_at FROM access_tokens WHERE id = ?")
         .get(access.record.id) as { last_used_at: string | null };
@@ -260,17 +260,17 @@ describe("DB reliability & dedup hardening (#142-#146, #159)", () => {
 
       const sentinel = "2026-01-01T00:00:00.000Z";
       db.query("UPDATE access_tokens SET last_used_at = ? WHERE id = ?").run(sentinel, access.record.id);
-      expect(stores.verifyAccessToken(access.rawToken)?.tokenId).toBe(access.record.id);
+      expect(stores.tokens.verifyAccessToken(access.rawToken)?.tokenId).toBe(access.record.id);
       const secondAccessRow = db
         .query("SELECT last_used_at FROM access_tokens WHERE id = ?")
         .get(access.record.id) as { last_used_at: string | null };
       // Immediate second verification within 60s must not write to SQLite.
       expect(secondAccessRow.last_used_at).toBe(sentinel);
 
-      const node = stores.createNodeToken({ label: "Node poll" });
-      expect(stores.verifyNodeToken(node.rawToken)?.tokenId).toBe(node.record.id);
+      const node = stores.tokens.createNodeToken({ label: "Node poll" });
+      expect(stores.tokens.verifyNodeToken(node.rawToken)?.tokenId).toBe(node.record.id);
       db.query("UPDATE node_tokens SET last_used_at = ? WHERE id = ?").run(sentinel, node.record.id);
-      expect(stores.verifyNodeToken(node.rawToken)?.tokenId).toBe(node.record.id);
+      expect(stores.tokens.verifyNodeToken(node.rawToken)?.tokenId).toBe(node.record.id);
       const secondNodeRow = db
         .query("SELECT last_used_at FROM node_tokens WHERE id = ?")
         .get(node.record.id) as { last_used_at: string | null };

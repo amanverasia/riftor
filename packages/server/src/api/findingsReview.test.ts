@@ -82,8 +82,8 @@ describe("Finding human review workflow", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     sessionToken = readFileSync(tokenPath, "utf8");
-    operatorToken = srv.stores.createAccessToken({ label: "Review Operator", role: "operator" }).rawToken;
-    viewerToken = srv.stores.createAccessToken({ label: "Review Viewer", role: "viewer" }).rawToken;
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Review Operator", role: "operator" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Review Viewer", role: "viewer" }).rawToken;
   }, 20_000);
 
   afterAll(() => {

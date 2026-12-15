@@ -9,7 +9,8 @@ import {
   verifyArchiveEvidenceChain,
   type EngagementArchive,
 } from "./archive.ts";
-import { computeEvidenceSha256, RiftorStores } from "./stores.ts";
+import { computeEvidenceSha256 } from "./evidenceChain.ts";
+import { RiftorStores } from "./stores.ts";
 
 const TS = "2026-01-01T00:00:00.000Z";
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;

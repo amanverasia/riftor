@@ -122,11 +122,11 @@ describe("Caido proxy history requires an unscoped principal (#202)", () => {
     engAId = engA.id;
     engBId = engB.id;
 
-    scopedAdminToken = srv.stores.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: engAId }).rawToken;
-    scopedOperatorToken = srv.stores.createAccessToken({ label: "Scoped operator", role: "operator", engagementId: engAId }).rawToken;
-    scopedViewerToken = srv.stores.createAccessToken({ label: "Scoped viewer", role: "viewer", engagementId: engAId }).rawToken;
-    unscopedOperatorToken = srv.stores.createAccessToken({ label: "Unscoped operator", role: "operator" }).rawToken;
-    unscopedViewerToken = srv.stores.createAccessToken({ label: "Unscoped viewer", role: "viewer" }).rawToken;
+    scopedAdminToken = srv.stores.tokens.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: engAId }).rawToken;
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({ label: "Scoped operator", role: "operator", engagementId: engAId }).rawToken;
+    scopedViewerToken = srv.stores.tokens.createAccessToken({ label: "Scoped viewer", role: "viewer", engagementId: engAId }).rawToken;
+    unscopedOperatorToken = srv.stores.tokens.createAccessToken({ label: "Unscoped operator", role: "operator" }).rawToken;
+    unscopedViewerToken = srv.stores.tokens.createAccessToken({ label: "Unscoped viewer", role: "viewer" }).rawToken;
 
     const localMachineId = srv.stores.listMachines().find((m) => m.kind === "local")!.id;
     (srv.sessionManager as unknown as { sessionTokens: Map<string, unknown> }).sessionTokens.set(sessionToken, {

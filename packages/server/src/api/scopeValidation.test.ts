@@ -12,7 +12,7 @@ describe("Scope CIDR validation on engagement create/update", () => {
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), "riftor-scope-validation-test-"));
     srv = await startRiftorServer({ dataDir: tmpDir, port: 0, host: "127.0.0.1" });
-    token = srv.stores.createAccessToken({ label: "op", role: "operator" }).rawToken;
+    token = srv.stores.tokens.createAccessToken({ label: "op", role: "operator" }).rawToken;
   });
 
   afterAll(() => {

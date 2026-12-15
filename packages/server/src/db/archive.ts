@@ -15,8 +15,11 @@ import type {
   SessionMessage,
 } from "@riftor/contracts";
 import { omitUndefined } from "@riftor/contracts";
+import { computeEvidenceSha256 } from "./evidenceChain.ts";
 import { newId } from "./ids.ts";
-import { computeEvidenceSha256, scaffoldEngagementWorkdir, type RiftorStores } from "./stores.ts";
+import type { RiftorStores } from "./stores.ts";
+import { parseJson, slugify } from "./util.ts";
+import { scaffoldEngagementWorkdir } from "./workdir.ts";
 
 export interface EngagementArchive {
   format: "riftor.engagement.archive";
@@ -34,20 +37,6 @@ export interface EngagementArchive {
   sessionMessages: SessionMessage[];
   orchestrationEvents: OrchestrationEvent[];
   activityEvents: ActivityEvent[];
-}
-
-function slugify(value: string): string {
-  const words = value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  return words.join("-").slice(0, 48) || "engagement";
-}
-
-function parseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
 }
 
 export function verifyArchiveEvidenceChain(evidence: readonly Evidence[]): {

@@ -86,7 +86,7 @@ describe("remote sessions survive a control-plane restart (#138)", () => {
       name: "Restart Reattach",
       scope: { target: "example.com", inScope: ["*.example.com"], outOfScope: [], mode: "strict" },
     }).id;
-    tokenId = stores.createNodeToken({ label: "kali-node" }).record.id;
+    tokenId = stores.tokens.createNodeToken({ label: "kali-node" }).record.id;
     machineId = hello(nodeHub, tokenId).machineId;
   });
 

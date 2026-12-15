@@ -288,13 +288,13 @@ describe("telemetry routes", () => {
   beforeAll(async () => {
     dir = makeTmp();
     srv = await startRiftorServer({ dataDir: dir, host: "127.0.0.1", port: 0, authToken: adminToken, telemetry: false });
-    operatorToken = srv.stores.createAccessToken({ label: "Operator", role: "operator" }).rawToken;
-    viewerToken = srv.stores.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Operator", role: "operator" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
     const eng = srv.stores.createEngagement({
       name: "Telemetry scoped",
       scope: { target: "https://example.test", inScope: ["example.test"], outOfScope: [], mode: "strict" },
     });
-    scopedAdminToken = srv.stores.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: eng.id }).rawToken;
+    scopedAdminToken = srv.stores.tokens.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: eng.id }).rawToken;
   });
   afterAll(() => srv?.stop());
   afterEach(() => updateTelemetrySettings(dir, { enabled: true }));

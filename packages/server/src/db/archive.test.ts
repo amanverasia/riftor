@@ -6,7 +6,8 @@ import type { Engagement } from "@riftor/contracts";
 import { openDatabase } from "./database.ts";
 import { exportEngagementArchive, importEngagementArchive, verifyArchiveEvidenceChain, type EngagementArchive } from "./archive.ts";
 import { seedSampleEngagement } from "./sampleEngagement.ts";
-import { computeEvidenceSha256, RiftorStores } from "./stores.ts";
+import { computeEvidenceSha256 } from "./evidenceChain.ts";
+import { RiftorStores } from "./stores.ts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
 
 describe("Engagement archive export and import", () => {
@@ -47,13 +48,13 @@ describe("Engagement archive export and import", () => {
       label: "Archive test delegation",
     });
 
-    operatorToken = srv.stores.createAccessToken({ label: "Unscoped Op", role: "operator" }).rawToken;
-    scopedOperatorToken = srv.stores.createAccessToken({
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Unscoped Op", role: "operator" }).rawToken;
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({
       label: "Scoped Op",
       role: "operator",
       engagementId: sampleEngagement.id,
     }).rawToken;
-    viewerToken = srv.stores.createAccessToken({ label: "Archive Viewer", role: "viewer" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Archive Viewer", role: "viewer" }).rawToken;
   });
 
   afterAll(() => {

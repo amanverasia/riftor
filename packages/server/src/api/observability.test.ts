@@ -101,8 +101,8 @@ describe("health, metrics and the request log", () => {
     srv.stores.createApproval({
       engagementId: engagement.id, sessionId: session.id, machineId: "mch_local", kind: "out_of_scope", title: "Gate", message: "Gate",
     });
-    const pinned = srv.stores.createAccessToken({ label: "Pinned", role: "admin", engagementId: engagement.id }).rawToken;
-    const viewer = srv.stores.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
+    const pinned = srv.stores.tokens.createAccessToken({ label: "Pinned", role: "admin", engagementId: engagement.id }).rawToken;
+    const viewer = srv.stores.tokens.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
 
     expect((await get("/api/metrics")).status).toBe(401);
     expect((await get("/api/metrics", pinned)).status).toBe(403);

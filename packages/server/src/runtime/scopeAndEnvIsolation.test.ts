@@ -105,7 +105,7 @@ describe("Scope Addition Validation & Remote Session Env Isolation", () => {
     engagementId = eng.id;
 
     startedSpecs = [];
-    const tokenId = stores.createNodeToken({ label: "kali-node" }).record.id;
+    const tokenId = stores.tokens.createNodeToken({ label: "kali-node" }).record.id;
     const sock = createMockNodeSocket(tokenId, "kali-node", (spec) => {
       startedSpecs.push(spec);
     });

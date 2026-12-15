@@ -223,8 +223,8 @@ describe("Browser routes, RBAC, approval gate, evidence chain, WS isolation, and
       await new Promise((r) => setTimeout(r, 10));
     }
     sessionToken = readFileSync(tokenPath, "utf8");
-    viewerToken = srv.stores.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
-    scopedOperatorA = srv.stores.createAccessToken({
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
+    scopedOperatorA = srv.stores.tokens.createAccessToken({
       label: "Scoped Op A",
       role: "operator",
       engagementId: engAId,
@@ -553,7 +553,7 @@ describe("Browser routes, RBAC, approval gate, evidence chain, WS isolation, and
 
   test("relays remote nodeDaemon browser RPCs, live JPEG frames, and screenshot evidence", async () => {
     const nodeWorkdir = mkdtempSync(join(tmpdir(), "riftor-node-browser-"));
-    const nodeTok = srv.stores.createNodeToken({ label: "kali-browser" });
+    const nodeTok = srv.stores.tokens.createNodeToken({ label: "kali-browser" });
     let daemon: NodeDaemonHandle | undefined;
 
     try {
