@@ -82,6 +82,7 @@ history, release artifacts and checksums.
   The site workflows check Astro pages before building.
 - `bun install` in this repository always uses npm itself. A mirror from someone's
   own settings could end up in `bun.lock`, and from there in CI and release builds.
+  New dependency versions are only picked once they are three days old.
 - `bun run test` isolates test files and cleans up temporary files after the run.
   CI now runs the suite on macOS as well as Linux.
 
