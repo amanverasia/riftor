@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   isOrchestratorRole,
   type AgentRole,
@@ -11,6 +11,7 @@ import {
   getOrchestrationEventVisual,
   shouldShowEdgePulse,
 } from "../lib/orchestrationEdges.ts";
+import { ActionError } from "./ActionError.tsx";
 import { OrchestrationCanvas } from "./orchestration/OrchestrationCanvas.tsx";
 import { OrchestrationInspector } from "./orchestration/OrchestrationInspector.tsx";
 import { OrchestrationModals } from "./orchestration/OrchestrationModals.tsx";
@@ -23,7 +24,7 @@ import {
   type OrchestrationMapProps,
 } from "./orchestration/types.ts";
 
-export function OrchestrationMap({
+export const OrchestrationMap = memo(function OrchestrationMap({
   engagement,
   machines,
   sessions,
@@ -38,7 +39,8 @@ export function OrchestrationMap({
   const [showSettled, setShowSettled] = useState<boolean>(true);
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
-  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  /** Decides which pulses have expired. Only moves when one does, or when an event arrives. */
+  const [pulseNow, setPulseNow] = useState<number>(() => Date.now());
 
   const [showSpawnOrch, setShowSpawnOrch] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
@@ -64,26 +66,29 @@ export function OrchestrationMap({
     setRootFilter("all");
   }, [engagement.id]);
 
-  // Keep 1s pulse timer running only while an orchestration event is in the active animation window
-  const hasRecentPulse = useMemo(
+  const activePulses = useMemo(
     () =>
-      orchestrationEvents.some(
+      orchestrationEvents.filter(
         (ev) =>
-          nowTick - Date.parse(ev.createdAt) < ACTIVE_PULSE_WINDOW_MS &&
+          pulseNow - Date.parse(ev.createdAt) < ACTIVE_PULSE_WINDOW_MS &&
           shouldShowEdgePulse(ev, sessionMap),
       ),
-    [orchestrationEvents, nowTick, sessionMap],
+    [orchestrationEvents, pulseNow, sessionMap],
   );
 
   useEffect(() => {
-    setNowTick(Date.now());
-  }, [orchestrationEvents.length]);
+    setPulseNow(Date.now());
+  }, [orchestrationEvents]);
 
   useEffect(() => {
-    if (!hasRecentPulse) return;
-    const t = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [hasRecentPulse]);
+    if (activePulses.length === 0) return;
+    const oldest = Math.min(...activePulses.map((ev) => Date.parse(ev.createdAt)));
+    const t = setTimeout(
+      () => setPulseNow(Date.now()),
+      Math.max(0, oldest + ACTIVE_PULSE_WINDOW_MS - Date.now()),
+    );
+    return () => clearTimeout(t);
+  }, [activePulses]);
 
   // Children grouped by valid parent inside same engagement
   const childrenByParent = useMemo(() => {
@@ -185,11 +190,7 @@ export function OrchestrationMap({
   const activeEdgeEvents = useMemo(() => {
     const byPair = new Map<string, OrchestrationEvent>();
     const activeNodeIds = new Set<string>();
-    for (let i = orchestrationEvents.length - 1; i >= 0; i--) {
-      const ev = orchestrationEvents[i]!;
-      const age = nowTick - Date.parse(ev.createdAt);
-      if (age > ACTIVE_PULSE_WINDOW_MS) continue;
-      if (!shouldShowEdgePulse(ev, sessionMap)) continue;
+    for (const ev of [...activePulses].reverse()) {
       if (ev.fromSessionId) activeNodeIds.add(ev.fromSessionId);
       if (ev.toSessionId) activeNodeIds.add(ev.toSessionId);
       if (ev.fromSessionId && ev.toSessionId) {
@@ -200,7 +201,7 @@ export function OrchestrationMap({
       }
     }
     return { byPair, activeNodeIds };
-  }, [orchestrationEvents, nowTick, sessionMap]);
+  }, [activePulses]);
 
   const stats = useMemo(() => {
     const orchCount = engSessions.filter((s) => isOrchestratorRole(s.role)).length;
@@ -220,6 +221,11 @@ export function OrchestrationMap({
   const allOrchestrators = engSessions.filter(
     (s) => isOrchestratorRole(s.role) && s.status !== "archived",
   );
+
+  const toggleSelectedSession = useCallback((id: string) => {
+    setSelectedSessionId((cur) => (cur === id ? null : id));
+    setActionError(null);
+  }, []);
 
   async function launchOrchestrator(params: LaunchOrchestratorParams): Promise<boolean> {
     if (readOnly) return false;
@@ -505,7 +511,9 @@ export function OrchestrationMap({
       )}
 
       {/* Main Graph Canvas & Selected Node Inspector */}
-      <div className="bg-canvas/45 p-4">
+      <div className="space-y-3 bg-canvas/45 p-4">
+        {/* The dialog and the inspector show it themselves when they are open. */}
+        {!showSpawnOrch && !selectedSession && <ActionError message={actionError} />}
         <OrchestrationCanvas
           engSessions={engSessions}
           sessionMap={sessionMap}
@@ -521,10 +529,7 @@ export function OrchestrationMap({
           readOnly={readOnly}
           actionBusy={actionBusy}
           machineName={machineName}
-          onToggleSelectSession={(id) => {
-            setSelectedSessionId((cur) => (cur === id ? null : id));
-            setActionError(null);
-          }}
+          onToggleSelectSession={toggleSelectedSession}
           onOpenSession={onOpenSession}
           onLaunchPreset={(role) => void launchOrchestrator({ role })}
           onOpenSpawnModal={() => {
@@ -613,4 +618,4 @@ export function OrchestrationMap({
       />
     </section>
   );
-}
+});

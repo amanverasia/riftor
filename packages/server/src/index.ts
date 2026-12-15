@@ -1,5 +1,5 @@
 import { hostname as osHostname } from "node:os";
-import { isTailscaleOrLoopbackIp, type BindMode } from "@riftor/contracts";
+import { isTailscaleOrLoopbackIp, WS_HEARTBEAT_INTERVAL_MS, type BindMode } from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler } from "./api/routes.ts";
 import { extractWsToken, tokensEqual } from "./security/tokenAuth.ts";
@@ -306,9 +306,9 @@ export async function startRiftorServer(
       // Non-fatal: operator can re-probe from Node Fleet.
     });
 
-  // Periodically close UI sockets whose access token has since expired.
-  const wsExpiryTimer = setInterval(() => wsHub.closeExpired(), 60_000);
-  wsExpiryTimer.unref();
+  // Lets browsers notice a half-open connection, and closes sockets whose token has expired.
+  const wsHeartbeat = setInterval(() => wsHub.heartbeat(), WS_HEARTBEAT_INTERVAL_MS);
+  wsHeartbeat.unref();
 
   // Anonymous usage heartbeat (issue #59). Only schedules in release binaries;
   // source checkouts and tests never send. Remote nodes never reach this code.
@@ -320,7 +320,7 @@ export async function startRiftorServer(
 
   const stop = () => {
     stopped = true;
-    clearInterval(wsExpiryTimer);
+    clearInterval(wsHeartbeat);
     telemetry?.stop();
     void browserHub.shutdown();
     nodeHub.disconnectAll();

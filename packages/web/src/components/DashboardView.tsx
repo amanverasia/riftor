@@ -1,11 +1,10 @@
-import { lazy, Suspense } from "react";
+import { lazy, memo, Suspense, useMemo } from "react";
 import type {
   AgentSession,
   ApprovalRequest,
   Engagement,
   EngagementSnapshot,
   Machine,
-  OrchestrationEvent,
 } from "@riftor/contracts";
 import { isOrchestratorRole } from "@riftor/contracts";
 import {
@@ -21,7 +20,6 @@ import {
 } from "lucide-react";
 import {
   buildAttentionQueue,
-  formatElapsed,
   formatMachineStatusLabel,
   formatSessionStatusLabel,
   getFindingReviewState,
@@ -29,6 +27,8 @@ import {
   type AttentionItem,
   type NavIntent,
 } from "../lib/attentionQueue.ts";
+import type { LiveDeltaStore } from "../lib/liveDeltas.ts";
+import { Elapsed } from "./Elapsed.tsx";
 
 const OrchestrationMap = lazy(() =>
   import("./OrchestrationMap.tsx").then((m) => ({ default: m.OrchestrationMap })),
@@ -39,8 +39,7 @@ interface Props {
   snapshot: EngagementSnapshot | null;
   machines: Machine[];
   sessions: AgentSession[];
-  orchestrationEvents: OrchestrationEvent[];
-  liveDeltas: Record<string, { text: string; thinking: string }>;
+  liveDeltas: LiveDeltaStore;
   approvals: ApprovalRequest[];
   /** null while the evidence-chain check is pending or could not be loaded. */
   chainValid: boolean | null;
@@ -69,12 +68,14 @@ function attentionRowBorder(severity: AttentionItem["severity"]): string {
   return "border-border-soft bg-canvas";
 }
 
-export function DashboardView({
+/** Stand-in while the snapshot loads. A fresh array each render would defeat memoization. */
+const NONE: never[] = [];
+
+export const DashboardView = memo(function DashboardView({
   engagement,
   snapshot,
   machines,
   sessions,
-  orchestrationEvents,
   liveDeltas,
   approvals,
   chainValid,
@@ -90,10 +91,10 @@ export function DashboardView({
   onManageEngagement,
   onOpenApprovals,
 }: Props) {
-  const assets = snapshot?.assets ?? [];
-  const findings = snapshot?.findings ?? [];
-  const methodology = snapshot?.methodology ?? [];
-  const exploration = snapshot?.exploration ?? [];
+  const assets = snapshot?.assets ?? NONE;
+  const findings = snapshot?.findings ?? NONE;
+  const methodology = snapshot?.methodology ?? NONE;
+  const exploration = snapshot?.exploration ?? NONE;
 
   const snapshotPending = !snapshot && snapshotLoading;
   const snapshotFailed = !snapshot && !snapshotLoading && Boolean(snapshotError);
@@ -125,17 +126,21 @@ export function DashboardView({
   const activeGoal = exploration.find((n) => n.kind === "goal");
   const intents = exploration.filter((n) => n.kind === "intent");
 
-  const attentionItems = buildAttentionQueue({
-    engagementId: engagement.id,
-    approvals,
-    sessions,
-    machines,
-    findings,
-    chainValid,
-    brokenAtId,
-    readOnly,
-    budgetUsd: engagement.budgetUsd,
-  });
+  const attentionItems = useMemo(
+    () =>
+      buildAttentionQueue({
+        engagementId: engagement.id,
+        approvals,
+        sessions,
+        machines,
+        findings,
+        chainValid,
+        brokenAtId,
+        readOnly,
+        budgetUsd: engagement.budgetUsd,
+      }),
+    [engagement.id, engagement.budgetUsd, approvals, sessions, machines, findings, chainValid, brokenAtId, readOnly],
+  );
 
   function handleAttentionAction(item: AttentionItem) {
     if (item.target.kind === "approval") {
@@ -283,51 +288,46 @@ export function DashboardView({
           </div>
 
           <div className="space-y-2">
-            {attentionItems.map((item) => {
-              const elapsed = formatElapsed(item.timestamp);
-              return (
-                <div
-                  key={item.id}
-                  className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${attentionRowBorder(
-                    item.severity,
-                  )}`}
-                >
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${attentionBadgeStyle(
-                          item.severity,
-                        )}`}
-                      >
-                        {item.severity === "critical" ? (
-                          <AlertOctagon className="h-3 w-3" />
-                        ) : (
-                          <AlertTriangle className="h-3 w-3" />
-                        )}
-                        {item.badgeLabel}
-                      </span>
-                      <span className="truncate text-xs font-semibold text-ink">{item.title}</span>
-                      {elapsed && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-ink-muted">
-                          <Clock className="h-3 w-3" />
-                          {elapsed}
-                        </span>
+            {attentionItems.map((item) => (
+              <div
+                key={item.id}
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${attentionRowBorder(
+                  item.severity,
+                )}`}
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${attentionBadgeStyle(
+                        item.severity,
+                      )}`}
+                    >
+                      {item.severity === "critical" ? (
+                        <AlertOctagon className="h-3 w-3" />
+                      ) : (
+                        <AlertTriangle className="h-3 w-3" />
                       )}
-                    </div>
-                    <p className="break-words text-[11.5px] text-ink-2">{item.reason}</p>
+                      {item.badgeLabel}
+                    </span>
+                    <span className="truncate text-xs font-semibold text-ink">{item.title}</span>
+                    <Elapsed
+                      since={item.timestamp}
+                      className="inline-flex items-center gap-1 font-mono text-[10.5px] text-ink-muted"
+                    />
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleAttentionAction(item)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-xs hover:bg-surface-hover"
-                  >
-                    {item.actionLabel}
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
+                  <p className="break-words text-[11.5px] text-ink-2">{item.reason}</p>
                 </div>
-              );
-            })}
+
+                <button
+                  type="button"
+                  onClick={() => handleAttentionAction(item)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-xs hover:bg-surface-hover"
+                >
+                  {item.actionLabel}
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
           </div>
         </section>
       )}
@@ -477,7 +477,7 @@ export function DashboardView({
           engagement={engagement}
           machines={machines}
           sessions={sessions}
-          orchestrationEvents={orchestrationEvents}
+          orchestrationEvents={snapshot?.orchestrationEvents ?? NONE}
           liveDeltas={liveDeltas}
           readOnly={readOnly}
           onOpenSession={onOpenSession}
@@ -742,4 +742,4 @@ export function DashboardView({
       </div>
     </div>
   );
-}
+});

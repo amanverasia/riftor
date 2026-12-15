@@ -42,6 +42,7 @@ export function ConfirmDialog({
 
   return (
     <Modal
+      role="alertdialog"
       aria-labelledby={titleId}
       aria-describedby={error ? `${messageId} ${errorId}` : messageId}
       dismissOnBackdrop

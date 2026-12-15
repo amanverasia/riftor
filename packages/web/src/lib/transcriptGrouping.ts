@@ -253,3 +253,22 @@ export function countTranscriptItems(entries: TranscriptEntry[]): number {
   }
   return count;
 }
+
+/** Whether two groupings of the same calls would render identically. */
+export function sameToolGroup(a: ToolRunGroup, b: ToolRunGroup): boolean {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.items.length === b.items.length &&
+      a.items.every((item, i) => {
+        const other = b.items[i]!;
+        return (
+          item.id === other.id &&
+          item.status === other.status &&
+          item.toolName === other.toolName &&
+          item.resultContent === other.resultContent &&
+          item.completedAt === other.completedAt
+        );
+      }))
+  );
+}

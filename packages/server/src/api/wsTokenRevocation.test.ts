@@ -28,7 +28,7 @@ function accessSocket(tokenId: string, expiresAt?: number) {
 }
 
 describe("WebSocket token enforcement", () => {
-  test("the expiry sweep closes tokens at their deadline and preserves other sockets", () => {
+  test("the heartbeat closes tokens at their deadline and reaches every other socket", () => {
     const hub = new WsHub();
     const now = Date.now();
     const expired = accessSocket("tok_expired", now);
@@ -38,12 +38,20 @@ describe("WebSocket token enforcement", () => {
     hub.add(valid.ws);
     hub.add(permanent.ws);
 
-    hub.closeExpired(now);
+    const observed: unknown[] = [];
+    hub.addListener((event) => observed.push(event));
+
+    hub.heartbeat(now);
 
     expect(expired.closeEvents).toEqual([{ code: 4001, reason: "Access token expired" }]);
-    expect(valid.closeEvents).toEqual([]);
-    expect(permanent.closeEvents).toEqual([]);
+    expect(expired.messages).toEqual([]);
+    for (const open of [valid, permanent]) {
+      expect(open.closeEvents).toEqual([]);
+      expect(open.messages).toEqual(['{"type":"heartbeat"}']);
+    }
     expect(hub.clientCount).toBe(2);
+    // Keepalives are not activity: the timeline and webhooks must never see them.
+    expect(observed).toEqual([]);
   });
 
   test("broadcast closes an expired socket before sending the frame", () => {
@@ -113,14 +121,14 @@ describe("/ws access tokens", () => {
     }
   });
 
-  test("the expiry sweep uses the authenticated token's deadline after upgrade", async () => {
+  test("the heartbeat uses the authenticated token's deadline after upgrade", async () => {
     const token = srv.stores.createAccessToken({ label: "Expiring viewer", role: "viewer", expiresInHours: 1 });
     const { ws, closed } = await connect(token.rawToken);
     const deadline = Date.parse(token.record.expiresAt!);
     try {
-      srv.wsHub.closeExpired(deadline - 1);
+      srv.wsHub.heartbeat(deadline - 1);
       expect(srv.wsHub.clientCount).toBe(1);
-      srv.wsHub.closeExpired(deadline);
+      srv.wsHub.heartbeat(deadline);
       expect((await closed).reason).toBe("Access token expired");
     } finally {
       ws.close();

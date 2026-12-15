@@ -4,6 +4,7 @@ import type {
   Machine,
   SessionMessage,
 } from "@riftor/contracts";
+import type { LiveDeltaStore } from "../../lib/liveDeltas.ts";
 
 export interface OpsConsoleProps {
   engagement: Engagement;
@@ -14,7 +15,7 @@ export interface OpsConsoleProps {
   messagesLoading?: boolean;
   messagesError?: string | null;
   onRetryMessages?: () => void;
-  liveDeltas: Record<string, { text: string; thinking: string }>;
+  liveDeltas: LiveDeltaStore;
   readOnly?: boolean;
   initialSessionFilter?: "all" | "attention" | "working";
   onSelectSession: (id: string) => void;
