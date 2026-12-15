@@ -3,6 +3,8 @@ import { Database } from "bun:sqlite";
 export function openDatabase(dbPath: string): Database {
   const db = new Database(dbPath, { create: true });
   db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("PRAGMA busy_timeout = 5000;");
+  db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   migrateSchema(db);
   return db;
@@ -339,4 +341,72 @@ export function migrateSchema(db: Database): void {
   if (!approvalCols.some((c) => c.name === "resolved_by")) {
     db.exec("ALTER TABLE approvals ADD COLUMN resolved_by TEXT;");
   }
+
+  // Repair any legacy duplicate sequence/number pairs before creating UNIQUE indexes.
+  const dupSessions = db
+    .query("SELECT DISTINCT session_id FROM session_messages GROUP BY session_id, seq HAVING COUNT(*) > 1")
+    .all() as Array<{ session_id: string }>;
+  if (dupSessions.length > 0) {
+    const repairMessages = db.transaction(() => {
+      const listStmt = db.query("SELECT id FROM session_messages WHERE session_id = ? ORDER BY seq ASC, rowid ASC");
+      const updateStmt = db.query("UPDATE session_messages SET seq = ? WHERE id = ?");
+      for (const { session_id } of dupSessions) {
+        const rows = listStmt.all(session_id) as Array<{ id: string }>;
+        for (let i = 0; i < rows.length; i += 1) {
+          updateStmt.run(i + 1, rows[i]!.id);
+        }
+      }
+    });
+    repairMessages.immediate();
+  }
+
+  const dupFindings = db
+    .query("SELECT DISTINCT engagement_id FROM findings GROUP BY engagement_id, number HAVING COUNT(*) > 1")
+    .all() as Array<{ engagement_id: string }>;
+  if (dupFindings.length > 0) {
+    const repairFindings = db.transaction(() => {
+      const listStmt = db.query("SELECT id FROM findings WHERE engagement_id = ? ORDER BY number ASC, rowid ASC");
+      const updateStmt = db.query("UPDATE findings SET number = ? WHERE id = ?");
+      for (const { engagement_id } of dupFindings) {
+        const rows = listStmt.all(engagement_id) as Array<{ id: string }>;
+        for (let i = 0; i < rows.length; i += 1) {
+          updateStmt.run(i + 1, rows[i]!.id);
+        }
+      }
+    });
+    repairFindings.immediate();
+  }
+
+  // Secondary & unique indexes for hot engagement/session queries (#142, #143).
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_session_messages_session_seq ON session_messages (session_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_evidence_engagement ON evidence (engagement_id);
+    CREATE INDEX IF NOT EXISTS idx_evidence_finding ON evidence (finding_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_engagement_number ON findings (engagement_id, number);
+    CREATE INDEX IF NOT EXISTS idx_sessions_engagement_updated ON sessions (engagement_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_approvals_engagement_created ON approvals (engagement_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_approvals_status_created ON approvals (status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_assets_engagement_normalized ON assets (engagement_id, normalized_value);
+    CREATE INDEX IF NOT EXISTS idx_assets_engagement_created ON assets (engagement_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_notes_engagement_created ON notes (engagement_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_methodology_engagement ON methodology_items (engagement_id);
+    CREATE INDEX IF NOT EXISTS idx_exploration_engagement ON exploration_nodes (engagement_id);
+    CREATE INDEX IF NOT EXISTS idx_orchestration_engagement_created ON orchestration_events (engagement_id, created_at DESC);
+  `);
+
+  // Bootstrap evidence chain anchors for legacy engagements with existing receipts so
+  // read-only verification paths (GET /evidence, doctor) never need to write (#144).
+  db.exec(`
+    INSERT INTO evidence_chain_anchors (engagement_id, tip_hash, evidence_count, updated_at)
+    SELECT e.engagement_id,
+           (SELECT e2.sha256 FROM evidence e2 WHERE e2.engagement_id = e.engagement_id ORDER BY e2.rowid DESC LIMIT 1),
+           COUNT(*),
+           COALESCE(MAX(e.created_at), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    FROM evidence e
+    WHERE NOT EXISTS (
+      SELECT 1 FROM evidence_chain_anchors a WHERE a.engagement_id = e.engagement_id
+    )
+    GROUP BY e.engagement_id
+    ON CONFLICT(engagement_id) DO NOTHING;
+  `);
 }
