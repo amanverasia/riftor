@@ -6,7 +6,7 @@ import type {
   BrowserProfileMeta,
   BrowserRuntimeStatus,
   Engagement,
-  Evidence,
+  EvidenceSummary,
   Machine,
 } from "@riftor/contracts";
 import {
@@ -43,7 +43,7 @@ interface Props {
   onContextUpserted: (ctx: BrowserContextSummary) => void;
   onContextsReplaced: (engagementId: string, contexts: BrowserContextSummary[]) => void;
   onContextClosed: (contextId: string) => void;
-  onEvidenceCreated?: (ev: Evidence) => void;
+  onEvidenceCreated?: (ev: EvidenceSummary) => void;
 }
 
 const FRAME_INTERVAL_MS = 1000;
@@ -390,7 +390,7 @@ export function BrowserView({
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
-      const res = await apiFetch<{ evidence: Evidence }>(
+      const res = await apiFetch<{ evidence: EvidenceSummary }>(
         `/api/engagements/${engagement.id}/browser/contexts/${encodeURIComponent(activeContext.contextId)}/screenshot`,
         {
           method: "POST",

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AgentSession, AvailableModel, SessionMessage } from "@riftor/contracts";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AgentSession, AvailableModel } from "@riftor/contracts";
 import {
   Archive,
   ArrowDown,
+  ArrowUp,
   Bot,
   CheckCircle2,
   Cpu,
@@ -19,6 +20,7 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { useAsyncAction } from "../../lib/asyncAction.ts";
 import { formatSessionStatusLabel } from "../../lib/attentionQueue.ts";
 import type { LiveDeltaStore } from "../../lib/liveDeltas.ts";
 import {
@@ -27,6 +29,8 @@ import {
   groupTranscriptMessages,
   type TranscriptFilter,
 } from "../../lib/transcriptGrouping.ts";
+import type { Transcript } from "../../lib/useTranscript.ts";
+import { ActionError } from "../ActionError.tsx";
 import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { OpsToolGroupCard } from "./OpsToolGroupCard.tsx";
 import { LiveMessage, TranscriptMessage, TranscriptStatus } from "./TranscriptEntries.tsx";
@@ -39,14 +43,11 @@ import {
 
 interface OpsTranscriptPaneProps {
   activeSession: AgentSession | null;
-  messages: SessionMessage[];
+  transcript: Transcript;
   liveDeltas: LiveDeltaStore;
   sessionModels: AvailableModel[];
   sending: boolean;
   errorMsg: string | null;
-  messagesLoading?: boolean;
-  messagesError?: string | null;
-  onRetryMessages?: () => void;
   readOnly: boolean;
   onSendPrompt: (message: string, steer: boolean) => Promise<boolean>;
   onSwitchModel: (slug: string) => Promise<void>;
@@ -67,14 +68,11 @@ interface OpsTranscriptPaneProps {
  */
 export function OpsTranscriptPane({
   activeSession,
-  messages,
+  transcript,
   liveDeltas,
   sessionModels,
   sending,
   errorMsg,
-  messagesLoading = false,
-  messagesError = null,
-  onRetryMessages,
   readOnly,
   onSendPrompt,
   onSwitchModel,
@@ -103,6 +101,10 @@ export function OpsTranscriptPane({
   const followsOutput = useRef(true);
   const lastScrollTop = useRef(0);
   const activeSessionId = activeSession?.id ?? null;
+  const { messages, loading: messagesLoading, error: messagesError, trim } = transcript;
+  const earlier = useAsyncAction();
+  /** Distance from the end of the feed to hold while earlier messages are added above. */
+  const heldFromEnd = useRef<number | null>(null);
 
   const groupedEntries = useMemo(() => {
     // Only ever show the active session's messages; the parent may still hold the
@@ -166,8 +168,37 @@ export function OpsTranscriptPane({
 
   const lastMessageId = messages.at(-1)?.id;
   useEffect(() => {
-    if (lastMessageId) handleNewOutput();
-  }, [lastMessageId, handleNewOutput]);
+    if (!lastMessageId) return;
+    handleNewOutput();
+    if (followsOutput.current && !filtering.current) trim();
+  }, [lastMessageId, handleNewOutput, trim]);
+
+  const firstMessageId = messages[0]?.id;
+  useLayoutEffect(() => {
+    const feed = feedRef.current;
+    if (!firstMessageId || !feed) return;
+    if (heldFromEnd.current !== null) {
+      feed.scrollTop = feed.scrollHeight - heldFromEnd.current;
+      lastScrollTop.current = feed.scrollTop;
+      heldFromEnd.current = null;
+    } else if (followsOutput.current && !filtering.current) {
+      scrollToEnd();
+    }
+  }, [firstMessageId, scrollToEnd]);
+
+  async function loadEarlier() {
+    if (!activeSessionId) return;
+    await earlier.run(
+      () =>
+        transcript.loadEarlier(() => {
+          const feed = feedRef.current;
+          if (feed) heldFromEnd.current = feed.scrollHeight - feed.scrollTop;
+        }),
+      activeSessionId,
+    );
+    // The button goes away at the start of the transcript. Keep keyboard users in the feed.
+    if (document.activeElement === document.body) feedRef.current?.focus({ preventScroll: true });
+  }
 
   function handleJumpToLatest() {
     followsOutput.current = true;
@@ -479,6 +510,7 @@ export function OpsTranscriptPane({
               loading={messagesLoading}
               failed={Boolean(messagesError)}
               entryCount={totalTranscriptItems}
+              hasEarlier={transcript.hasEarlier}
             />
             <div
               ref={feedRef}
@@ -489,33 +521,32 @@ export function OpsTranscriptPane({
               onScroll={trackScroll}
               className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-4 focus-visible:inset-ring-2 focus-visible:inset-ring-accent"
             >
+              {activeSessionId && transcript.hasEarlier && (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={earlier.isBusy(activeSessionId)}
+                    onClick={() => void loadEarlier()}
+                    className="mx-auto flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink-2 hover:bg-surface-hover disabled:opacity-60"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                    {earlier.isBusy(activeSessionId) ? "Loading earlier messages..." : "Load earlier messages"}
+                  </button>
+                  <ActionError prefix="Could not load earlier messages" message={earlier.errorFor(activeSessionId)} />
+                </div>
+              )}
+
               {messagesLoading ? (
                 <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface/60 p-6 text-xs text-ink-muted">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   Loading transcript...
                 </div>
-              ) : messagesError ? (
-                <div
-                  role="alert"
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface p-3 text-xs text-danger"
-                >
-                  <p className="min-w-0 flex-1 break-words">
-                    Could not load this session's transcript: {messagesError}
-                  </p>
-                  {onRetryMessages && (
-                    <button
-                      type="button"
-                      onClick={onRetryMessages}
-                      className="shrink-0 rounded-lg border border-danger/40 bg-surface px-3 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
-                    >
-                      Retry
-                    </button>
-                  )}
-                </div>
               ) : filteredEntries.length === 0 ? (
                 hasActiveTranscriptFilter ? (
                   <div className="rounded-xl border border-dashed border-border bg-surface/60 p-6 text-center text-xs text-ink-muted">
-                    <p>No transcript entries match the current search or filter.</p>
+                    <p>
+                      No {transcript.hasEarlier ? "loaded " : ""}transcript entries match the current search or filter.
+                    </p>
                     <button
                       type="button"
                       onClick={() => {
@@ -527,7 +558,7 @@ export function OpsTranscriptPane({
                       Reset filters
                     </button>
                   </div>
-                ) : (
+                ) : messagesError ? null : (
                   <div className="rounded-xl border border-dashed border-border bg-surface/60 p-6 text-center text-xs text-ink-muted">
                     No transcript messages yet. Send a prompt to get started.
                   </div>
@@ -554,6 +585,27 @@ export function OpsTranscriptPane({
                   }
                   return <TranscriptMessage key={entry.message.id} message={entry.message} />;
                 })
+              )}
+
+              {messagesError && (
+                <div
+                  role="alert"
+                  className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger-surface p-3 text-xs text-danger"
+                >
+                  <p className="min-w-0 flex-1 break-words">
+                    {messages.length > 0
+                      ? "Could not update this transcript, so messages may be missing: "
+                      : "Could not load this session's transcript: "}
+                    {messagesError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={transcript.refresh}
+                    className="shrink-0 rounded-lg border border-danger/40 bg-surface px-3 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
+                  >
+                    Retry
+                  </button>
+                </div>
               )}
 
               <LiveMessage

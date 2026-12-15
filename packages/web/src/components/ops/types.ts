@@ -2,19 +2,16 @@ import type {
   AgentSession,
   Engagement,
   Machine,
-  SessionMessage,
 } from "@riftor/contracts";
 import type { LiveDeltaStore } from "../../lib/liveDeltas.ts";
+import type { Transcript } from "../../lib/useTranscript.ts";
 
 export interface OpsConsoleProps {
   engagement: Engagement;
   machines: Machine[];
   sessions: AgentSession[];
   activeSessionId: string | null;
-  messages: SessionMessage[];
-  messagesLoading?: boolean;
-  messagesError?: string | null;
-  onRetryMessages?: () => void;
+  transcript: Transcript;
   liveDeltas: LiveDeltaStore;
   readOnly?: boolean;
   initialSessionFilter?: "all" | "attention" | "working";

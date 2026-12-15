@@ -1519,10 +1519,12 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
   pi.registerTool({
     name: "riftor_evidence",
     label: "Evidence",
-    description: "Store hash-chained PoC scripts, raw HTTP dumps, Caido request references, or existing files as tamper-evident evidence.",
+    description:
+      "Store hash-chained PoC scripts, raw HTTP dumps, Caido request references, or existing files as tamper-evident evidence. `list` shows which receipts exist; `read` returns what one of them captured.",
     parameters: objSchema({
-      action: enumSchema(["save", "attach", "list", "from_caido"]),
-      findingId: strSchema("Finding ID to link evidence to", true),
+      action: enumSchema(["save", "attach", "list", "read", "from_caido"]),
+      evidenceId: strSchema("Evidence ID (for read)", true),
+      findingId: strSchema("Finding ID to link evidence to, or to list evidence for", true),
       title: strSchema("Short evidence title", true),
       filename: strSchema("Filename (for save)", true),
       content: strSchema("Text/PoC/HTTP content (for save)", true),
@@ -1536,7 +1538,22 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
       if (params.action === "list") {
         if (!client.isConnected) return { content: [{ type: "text", text: "Requires active Riftor server." }] };
         const res = await client.listEvidence(params.findingId);
-        return { content: [{ type: "text", text: `Chain valid: ${res.chainValid}\n${JSON.stringify(res.evidence, null, 2)}` }] };
+        // Titles can come from the target too, for example from the page in a screenshot.
+        const receipts = wrapUntrusted(JSON.stringify(res.evidence, null, 2), nonce, "evidence");
+        return { content: [{ type: "text", text: `Chain valid: ${res.chainValid}\n${receipts}` }] };
+      }
+
+      if (params.action === "read") {
+        if (!params.evidenceId) throw new Error("evidenceId is required for read");
+        if (!client.isConnected) return { content: [{ type: "text", text: "Requires active Riftor server." }] };
+        const receipt = await client.getEvidence(params.evidenceId);
+        if (!receipt) throw new Error(`Evidence not found: ${params.evidenceId}`);
+        const { rawRequest, rawResponse, curlCommand, ...about } = receipt;
+        const captured = Object.entries({ Request: rawRequest, Response: rawResponse, cURL: curlCommand })
+          .filter((part): part is [string, string] => Boolean(part[1]))
+          .map(([label, text]) => `--- ${label} ---\n${truncateText(text)}`);
+        const text = [JSON.stringify(about, null, 2), ...captured].join("\n\n");
+        return { content: [{ type: "text", text: wrapUntrusted(text, nonce, `evidence:${receipt.id}`) }] };
       }
 
       if (params.action === "save") {

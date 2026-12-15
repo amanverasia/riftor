@@ -115,7 +115,7 @@ describe("seedSampleEngagement", () => {
       expect(evidence.sha256).toMatch(/^[a-f0-9]{64}$/);
     }
     const idor = result.findings.find((finding) => finding.severity === "critical")!;
-    const comparison = stores.listEvidence(result.engagement.id, idor.id);
+    const comparison = stores.listEvidence(result.engagement.id).filter((evidence) => evidence.findingId === idor.id);
     expect(comparison).toHaveLength(3);
     expect(comparison.filter((evidence) => evidence.kind === "http_exchange")).toHaveLength(2);
     expect(idor.evidenceIds).toEqual(comparison.map((evidence) => evidence.id));

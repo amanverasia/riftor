@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import type { SessionMessage, SessionMessagePage } from "@riftor/contracts";
 import { flagStr, parsePort, parseTimeoutMs } from "./args.ts";
 
 /** Default request timeout for client commands (`--timeout <seconds>` overrides). */
@@ -136,6 +137,22 @@ export interface ApiRequestOptions {
 }
 
 /** JSON API request with a timeout and human-readable connection/auth errors. */
+/** A session's whole transcript, oldest first. The server returns it one page at a time. */
+export async function fetchTranscript(conn: ApiConnection, sessionId: string): Promise<SessionMessage[]> {
+  const pages: SessionMessage[][] = [];
+  let cursor = "";
+  for (;;) {
+    const page = await apiRequest<SessionMessagePage>(
+      conn,
+      "GET",
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=1000${cursor}`,
+    );
+    pages.unshift(page.messages);
+    if (page.nextBefore === undefined) return pages.flat();
+    cursor = `&before=${page.nextBefore}`;
+  }
+}
+
 export async function apiRequest<T>(
   conn: ApiConnection,
   method: string,

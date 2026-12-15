@@ -46,7 +46,7 @@ describe("Expanded /mcp JSON-RPC server", () => {
 
     const listed = await rpc("tools/list");
     const tools = (listed.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
-    expect(tools).toHaveLength(12);
+    expect(tools).toHaveLength(13);
     expect(tools).toEqual(
       expect.arrayContaining([
         "riftor_list_engagements",
@@ -55,6 +55,7 @@ describe("Expanded /mcp JSON-RPC server", () => {
         "riftor_finding_add",
         "riftor_finding_list",
         "riftor_evidence_list",
+        "riftor_evidence_get",
         "riftor_evidence_add",
         "riftor_sessions_list",
         "riftor_session_messages",
@@ -99,6 +100,11 @@ describe("Expanded /mcp JSON-RPC server", () => {
     expect(evList.chainValid).toBe(true);
     expect(evList.count).toBe(6);
     expect(evList.evidence.some((e) => e.id === addedEv.id)).toBe(true);
+    // Captures can be huge, so only reading a receipt by ID returns them.
+    expect(JSON.stringify([addedEv, evList])).not.toContain("mcp-fake-secret-9999");
+    const receipt = (await callTool("riftor_evidence_get", { engagementId, evidenceId: addedEv.id })) as Evidence;
+    expect(receipt.rawRequest).toContain("mcp-fake-secret-9999");
+    expect(receipt.sha256).toBe(addedEv.sha256);
 
     const ses = srv.stores.createSessionRecord({
       engagementId,
@@ -119,6 +125,10 @@ describe("Expanded /mcp JSON-RPC server", () => {
       content: string;
     }>;
     expect(msgs.map((m) => m.content)).toEqual(["msg 2", "msg 3"]);
+    const older = (await callTool("riftor_session_messages", { sessionId: ses.id, limit: 2, before: 2 })) as Array<{
+      content: string;
+    }>;
+    expect(older.map((m) => m.content)).toEqual(["msg 1"]);
 
     const mdExport = (await callTool("riftor_report_export", {
       engagementId,

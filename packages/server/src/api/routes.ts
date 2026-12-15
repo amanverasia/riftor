@@ -112,6 +112,20 @@ function isFindingReviewState(value: unknown): value is FindingReviewState {
     value === "rejected" || value === "needs_more_evidence";
 }
 
+/** Reads `limit` and `before` from a transcript request. Null when `before` isn't a sequence number. */
+function parseMessagePage(
+  params: URLSearchParams,
+  { defaultLimit, maxLimit }: { defaultLimit: number; maxLimit: number },
+): { limit: number; before?: number } | null {
+  const limit = Math.trunc(Number(params.get("limit")));
+  const before = params.get("before");
+  if (before !== null && !/^\d{1,15}$/.test(before)) return null;
+  return {
+    limit: limit > 0 ? Math.min(limit, maxLimit) : defaultLimit,
+    before: before === null ? undefined : Number(before),
+  };
+}
+
 async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
   try {
     return (await req.json()) as T;
@@ -442,14 +456,11 @@ export function createHttpHandler(deps: RouteDeps) {
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
         const sessions = scopedEng ? stores.listSessions(scopedEng) : stores.listSessions();
-        const approvals = scopedEng
-          ? stores.listApprovals().filter((a) => a.engagementId === scopedEng)
-          : stores.listApprovals();
         return json(redactForViewer(principal, {
           engagements,
           machines: stores.listMachines(),
           sessions,
-          approvals,
+          approvals: stores.listApprovals(undefined, scopedEng),
         }));
       }
 
@@ -859,8 +870,12 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "evidence" && method === "GET") {
-          const findingId = url.searchParams.get("findingId") || undefined;
-          const evidence = stores.listEvidence(engId, findingId);
+          // Asking for receipts by ID includes what they captured. Ask for the ones to compare
+          // together: a viewer's `[REDACTED_*_N]` numbers only match up within one response.
+          const ids = url.searchParams.get("ids");
+          const evidence = ids !== null
+            ? stores.getEvidence(engId, ids.split(","))
+            : stores.listEvidenceSummaries(engId, url.searchParams.get("findingId") || undefined);
           const verify = stores.verifyEvidenceChain(engId);
           return json(redactForViewer(principal, { evidence, chainValid: verify.valid, brokenAtId: verify.brokenAtId }));
         }
@@ -1304,9 +1319,9 @@ export function createHttpHandler(deps: RouteDeps) {
           if (sessionCtx?.sessionId && sessionCtx.sessionId !== sId) {
             sessionManager.recordOutputRead(sessionCtx.sessionId, sId);
           }
-          const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 40)));
-          const allMsgs = stores.listSessionMessages(sId);
-          return json(redactForViewer(principal, { messages: allMsgs.slice(-limit) }));
+          const page = parseMessagePage(url.searchParams, { defaultLimit: 40, maxLimit: 100 });
+          if (!page) return errJson("before must be a message sequence number");
+          return json(redactForViewer(principal, stores.pageSessionMessages(sId, page)));
         }
         if (action === "prompt" && method === "POST") {
           const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
@@ -1590,7 +1605,9 @@ export function createHttpHandler(deps: RouteDeps) {
         }
 
         if (sub === "messages" && method === "GET") {
-          return json(redactForViewer(principal, { messages: stores.listSessionMessages(sId) }));
+          const page = parseMessagePage(url.searchParams, { defaultLimit: 200, maxLimit: 1000 });
+          if (!page) return errJson("before must be a message sequence number");
+          return json(redactForViewer(principal, stores.pageSessionMessages(sId, page)));
         }
         if (sub === "models" && method === "GET") {
           const models = await sessionManager.listModels(sId);
@@ -1693,10 +1710,7 @@ export function createHttpHandler(deps: RouteDeps) {
       if (path === "/api/approvals" && method === "GET") {
         const status = url.searchParams.get("status") as "pending" | "approved" | "denied" | undefined;
         const scopedEng = principal?.engagementId ?? sessionCtx?.engagementId;
-        const list = stores.listApprovals(status);
-        return json(redactForViewer(principal, {
-          approvals: scopedEng ? list.filter((a) => a.engagementId === scopedEng) : list,
-        }));
+        return json(redactForViewer(principal, { approvals: stores.listApprovals(status, scopedEng) }));
       }
       const aprMatch = path.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
       if (aprMatch && method === "POST") {

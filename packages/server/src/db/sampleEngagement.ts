@@ -3,6 +3,7 @@ import type {
   AssetCoverageStatus,
   Engagement,
   Evidence,
+  EvidenceSummary,
   Finding,
   FindingConfidence,
   FindingReviewState,
@@ -294,7 +295,7 @@ export function seedSampleEngagement(stores: RiftorStores): SeedSampleEngagement
         caidoRequestId?: string;
         assetId?: string;
       },
-    ): Evidence => stores.addEvidence(engagement.id, {
+    ): EvidenceSummary => stores.addEvidence(engagement.id, {
       ...input,
       findingId: findingRecord.id,
       source: input.kind === "caido_request" ? "caido" : input.kind === "http_exchange" ? "http" : "manual",

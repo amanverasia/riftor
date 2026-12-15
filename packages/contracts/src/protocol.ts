@@ -5,7 +5,7 @@ import type {
   Asset,
   Engagement,
   EngagementNote,
-  Evidence,
+  EvidenceSummary,
   ExplorationNode,
   Finding,
   MethodologyItem,
@@ -18,7 +18,9 @@ export interface EngagementSnapshot {
   assets: Asset[];
   exploration: ExplorationNode[];
   findings: Finding[];
-  evidence: Evidence[];
+  evidence: EvidenceSummary[];
+  /** Whether the stored receipts still match their SHA-256 chain. */
+  evidenceChain: { valid: boolean; brokenAtId?: string };
   methodology: MethodologyItem[];
   notes: EngagementNote[];
   orchestrationEvents: OrchestrationEvent[];
@@ -88,7 +90,7 @@ export type ServerWsEvent =
   | { type: "asset.upserted"; asset: Asset }
   | { type: "exploration.upserted"; node: ExplorationNode }
   | { type: "methodology.updated"; item: MethodologyItem }
-  | { type: "evidence.created"; evidence: Evidence }
+  | { type: "evidence.created"; evidence: EvidenceSummary }
   | { type: "note.created"; note: EngagementNote }
   | { type: "note.deleted"; engagementId: string; noteId: string }
   | { type: "orchestration.event"; event: OrchestrationEvent }

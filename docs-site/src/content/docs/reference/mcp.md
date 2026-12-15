@@ -35,10 +35,11 @@ Tool failures come back as a normal result with `isError: true` and the message 
 | `riftor_asset_bulk_add` | `engagementId`, `items` (each with `kind`, `value`, optional `parentValue`) | Add or merge assets into the Asset Graph. |
 | `riftor_finding_add` | `engagementId`, `title` | Log a finding. Also takes `severity`, `description`, `endpoint`, `impact`, `remediation`. |
 | `riftor_finding_list` | `engagementId` | List findings. Filter with `reviewState` or `severity`. |
-| `riftor_evidence_list` | `engagementId` | List evidence receipts with chain verification status. Optional `findingId`. |
+| `riftor_evidence_list` | `engagementId` | List evidence receipts with chain verification status, without what they captured. Optional `findingId`. |
+| `riftor_evidence_get` | `engagementId`, `evidenceId` | Read one receipt with its captured request, response and cURL command. |
 | `riftor_evidence_add` | `engagementId`, `kind`, `title` | Record a receipt in the evidence chain. Also takes `findingId`, `rawRequest`, `rawResponse`, `curlCommand`. |
 | `riftor_sessions_list` | `engagementId` | List sessions, optionally filtered by `status`. |
-| `riftor_session_messages` | `sessionId` | Read recent transcript messages. Optional `limit`. |
+| `riftor_session_messages` | `sessionId` | Read recent transcript messages. Optional `limit` (40 by default, 200 at most). For older ones, pass the lowest `seq` you have as `before`. |
 | `riftor_report_export` | `engagementId` | Generate a report. `format` is `markdown`, `hackerone`, `json`, `sarif`, `html` or `pdf` (base64). Optional `reviewFilter`. Always redacted. |
 | `riftor_list_machines` | none | List machines and capabilities. |
 | `riftor_delegate` | `engagementId`, `role`, `task` | Start a session on a machine. Optional `machineId` and `title`. |
