@@ -47,7 +47,7 @@ A `viewer` gets HTTP `403` on every mutation, on Burp tool calls, and on unredac
 
 Viewers never receive raw captured credentials, even on read endpoints. For `viewer` principals the server projects responses and WebSocket broadcasts through the same deterministic report redactor used for report exports (`[REDACTED_BEARER_1]`, `[REDACTED_COOKIE_1]`, `[REDACTED_LOCAL_PATH_1]`, …), consistently within a single response. Values are recognised both by content and by object key (for example `toolInput: { "password": "..." }` or an `Authorization` header object), as described in [Reports and redaction](/guides/reports/#redaction). This covers:
 
-- evidence `rawRequest` / `rawResponse` / `curlCommand` fields, including the evidence embedded in the engagement snapshot;
+- evidence, including the `rawRequest`, `rawResponse` and `curlCommand` of [receipts requested by ID](/reference/rest-api/#evidence);
 - engagement reads whose text can embed the same secrets (findings, notes, methodology notes, activity entries, assets, exploration);
 - session transcripts: `content` and `toolInput` on the session-message endpoints; and
 - live WebSocket traffic, including the initial connect snapshot and `evidence.created`, `session.message` / `session.delta` and `finding.upserted` events — each viewer socket gets a redacted copy while operators on the same broadcast receive the raw event. Browser runtime status for viewers additionally omits the executable path, as before.

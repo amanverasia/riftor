@@ -15,6 +15,17 @@ history, release artifacts and checksums.
 - The browser mirror pauses in background tabs, no longer shows frames out of
   order, and sends scrolling as a few requests instead of one per wheel event.
 - Copy buttons work on plain-HTTP Tailnet addresses.
+- Long transcripts and large captures load much faster. Transcripts open at the
+  newest 200 messages, with **Load earlier messages** for the rest, and receipts
+  load what they captured when you open them. Mission Control also fills in
+  transcript messages it missed while offline.
+- **API and MCP change:** evidence lists, engagement snapshots and
+  `evidence.created` no longer include captured requests and responses. Use
+  `GET /api/engagements/<id>/evidence?ids=<id>` or the new `riftor_evidence_get`
+  tool. `GET /api/sessions/<id>/messages` returns one page and a `nextBefore`
+  cursor. See the new [REST API reference](https://docs.riftor.dev/reference/rest-api/).
+- A pending approval no longer drops out of Mission Control after 100 newer ones.
+- Evidence that agents read back is marked as untrusted target output.
 - Mission Control keeps the usage notice in sync with opt-outs, distinguishes
   unavailable settings from a confirmed opt-out and lets you retry failed previews.
 - Screen readers can identify the selected appearance. The sidebar theme button

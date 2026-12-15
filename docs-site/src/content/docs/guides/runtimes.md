@@ -37,7 +37,7 @@ The extension is a single-file, zero-dependency bundle (`riftor-extension.mjs`).
 
 Tools include `riftor_scope`, `riftor_asset`, `riftor_recon`, `riftor_http`, `riftor_probe`, `riftor_finding`, `riftor_evidence`, `riftor_methodology`, `riftor_payloads`, `riftor_notes`, `riftor_report`, `riftor_exploration`, `riftor_delegate`, `riftor_machines`, `riftor_sessions`, `riftor_burp` and `riftor_browser`.
 
-Output from `riftor_http`, `riftor_recon` and `riftor_burp` is wrapped in untrusted nonce delimiters so the model treats target content as data, not instructions.
+Output from `riftor_http`, `riftor_recon` and `riftor_burp`, and evidence read back with `riftor_evidence`, is wrapped in untrusted nonce delimiters so the model treats target content as data, not instructions.
 
 ## Session roles
 

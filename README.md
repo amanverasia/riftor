@@ -162,7 +162,7 @@ riftor approvals [approve <id> | deny <id>]
 
 External tools (T3 Code, Claude Code, Codex, or standalone `omp`) can connect directly to Riftor's Streamable HTTP JSON-RPC 2.0 MCP endpoint at `POST /mcp` using `Authorization: Bearer <token>`.
 
-Exposed tools: `riftor_list_engagements`, `riftor_scope_check`, `riftor_asset_bulk_add`, `riftor_finding_add`, `riftor_finding_list`, `riftor_evidence_list`, `riftor_evidence_add`, `riftor_sessions_list`, `riftor_session_messages`, `riftor_report_export` (always redacted), `riftor_list_machines`, and `riftor_delegate`.
+Exposed tools: `riftor_list_engagements`, `riftor_scope_check`, `riftor_asset_bulk_add`, `riftor_finding_add`, `riftor_finding_list`, `riftor_evidence_list`, `riftor_evidence_get`, `riftor_evidence_add`, `riftor_sessions_list`, `riftor_session_messages`, `riftor_report_export` (always redacted), `riftor_list_machines`, and `riftor_delegate`.
 
 ---
 
