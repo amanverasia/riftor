@@ -16,17 +16,17 @@ import type {
 } from "@riftor/contracts";
 
 export interface RiftorClientConfig {
-  apiUrl?: string;
-  sessionToken?: string;
-  engagementId?: string;
-  sessionId?: string;
+  apiUrl?: string | undefined;
+  sessionToken?: string | undefined;
+  engagementId?: string | undefined;
+  sessionId?: string | undefined;
 }
 
 export class RiftorApiClient {
-  private readonly apiUrl?: string;
-  private readonly token?: string;
-  public readonly engagementId?: string;
-  public readonly sessionId?: string;
+  private readonly apiUrl: string | undefined;
+  private readonly token: string | undefined;
+  public readonly engagementId: string | undefined;
+  public readonly sessionId: string | undefined;
 
   constructor(cfg: RiftorClientConfig) {
     this.apiUrl = cfg.apiUrl?.replace(/\/+$/, "");

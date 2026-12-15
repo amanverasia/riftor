@@ -65,9 +65,10 @@ jobs:
           if-no-files-found: error
 
       - name: Audit dependencies
-        # Report-only: existing advisories in the dependency tree must not block PRs.
-        continue-on-error: true
-        run: bun audit
+        # Dependabot opens a PR for anything less urgent.
+        run: |
+          bun audit --audit-level=high
+          cd infra/telemetry && bun audit --audit-level=high
 
   macos:
     name: macOS typecheck and tests
