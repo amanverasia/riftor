@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import test from "node:test";
-
-const require = createRequire(import.meta.url);
-const CachePolicy = require("http-cache-semantics");
+import CachePolicy from "http-cache-semantics";
 
 function canReuseStaleResponse(responseHeaders) {
   const policy = new CachePolicy(

@@ -14,22 +14,22 @@ const INSTALL = 'curl -fsSL https://riftor.dev/install.sh | sh';
 const BREW = `brew install --formula ${GH}/releases/latest/download/riftor.rb`;
 
 const kpis = [
-  { l: 'Sessions running', v: '4', col: 'var(--cyan)' },
-  { l: 'Needs review', v: '7', col: 'var(--amber)' },
-  { l: 'Assets tested', v: '62%', col: 'var(--green)' },
-  { l: 'Spend / budget', v: '$18/$40', col: 'var(--ink)' },
+  { l: 'Sessions running', v: '4', col: 'cyan' },
+  { l: 'Needs review', v: '7', col: 'amber' },
+  { l: 'Assets tested', v: '62%', col: 'green' },
+  { l: 'Nodes online', v: '3', col: '' },
 ];
 const queue = [
-  { tag: 'approval', col: 'var(--red)', t: 'nmap -sV 10.0.4.0/24 on office-kali', m: 'scope gate' },
-  { tag: 'review', col: 'var(--amber)', t: 'IDOR on /api/v2/invoices/:id', m: 'high · 3 receipts' },
-  { tag: 'offline', col: 'var(--violet)', t: 'vps-fra dropped, grace 41s left', m: 'node' },
-  { tag: 'review', col: 'var(--amber)', t: 'Reflected XSS in search q=', m: 'medium · 1 receipt' },
+  { tag: 'approval', col: 'red', t: 'Pending request on office-kali', m: 'scope gate' },
+  { tag: 'review', col: 'amber', t: 'IDOR on /api/v2/invoices/:id', m: 'high · 3 receipts' },
+  { tag: 'offline', col: 'violet', t: 'vps-fra dropped, grace 41s left', m: 'node' },
+  { tag: 'review', col: 'amber', t: 'Reflected XSS in search q=', m: 'medium · 1 receipt' },
 ];
 const fleet = [
-  { n: 'laptop (control)', s: 'online', dot: 'var(--green)' },
-  { n: 'office-kali', s: '2 sessions', dot: 'var(--green)' },
-  { n: 'vps-fra', s: 'reconnecting', dot: 'var(--amber)' },
-  { n: 'lab-ssh', s: 'idle', dot: 'var(--muted)' },
+  { n: 'laptop (control)', s: 'online', dot: 'green' },
+  { n: 'office-kali', s: '2 sessions', dot: 'green' },
+  { n: 'vps-fra', s: 'reconnecting', dot: 'amber' },
+  { n: 'lab-ssh', s: 'idle', dot: 'muted' },
 ];
 const nodeFacts = [
   'Every pentest binary is execution-checked before agents are told it exists',
@@ -38,23 +38,23 @@ const nodeFacts = [
   'Agentless SSH stays available as a fallback',
 ];
 const maps = [
-  { col: 'var(--cyan)', h: 'Asset graph', p: 'Shared terrain for the whole engagement, each node marked untested, in progress, tested or out of scope.', kinds: ['root_domain', 'subdomain', 'ip', 'cidr', 'service', 'app', 'endpoint', 'parameter'] },
-  { col: 'var(--red)', h: 'Exploration graph', p: 'The trail of the work itself, so goals and hints carry across sessions and machines.', kinds: ['goal', 'intent', 'fact', 'finding', 'hint'] },
+  { col: 'cyan', h: 'Asset graph', p: 'Shared terrain for the whole engagement, each node marked untested, in progress, tested or out of scope.', kinds: ['root_domain', 'subdomain', 'ip', 'cidr', 'service', 'app', 'endpoint', 'parameter'] },
+  { col: 'red', h: 'Exploration graph', p: 'The trail of the work itself, so goals and hints carry across sessions and machines.', kinds: ['goal', 'intent', 'fact', 'finding', 'hint'] },
 ];
 const states = [
-  { k: 'needs_review', col: 'var(--amber)', d: 'where every agent finding starts' },
-  { k: 'approved', col: 'var(--green)', d: 'signed off by an operator or admin' },
-  { k: 'needs_more_evidence', col: 'var(--violet)', d: 'sent back with a note' },
-  { k: 'rejected', col: 'var(--red)', d: 'kept on record, left out of exports' },
+  { k: 'needs_review', col: 'amber', d: 'where every agent finding starts' },
+  { k: 'approved', col: 'green', d: 'signed off by an operator or admin' },
+  { k: 'needs_more_evidence', col: 'violet', d: 'sent back with a note' },
+  { k: 'rejected', col: 'red', d: 'kept on record, left out of exports' },
 ];
 const formats = [
   { n: 'Markdown', d: 'for the repo' }, { n: 'HackerOne', d: 'ready to paste' }, { n: 'SARIF', d: '2.1.0, code scanning' },
   { n: 'JSON', d: 'for pipelines' }, { n: 'HTML', d: 'to share' }, { n: 'PDF', d: 'to deliver' },
 ];
 const roles = [
-  { n: 'admin', col: 'var(--red)', d: 'Everything, including settings and access tokens.' },
-  { n: 'operator', col: 'var(--amber)', d: 'Run agents, answer gates, review findings, export reports.' },
-  { n: 'viewer', col: 'var(--cyan)', d: 'Read-only. Sees every page, changes nothing, gets redacted reports only.' },
+  { n: 'admin', col: 'red', d: 'Everything, including settings and access tokens.' },
+  { n: 'operator', col: 'amber', d: 'Run agents, answer gates, review findings, export reports.' },
+  { n: 'viewer', col: 'cyan', d: 'Read-only. Sees every page, changes nothing, gets redacted reports only.' },
 ];
 const loop = [
   { lv: 'LV 1', h: 'Start', p: 'riftor start on your laptop' },
@@ -73,12 +73,16 @@ const faq = [
   { q: 'Can I test anything with it?', a: 'Only systems you are authorized to test. Scope gates enforce the engagement you define, but authorization is on you.' },
   { q: 'How do remote machines connect?', a: 'riftor node join opens an outbound WebSocket to your control plane, usually over Tailscale. No inbound ports or SSH keys.' },
   { q: 'Can a client watch the engagement?', a: 'Yes. Give them a viewer token pinned to their engagement. They see progress and redacted reports, and cannot change anything.' },
-  { q: 'Does Riftor collect usage data?', a: 'Release builds send anonymous counts: version, OS, how many sessions and nodes are running, findings logged and reports exported. Never targets, scope, findings, evidence, prompts or credentials. Remote nodes and the agent extension send nothing. Turn it off in Settings → Usage data or with DO_NOT_TRACK=1; Settings also shows the exact next payload.', link: `${DOCS}/reference/telemetry/` },
+  {
+    q: 'Does Riftor collect usage data?',
+    a: 'Yes, by default in release builds. Every 15 minutes the control plane sends the version, OS, CPU type, install method and ranges for running sessions and online nodes. Each day it sends totals by runtime and model for sessions started and settled, costs, token counts (input, output, cache reads and writes), agent findings and review decisions. It also counts reports by format and redaction status, and injection probes by class. Both messages include a random install ID that changes every 30 days. Targets, finding text, evidence, prompts and credentials stay private. Remote nodes and the extension send nothing. Use riftor telemetry preview to inspect the data or riftor telemetry off to opt out.',
+    link: `${DOCS}/reference/telemetry/`,
+  },
 ];
 const installs = [
-  { n: 'Shell', col: 'var(--cyan)', cmd: INSTALL, d: 'Checksum-verified installer. macOS and Linux.' },
-  { n: 'Homebrew', col: 'var(--amber)', cmd: BREW, d: 'Formula from the latest release.' },
-  { n: 'From source', col: 'var(--green)', cmd: `git clone ${GH}.git && cd riftor && bun install && bun run build`, d: 'Needs Bun 1.3 or newer.' },
+  { n: 'Shell', col: 'cyan', cmd: INSTALL, d: 'Checksum-verified installer. macOS and Linux.' },
+  { n: 'Homebrew', col: 'amber', cmd: BREW, d: 'Formula from the latest release.' },
+  { n: 'From source', col: 'green', cmd: `git clone ${GH}.git && cd riftor && bun install && bun run build`, d: 'Needs Bun 1.3 or newer.' },
 ];
 const footer = [
   { h: 'Product', links: [['Mission Control', '#control'], ['Fleet', '#fleet'], ['Reports', '#reports'], ['FAQ', '#faq']] },
@@ -99,7 +103,7 @@ const footer = [
       <nav class="links" aria-label="Main">
         <a href="#control">Mission Control</a><a href="#crew">Features</a><a href="#fleet">Fleet</a><a href="#reports">Reports</a><a href="#faq">FAQ</a><a href={`${DOCS}/`}>Docs</a><a href={GH}>GitHub ↗</a>
       </nav>
-      <button class="theme px" type="button" data-theme-toggle aria-label="Switch light or dark theme">◐</button>
+      <button class="theme px" type="button" data-theme-toggle aria-label="Dark theme" aria-pressed="false">◐</button>
       <a href="#install" class="btn primary nav-cta">INSTALL</a>
       <details class="menu">
         <summary class="px">MENU</summary>
@@ -111,9 +115,9 @@ const footer = [
   <main id="main">
     <section class="wrap hero">
       <div class="hero-copy">
-        <h1 class="px">A whole crew of agents.<br /><span style="color:var(--amber)">One leash.</span></h1>
+        <h1 class="px">A whole crew of agents.<br /><span class="amber">One leash.</span></h1>
         <p class="lede muted">Riftor runs your omp, pi and ACP agents on every machine you own, under one engagement scope, with every request chained into tamper-evident evidence and a human deciding what ships.</p>
-        <div class="term copy"><span class="p">$</span><code>{INSTALL}</code><button type="button" data-copy={INSTALL}>COPY</button></div>
+        <div class="term copy"><span class="p">$</span><code>{INSTALL}</code><button type="button" data-copy="quick install" aria-label="Copy quick install command">COPY</button></div>
         <div class="ctas"><a href="#install" class="btn primary">GET STARTED</a><a href={GH} class="btn">STAR ON GITHUB ↗</a></div>
       </div>
       <figure class="scene box">
@@ -130,22 +134,22 @@ const footer = [
       </figure>
     </section>
 
-    <section id="control" class="wrap band" style="padding-top:0">
-      <div class="head"><h2 class="h2">Run your red team from one control room.</h2><p>Mission Control opens on what needs you: approvals, findings to review, nodes that dropped, and spend against budget.</p></div>
-      <div class="mc box drop" style="--drop:var(--amber)">
-        <div class="mc-bar"><span class="dot" style="background:var(--red)"></span><span class="dot" style="background:var(--amber)"></span><span class="dot" style="background:var(--green)"></span><span class="px">MISSION CONTROL</span><span class="muted">acme-staging · strict scope</span></div>
+    <section id="control" class="wrap band">
+      <div class="head"><h2 class="h2">Run your red team from one control room.</h2><p>Mission Control opens on what needs you: approvals, findings to review, nodes that dropped, and budget alerts.</p></div>
+      <div class="mc box drop" data-drop="amber">
+        <div class="mc-bar"><span class="dot red"></span><span class="dot amber"></span><span class="dot green"></span><span class="px">MISSION CONTROL</span><span class="muted">acme-staging · strict scope</span></div>
         <div class="mc-body">
-          <div class="mc-side small muted"><b style="color:var(--amber)">▸ Overview</b><span>Sessions</span><span>Findings review</span><span>Asset graph</span><span>Exploration</span><span>Machines</span><span>Reports</span><span>Settings</span></div>
+          <div class="mc-side small muted"><b class="amber">▸ Overview</b><span>Sessions</span><span>Findings review</span><span>Asset graph</span><span>Exploration</span><span>Node Fleet</span><span>Reports</span><span>Settings</span></div>
           <div class="mc-main">
-            <div class="kpis">{kpis.map((k) => <div class="box kpi"><div class="small muted">{k.l}</div><div class="px" style={`color:${k.col}`}>{k.v}</div></div>)}</div>
+            <div class="kpis">{kpis.map((k) => <div class="box kpi"><div class="small muted">{k.l}</div><div class:list={['px', k.col]}>{k.v}</div></div>)}</div>
             <div class="mc-cols">
-              <div class="box pane q"><div class="px pane-h">Attention queue</div>{queue.map((q) => <div class="row"><span class="tag" style={`color:${q.col}`}>{q.tag}</span><span class="grow">{q.t}</span><span class="muted nowrap">{q.m}</span></div>)}</div>
-              <div class="box pane f"><div class="px pane-h">Fleet</div>{fleet.map((f) => <div class="row" style="align-items:center"><span class="dot" style={`background:${f.dot}`}></span><span class="grow">{f.n}</span><span class="muted">{f.s}</span></div>)}</div>
+              <div class="box pane q"><div class="px pane-h">Attention queue</div>{queue.map((q) => <div class="row"><span class:list={['tag', q.col]}>{q.tag}</span><span class="grow">{q.t}</span><span class="muted nowrap">{q.m}</span></div>)}</div>
+              <div class="box pane f"><div class="px pane-h">Fleet</div>{fleet.map((f) => <div class="row"><span class:list={['dot', f.dot]}></span><span class="grow">{f.n}</span><span class="muted">{f.s}</span></div>)}</div>
             </div>
           </div>
         </div>
       </div>
-      <p class="small muted" style="margin-top:18px">Illustrative data.</p>
+      <p class="small muted">Illustrative data.</p>
     </section>
 
     <section id="crew" class="band panel">
@@ -157,13 +161,13 @@ const footer = [
 
     <section id="fleet" class="wrap band split">
       <div>
-        <div class="kicker" style="color:var(--amber)">the monkey</div>
+        <div class="kicker amber">the monkey</div>
         <h2 class="h2">Add a Kali box in one command.</h2>
         <p class="muted">Mint a join token, run it on the remote machine, and it dials out to your control plane over Tailscale or NAT. No SSH keys, no inbound ports, no Bun needed on the node.</p>
-        {nodeFacts.map((n) => <div class="row" style="font-size:15px"><span style="color:var(--green)">■</span><span>{n}</span></div>)}
+        {nodeFacts.map((n) => <div class="row"><span class="green">■</span><span>{n}</span></div>)}
       </div>
-      <div class="term drop" style="--drop:var(--cyan)"><pre><span class="dim">laptop $</span> riftor node token create office-kali
-<span class="dim">token rfn_••••••••  expires in 168h</span>
+      <div class="term drop" data-drop="cyan"><pre><span class="dim">laptop $</span> riftor node token create office-kali
+<span class="dim">token rfn_••••••••</span>
 
 <span class="dim">kali $</span> RIFTOR_NODE_TOKEN=rfn_•••• \
     riftor node join http://laptop.tailnet.ts.net:4777 --name office-kali
@@ -176,13 +180,13 @@ const footer = [
 
     <section id="scope" class="band panel">
       <div class="wrap split">
-        <div class="box drop gate" style="--drop:var(--red)">
+        <div class="box drop gate" data-drop="red">
           <div class="gate-h px">SCOPE GATE · acme-staging</div>
           <p>pi on office-kali wants to run<br /><b>sqlmap -u https://legacy.example.com/login</b><br /><span class="muted">legacy.example.com is listed as out of scope</span></p>
           <div class="gate-btns px"><span>ALLOW ONCE</span><span>ALLOW FOR ENGAGEMENT</span><span class="deny">DENY</span></div>
         </div>
         <div>
-          <div class="kicker" style="color:var(--cyan)">the shield</div>
+          <div class="kicker cyan">the shield</div>
           <h2 class="h2">Nothing crosses the fence without you.</h2>
           <p class="muted">Quote-aware, heredoc-safe matching finds the real target inside every command before it runs. Riftor's own tools and local file commands pass straight through.</p>
           <p class="muted">Budget gates work the same way: when spend passes the engagement's budget, the next turn waits for an operator. Every decision records who made it.</p>
@@ -192,23 +196,23 @@ const footer = [
 
     <section id="map" class="wrap band">
       <div class="head"><h2 class="h2">Two maps, one engagement.</h2><p>The spider keeps both up to date, so a fresh agent picks up exactly where the last one stopped.</p></div>
-      <div class="split" style="align-items:stretch;gap:24px">
-        {maps.map((m) => <div class="box drop mapc" style={`--drop:${m.col}`}><h3 class="px" style={`color:${m.col}`}>{m.h}</h3><p class="muted">{m.p}</p><div class="chips">{m.kinds.map((k) => <span>{k}</span>)}</div></div>)}
+      <div class="split">
+        {maps.map((m) => <div class="box drop mapc" data-drop={m.col}><h3 class:list={['px', m.col]}>{m.h}</h3><p class="muted">{m.p}</p><div class="chips">{m.kinds.map((k) => <span>{k}</span>)}</div></div>)}
       </div>
     </section>
 
     <section id="reports" class="band panel">
-      <div class="wrap split" style="align-items:flex-start">
+      <div class="wrap split">
         <div>
-          <div class="kicker" style="color:var(--violet)">the bat</div>
+          <div class="kicker violet">the bat</div>
           <h2 class="h2">Findings a human signed off on.</h2>
           <p class="muted">Agent findings land as needs review. You approve, reject or ask for more evidence, compare receipts side by side, and merge duplicates without breaking the SHA-256 chain.</p>
-          {states.map((s) => <div class="row state"><span style={`color:${s.col}`}>{s.k}</span><span class="muted">{s.d}</span></div>)}
+          {states.map((s) => <div class="row state"><span class={s.col}>{s.k}</span><span class="muted">{s.d}</span></div>)}
         </div>
         <div>
-          <div class="px" style="margin-bottom:14px">Export, redacted by default</div>
-          <div class="formats">{formats.map((f) => <div class="box"><div class="px" style="color:var(--amber)">{f.n}</div><div class="small muted">{f.d}</div></div>)}</div>
-          <div class="term" style="margin-top:16px;font-size:13px"><pre><span class="dim">## Evidence · request 42</span>
+          <div class="px">Export, redacted by default</div>
+          <div class="formats">{formats.map((f) => <div class="box"><div class="px amber">{f.n}</div><div class="small muted">{f.d}</div></div>)}</div>
+          <div class="term"><pre><span class="dim">## Evidence · request 42</span>
 Cookie: <span class="warn">[REDACTED_COOKIE_1]</span>
 Authorization: Bearer <span class="warn">[REDACTED_BEARER_1]</span>
 poc saved to <span class="warn">[REDACTED_LOCAL_PATH_1]</span></pre></div>
@@ -216,31 +220,31 @@ poc saved to <span class="warn">[REDACTED_LOCAL_PATH_1]</span></pre></div>
       </div>
     </section>
 
-    <section id="access" class="wrap band split" style="align-items:flex-start">
+    <section id="access" class="wrap band split">
       <div>
-        <div class="kicker" style="color:var(--green)">the key</div>
+        <div class="kicker green">the key</div>
         <h2 class="h2">Share over your tailnet.</h2>
         <p class="muted">Bind Mission Control to Tailscale and mint links for teammates or clients, pinned to one engagement and set to expire.</p>
         <div class="term"><pre>$ riftor start --tailscale --serve
 $ riftor share create client --role viewer --expires-hours 48</pre></div>
       </div>
       <div class="box">
-        {roles.map((r) => <div class="role"><span class="px" style={`color:${r.col}`}>{r.n}</span><span class="muted">{r.d}</span></div>)}
-        <p class="small muted" style="margin:0;padding:14px 20px">Viewers get HTTP 403 on every change and on unredacted reports.</p>
+        {roles.map((r) => <div class="role"><span class:list={['px', r.col]}>{r.n}</span><span class="muted">{r.d}</span></div>)}
+        <p class="small muted">Viewers get HTTP 403 on every change and on unredacted reports.</p>
       </div>
     </section>
 
     <section id="loop" class="band panel">
       <div class="wrap">
-        <h2 class="h2" style="margin-bottom:36px">The game loop</h2>
-        <ol class="loop">{loop.map((s) => <li><div class="px" style="color:var(--amber)">{s.lv}</div><b>{s.h}</b><div class="small muted">{s.p}</div></li>)}</ol>
+        <h2 class="h2">The game loop</h2>
+        <ol class="loop">{loop.map((s) => <li><div class="px amber">{s.lv}</div><b>{s.h}</b><div class="small muted">{s.p}</div></li>)}</ol>
       </div>
     </section>
 
     <section id="integrations" class="wrap band">
       <div class="head"><h2 class="h2">Plays well with your kit.</h2><p>All optional. Keys stay in ~/.riftor/secrets.json on your machine and never appear in the API.</p></div>
       <div class="ints">{integrations.map((i) => <div class="box"><div class="px">{i.n}</div><div class="small muted">{i.d}</div></div>)}</div>
-      <p class="small" style="margin-top:18px"><a href={`${DOCS}/reference/configuration/`} style="color:var(--amber)">Configure integrations →</a></p>
+      <p class="small"><a href={`${DOCS}/reference/configuration/`} class="amber">Configure integrations →</a></p>
     </section>
 
     <section id="faq" class="band panel">
@@ -249,8 +253,8 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
         <div class="qs">
           {faq.map((f) => (
             <details>
-              <summary><span style="color:var(--amber)">?</span> {f.q}</summary>
-              <p class="muted">{f.a} {f.link && <a href={f.link} style="color:var(--amber)">Details →</a>}</p>
+              <summary>{f.q}<span class="amber" aria-hidden="true"></span></summary>
+              <p class="muted">{f.a} {f.link && <a href={f.link} class="amber">Telemetry details →</a>}</p>
             </details>
           ))}
         </div>
@@ -258,16 +262,16 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
     </section>
 
     <section id="install" class="wrap band">
-      <div class="head"><h2 class="h2" style="font-size:clamp(32px,5vw,44px)">Press start.</h2><p>macOS and Linux. You need at least one signed-in agent CLI (omp or pi). No Docker, no Postgres.</p></div>
+      <div class="head"><h2 class="h2">Press start.</h2><p>macOS and Linux. You need at least one signed-in agent CLI (omp or pi). No Docker, no Postgres.</p></div>
       <div class="insts">
         {installs.map((i) => (
-          <div class="box drop inst" style={`--drop:${i.col}`}>
-            <div class="inst-name"><div class="px" style={`color:${i.col}`}>{i.n}</div><div class="small muted">{i.d}</div></div>
-            <div class="term copy"><span class="p">$</span><code>{i.cmd}</code><button type="button" data-copy={i.cmd}>COPY</button></div>
+          <div class="box drop inst" data-drop={i.col}>
+            <div class="inst-name"><div class:list={['px', i.col]}>{i.n}</div><div class="small muted">{i.d}</div></div>
+            <div class="term copy"><span class="p">$</span><code>{i.cmd}</code><button type="button" data-copy={i.n} aria-label={`Copy ${i.n} command`}>COPY</button></div>
           </div>
         ))}
       </div>
-      <div class="term" style="margin-top:28px"><pre><span class="p">$</span> riftor start
+      <div class="term"><pre><span class="p">$</span> riftor start
 <span class="warn">Mission Control → http://127.0.0.1:4777/#token=••••</span>
 <span class="dim">operator token saved to ~/.riftor/config.json (0600)</span></pre></div>
     </section>
@@ -275,12 +279,65 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
 
   <footer class="foot">
     <div class="wrap foot-grid">
-      <div><div class="px" style="font-size:20px;color:var(--amber);margin-bottom:8px">RIFTOR</div><div class="small muted">Multi-machine red-team agent harness. For authorized security testing only.</div></div>
-      {footer.map((col) => <nav aria-label={col.h} class="small"><div class="px" style="margin-bottom:6px">{col.h}</div>{col.links.map(([l, h]) => <a href={h} class="muted">{l}</a>)}</nav>)}
+      <div><div class="px amber">RIFTOR</div><div class="small muted">Multi-machine red-team agent harness. For authorized security testing only.</div></div>
+      {footer.map((col) => <nav aria-label={col.h} class="small"><div class="px">{col.h}</div>{col.links.map(([l, h]) => <a href={h} class="muted">{l}</a>)}</nav>)}
     </div>
     <div class="wrap foot-base small muted"><span>v{version}</span><span>source: <a href={GH}>github.com/amanverasia/riftor</a></span></div>
   </footer>
+  <div class="sr-only" role="status" id="copy-status"></div>
 </Layout>
+
+<script>
+  const menu = document.querySelector<HTMLDetailsElement>('.menu');
+  if (menu) {
+    document.addEventListener('click', (event) => {
+      if (menu.open && event.target instanceof Element &&
+          (!menu.contains(event.target) || event.target.closest('a'))) {
+        menu.open = false;
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && menu.open) {
+        menu.open = false;
+        menu.querySelector('summary')?.focus();
+      }
+    });
+  }
+
+  const toggle = document.querySelector<HTMLButtonElement>('[data-theme-toggle]');
+  const root = document.documentElement;
+  const darkOS = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => (root.dataset.theme ?? (darkOS.matches ? 'dark' : 'light')) === 'dark';
+  const syncToggle = () => toggle?.setAttribute('aria-pressed', String(isDark()));
+  syncToggle();
+  darkOS.addEventListener('change', syncToggle);
+  toggle?.addEventListener('click', () => {
+    const next = isDark() ? 'light' : 'dark';
+    root.dataset.theme = next;
+    syncToggle();
+    try { localStorage.setItem('riftor-theme', next); } catch {}
+  });
+
+  const status = document.getElementById('copy-status')!;
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+    const code = button.parentElement!.querySelector('code')!;
+    let reset: number;
+    button.addEventListener('click', async () => {
+      clearTimeout(reset);
+      status.textContent = '';
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.textContent = 'COPIED';
+        status.textContent = `Copied ${button.dataset.copy} command.`;
+      } catch {
+        window.getSelection()?.selectAllChildren(code);
+        button.textContent = 'SELECTED';
+        status.textContent = `Could not copy ${button.dataset.copy} command. Copy the selected text manually.`;
+      }
+      reset = window.setTimeout(() => { button.textContent = 'COPY'; }, 1600);
+    });
+  }
+</script>
 
 <style>
   .skip { position: absolute; left: -9999px; }
@@ -296,10 +353,12 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
   .menu { display: none; position: relative; }
   .menu summary { list-style: none; cursor: pointer; border: 2px solid var(--edge); padding: 7px 12px; font-size: 13px; }
   .menu summary::-webkit-details-marker { display: none; }
-  .menu nav { position: absolute; right: 0; top: calc(100% + 8px); background: var(--bg); border: 2px solid var(--edge); box-shadow: 4px 4px 0 var(--shadow); display: grid; min-width: 210px; }
+  .menu nav { position: absolute; right: 0; top: calc(100% + 8px); background: var(--bg); border: 2px solid var(--edge); box-shadow: 4px 4px 0 var(--shadow); display: grid; min-width: 210px; max-height: calc(100dvh - 118px); overflow-y: auto; }
   .menu nav a { padding: 10px 16px; border-bottom: 1px solid var(--rule); }
+  .menu nav a:focus-visible { outline-offset: -3px; }
   @media (max-width: 1020px) { .links { display: none; } .menu { display: block; } }
   @media (max-width: 480px) { .nav-cta { display: none; } }
+  @media (max-width: 380px) { .nav-in { gap: 10px; } .brand { font-size: 18px; } }
 
   .hero { display: flex; flex-wrap: wrap; gap: 48px; align-items: center; padding-block: clamp(48px, 7vw, 80px); }
   .hero-copy { flex: 1.3 1 520px; }
@@ -319,6 +378,8 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
   .sc-monkey { animation: monk 1.4s steps(2) infinite; }
   @keyframes monk { 50% { transform: translateY(-1px); } }
 
+  #control { padding-top: 0; }
+  #control > p, #integrations > p { margin-top: 18px; }
   .mc { background: var(--panel); }
   .mc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 2px solid var(--edge); font-size: 13px; }
   .mc-bar .px { margin-left: 8px; }
@@ -331,24 +392,30 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
   .mc-cols { display: flex; flex-wrap: wrap; gap: 16px; }
   .pane { padding: 16px; } .pane.q { flex: 3 1 360px; } .pane.f { flex: 2 1 240px; }
   .pane-h { font-size: 15px; margin-bottom: 8px; }
+  .pane.f .row { align-items: center; }
   .grow { flex: 1; } .nowrap { white-space: nowrap; font-size: 13px; }
   @media (max-width: 700px) { .mc-side { display: none; } .mc-main { padding: 14px; } .row .nowrap { display: none; } }
 
+  #fleet .row { font-size: 15px; }
   .gate { padding: 0; }
-  .gate-h { background: var(--red); color: #0c0c12; padding: 10px 16px; font-size: 14px; }
+  .gate-h { background: var(--red); color: var(--bg); padding: 10px 16px; font-size: 14px; }
   .gate p { padding: 20px; margin: 0; font-size: 15px; line-height: 1.8; overflow-wrap: anywhere; }
   .gate-btns { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 20px 20px; font-size: 12px; }
   .gate-btns span { border: 2px solid var(--edge); padding: 8px 12px; }
-  .gate-btns .deny { background: var(--red); border-color: var(--red); color: #0c0c12; }
+  .gate-btns .deny { background: var(--red); border-color: var(--red); color: var(--bg); }
 
+  #map .split { align-items: stretch; gap: 24px; }
   .mapc { padding: 24px; }
   .mapc h3 { font-size: 20px; font-weight: 400; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chips span { border: 2px solid var(--edge); padding: 3px 10px; font-size: 13px; }
 
+  #reports .split, #access { align-items: flex-start; }
+  #reports .term { margin-top: 16px; font-size: 13px; }
+  #access .box p { margin: 0; padding: 14px 20px; }
   .state span:first-child { flex: 0 0 auto; min-width: 13.5em; }
   @media (max-width: 520px) { .state { flex-direction: column; gap: 0; } }
-  .formats { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .formats { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 14px; }
   @media (max-width: 520px) { .formats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .formats .box, .ints .box { padding: 14px 16px; }
 
@@ -356,7 +423,7 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
   .role .px { flex: 0 0 110px; }
   .role .muted { flex: 1 1 260px; font-size: 15px; }
 
-  .loop { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+  .loop { list-style: none; margin: 36px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
   .loop li { border: 2px solid var(--edge); margin: 0 -2px -2px 0; padding: 20px; background: var(--bg); }
   .loop b { display: block; margin: 6px 0 2px; }
 
@@ -366,10 +433,15 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
   .faq .h2 { flex: 1 1 260px; }
   .qs { flex: 2.4 1 600px; border-top: 2px solid var(--edge); }
   .qs details { border-bottom: 2px solid var(--edge); }
-  .qs summary { cursor: pointer; padding: 18px 0; font-weight: 700; list-style: none; }
+  .qs summary { cursor: pointer; padding: 18px 0; font-weight: 700; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
   .qs summary::-webkit-details-marker { display: none; }
+  .qs summary span::before { content: '+'; }
+  .qs details[open] summary span::before { content: '−'; }
   .qs details p { margin: -6px 0 18px; font-size: 15px; }
+  .qs details a { text-decoration: underline; }
 
+  #install .h2 { font-size: clamp(32px, 5vw, 44px); }
+  #install > .term { margin-top: 28px; }
   .insts { display: grid; gap: 20px; }
   .inst { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
   .inst-name { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
@@ -377,6 +449,8 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
 
   .foot { border-top: 2px solid var(--edge); }
   .foot-grid { display: grid; gap: 32px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); padding-block: 48px 24px; }
+  .foot-grid .amber { font-size: 20px; margin-bottom: 8px; }
+  .foot-grid nav .px { margin-bottom: 6px; }
   .foot-grid nav { display: flex; flex-direction: column; gap: 6px; }
   .foot-base { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; padding-block: 16px 28px; border-top: 1px solid var(--rule); }
 </style>

@@ -2,13 +2,24 @@
 import Layout from '../layouts/Layout.astro';
 ---
 
-<Layout title="Not found · Riftor">
-  <main class="wrap band" style="min-height:70vh;display:flex;flex-wrap:wrap;gap:40px;align-items:center">
+<Layout title="Not found · Riftor" description="Page not found. Return to Riftor or browse the documentation." noindex>
+  <main class="wrap band split">
     <img class="pixel" src="/svg/ghost.svg" width="128" height="144" alt="" />
-    <div style="flex:1 1 360px">
-      <h1 class="px" style="font-size:clamp(32px,6vw,56px);line-height:1.1;margin-bottom:16px">404 · out of scope</h1>
-      <p class="muted" style="margin:0 0 24px">The ghost looked everywhere. This page isn't in the engagement.</p>
-      <a href="/" class="btn primary">BACK TO RIFTOR.DEV</a>
+    <div>
+      <h1 class="px">404 · out of scope</h1>
+      <p class="muted">The ghost looked everywhere. This page couldn’t be found.</p>
+      <nav aria-label="Find another page">
+        <a href="/" class="btn primary">BACK TO RIFTOR.DEV</a>
+        <a href="https://docs.riftor.dev/" class="btn">DOCUMENTATION</a>
+        <a href="/#faq" class="btn">FAQ</a>
+      </nav>
     </div>
   </main>
 </Layout>
+
+<style>
+  main { min-height: 70vh; }
+  .split img { flex: none; }
+  h1 { font-size: clamp(32px, 6vw, 56px); line-height: 1.1; }
+  nav { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+</style>
