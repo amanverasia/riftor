@@ -1,6 +1,7 @@
 import { extractTokenFromUrl } from "./lib/urlState.ts";
 
 const TOKEN_STORAGE_KEY = "riftor.authToken";
+const authEvents = new EventTarget();
 
 export function bootstrapTokenFromUrl(): string | null {
   if (typeof window === "undefined") return null;
@@ -35,12 +36,31 @@ export function saveAuthToken(token: string): void {
   localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
 }
 
-export function clearAuthToken(): void {
-  localStorage.removeItem(TOKEN_STORAGE_KEY);
-}
-
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+/** A response from a superseded sign-in must never erase the current one. */
+export function rejectAuthToken(rejected: string): void {
+  if (!rejected || getStoredToken() !== rejected) return;
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+  authEvents.dispatchEvent(new Event("rejected"));
+}
+
+export function onAuthLoss(notify: (reason: "rejected" | "changed") => void): () => void {
+  const original = getStoredToken();
+  const rejected = () => notify("rejected");
+  const storageChanged = (event: StorageEvent) => {
+    if (event.storageArea !== localStorage || (event.key !== null && event.key !== TOKEN_STORAGE_KEY)) return;
+    const current = getStoredToken();
+    if (current !== original) notify(current ? "changed" : "rejected");
+  };
+  authEvents.addEventListener("rejected", rejected);
+  window.addEventListener("storage", storageChanged);
+  return () => {
+    authEvents.removeEventListener("rejected", rejected);
+    window.removeEventListener("storage", storageChanged);
+  };
 }
 
 /** HTTP error returned by `apiFetch`, carrying status code and parsed JSON body. */
@@ -69,6 +89,7 @@ export async function apiFetch<T = unknown>(
       ...(init.headers ?? {}),
     },
   });
+  if (res.status === 401 && token && !init.signal?.aborted) rejectAuthToken(token);
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     if (res.status === 401) {
@@ -79,8 +100,7 @@ export async function apiFetch<T = unknown>(
   return data as T;
 }
 
-export function buildWsUrl(): string | null {
-  const token = getStoredToken();
+export function buildWsUrl(token = getStoredToken()): string | null {
   if (!token) return null;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;

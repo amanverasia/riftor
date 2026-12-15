@@ -60,6 +60,7 @@ import { sessionFindingWriteError, sessionSubtreeIds } from "../security/session
 import { recordReportGenerated } from "../telemetry/rollup.ts";
 import { buildTelemetryPreview } from "../telemetry/sender.ts";
 import { resolveTelemetryStatus, updateTelemetrySettings } from "../telemetry/settings.ts";
+import { internalError } from "./internalError.ts";
 import type { WsHub } from "./wsHub.ts";
 
 export interface RouteDeps {
@@ -95,7 +96,7 @@ function extractHostForScope(target: string): string {
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
   });
 }
 
@@ -131,17 +132,19 @@ export function extractBearerToken(req: Request, _url?: URL): string | null {
 
 export { extractWsToken, tokensEqual } from "../security/tokenAuth.ts";
 
-function serveStaticFile(webDistPath: string, pathname: string, host?: string): Response {
-  const csp = webUiContentSecurityPolicy(host);
+function serveStaticFile(webDistPath: string, url: URL): Response {
+  const { pathname, host } = url;
+  // Subresource requests can start before the bootstrap removes a query token.
+  const headers = new Headers({
+    "Content-Security-Policy": webUiContentSecurityPolicy(host),
+    "Referrer-Policy": "no-referrer",
+  });
   if (!existsSync(webDistPath)) {
+    headers.set("Content-Type", "text/html; charset=utf-8");
+    headers.set("Cache-Control", "no-store");
     return new Response(
       `<!doctype html><html><body style="font-family:sans-serif;background:#090d14;color:#e2e8f0;padding:2rem"><h1>Riftor Control Plane</h1><p>API is running. Build web UI with <code>bun run build</code> to serve Mission Control at <code>/</code>.</p></body></html>`,
-      {
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": csp,
-        },
-      },
+      { headers },
     );
   }
   const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
@@ -153,15 +156,26 @@ function serveStaticFile(webDistPath: string, pathname: string, host?: string): 
   if (!existsSync(target)) {
     target = join(root, "index.html");
   }
-  return new Response(Bun.file(target), {
-    headers: { "Content-Security-Policy": csp },
-  });
+  if (url.searchParams.has("token")) headers.set("Cache-Control", "no-store");
+  else if (target.endsWith(".html")) headers.set("Cache-Control", "no-cache");
+  return new Response(Bun.file(target), { headers });
 }
 
 export function createHttpHandler(deps: RouteDeps) {
   const { config, stores, wsHub, nodeHub, browserHub, sessionManager, orchestrator, mcpServer, caido, burp, webhookNotifier } = deps;
 
   return async function handleRequest(req: Request, _clientIp = ""): Promise<Response> {
+    // Cover failures before dispatch (including identity lookups) and rejected
+    // promises returned by route handlers, not just exceptions in the route body.
+    try {
+      const response = await dispatch(req);
+      return response.status === 500 ? internalError(req) : response;
+    } catch (error) {
+      return internalError(req, error);
+    }
+  };
+
+  async function dispatch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
     const method = req.method.toUpperCase();
@@ -172,7 +186,7 @@ export function createHttpHandler(deps: RouteDeps) {
 
     const isApi = path.startsWith("/api/") || path === "/mcp";
     if (!isApi) {
-      return serveStaticFile(config.webDistPath, path, url.host);
+      return serveStaticFile(config.webDistPath, url);
     }
 
     const token = extractBearerToken(req, url);
@@ -932,6 +946,7 @@ export function createHttpHandler(deps: RouteDeps) {
               status: 200,
               headers: {
                 "Content-Type": "application/pdf",
+                "Cache-Control": "no-store",
                 "Content-Disposition": `attachment; filename="${safeSlug}-report.pdf"`,
               },
             });
@@ -1961,7 +1976,7 @@ export function createHttpHandler(deps: RouteDeps) {
           err.statusCode,
         );
       }
-      return errJson(err instanceof Error ? err.message : String(err), 500);
+      throw err;
     }
-  };
+  }
 }

@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { bootstrapTokenFromUrl } from "./api.ts";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { apiFetch, bootstrapTokenFromUrl, saveAuthToken } from "./api.ts";
 
 const TOKEN_KEY = "riftor.authToken";
 
@@ -73,6 +73,19 @@ const confirmMustNotBeCalled = () => {
 };
 
 describe("bootstrapTokenFromUrl token-switch confirmation", () => {
+  test("a late 401 cannot remove a newer sign-in", async () => {
+    const env = installWindow({ stored: "fixture-previous", confirm: confirmMustNotBeCalled });
+    const request = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+    try {
+      const pending = apiFetch("/api/auth/me");
+      saveAuthToken("fixture-current");
+      await expect(pending).rejects.toMatchObject({ status: 401 });
+      expect(env.storage.getItem(TOKEN_KEY)).toBe("fixture-current");
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   test("removes every query and fragment token from history while preserving navigation", () => {
     const env = installWindow({
       search: "?tab=settings&token=fixture-query&lang=en&token=fixture-duplicate",
