@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ExpectedError } from "../expectedError.ts";
-import { type AgentProcessOptions, startAgentProcess } from "./agentProcess.ts";
+import { type AgentProcess, type AgentProcessOptions, startAgentProcess, stopAgentProcess } from "./agentProcess.ts";
 
 export type RpcResponseFrame = {
   id?: string;
@@ -55,7 +55,7 @@ interface PendingReq {
 const MAX_STDOUT_LINE_CHARS = 4 * 1024 * 1024;
 
 export class PiRpcClient {
-  private proc: ReturnType<typeof Bun.spawn> | null = null;
+  private proc: AgentProcess | null = null;
   private pending = new Map<string, PendingReq>();
   private closed = false;
   public readonly availableCommands: Array<Record<string, unknown>> = [];
@@ -287,19 +287,7 @@ export class PiRpcClient {
       req.reject(new ExpectedError(`RPC client stopped before completing ${id}`, 502));
     }
     this.pending.clear();
-    const stdin = this.proc?.stdin;
-    if (stdin && typeof stdin !== "number" && "end" in stdin && typeof stdin.end === "function") {
-      try {
-        stdin.end();
-      } catch {
-        // ignore if already closed
-      }
-    }
-    try {
-      this.proc?.kill();
-    } catch {
-      // ignore if already exited
-    }
+    if (this.proc) stopAgentProcess(this.proc, this.opts.env?.RIFTOR_SESSION_ID);
     this.proc = null;
   }
 }

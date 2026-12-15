@@ -64,7 +64,7 @@ You can do the same from a terminal with [`riftor attach`](/reference/cli/#rifto
 
 ## Finish a session
 
-All of these end the agent process. The transcript, findings and evidence stay.
+All of these end the agent and the commands it's running, including those in the background. The transcript, findings and evidence stay.
 
 | Action | Use it when | Afterwards |
 | --- | --- | --- |
@@ -73,6 +73,8 @@ All of these end the agent process. The transcript, findings and evidence stay.
 | **Archive** | You don't need to see it anymore. | Moves to **Archived** at the bottom of the session list. |
 
 **Resume** starts the agent again with its earlier context. It works for stopped, settled and archived sessions, and after an error. Sessions on your local machine also stop when the control plane restarts, and can be resumed the same way. A session can't be resumed once its machine was removed. To delete a session with its transcript, use the API: `DELETE /api/sessions/<id>`.
+
+Riftor can't end commands that run as another user, for example with `sudo`. It also leaves those alone that were detached on purpose, for example in `tmux`, because you may be using the same `tmux` yourself. End these on the machine if you need to.
 
 ## Put a session under an orchestrator
 
