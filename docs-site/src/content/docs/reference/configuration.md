@@ -23,6 +23,7 @@ Treat the whole data directory as sensitive. The database holds raw requests, re
 ### If a file is corrupt
 
 Riftor never silently discards a broken `config.json` or `secrets.json`. It copies the file to `<name>.corrupt-<timestamp>` first.
+The copy is sensitive too. See [Access and privacy troubleshooting](/guides/access-troubleshooting/) for how to interpret the warning.
 
 - **`config.json`:** Riftor refuses to start and does **not** mint a new token. Fix the JSON, or delete the file on purpose to start over. A new master token invalidates links that used the old master token. It does **not** revoke separately issued access tokens: their hashes are stored in `riftor.db`. Revoke them separately.
 - **`secrets.json`:** Riftor starts, prints a warning with the backup path, and runs without the stored credentials until you restore the backup or fix the file.

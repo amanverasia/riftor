@@ -1,6 +1,6 @@
 ---
 title: CLI reference
-description: Every riftor command and flag.
+description: Command summaries, options and defaults for the Riftor CLI.
 ---
 
 The `riftor` command starts the control plane and talks to a running one. Run `riftor --help` for the built-in summary and `riftor --version` (or `riftor version`) for the version.

@@ -5,6 +5,10 @@ description: Export an engagement to a portable JSON archive and import it elsew
 
 An archive is a single JSON file that holds a whole engagement. Use it to back up an engagement, hand it to a colleague, or move it between control planes.
 
+Treat the archive as sensitive. It includes evidence and transcripts, and the
+redaction settings for report exports do not apply. If a recipient needs only a
+summary, review a [redacted report](/guides/reports/#redaction) before sharing it.
+
 ## Export
 
 ```sh

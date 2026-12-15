@@ -73,6 +73,26 @@ const confirmMustNotBeCalled = () => {
 };
 
 describe("bootstrapTokenFromUrl token-switch confirmation", () => {
+  test("removes every query and fragment token from history while preserving navigation", () => {
+    const env = installWindow({
+      search: "?tab=settings&token=fixture-query&lang=en&token=fixture-duplicate",
+      hash: "#token=fixture-fragment&section=privacy",
+      confirm: confirmMustNotBeCalled,
+    });
+    expect(bootstrapTokenFromUrl()).toBe("fixture-fragment");
+    expect(env.replacedWith).toEqual(["/?tab=settings&lang=en#section=privacy"]);
+  });
+
+  test("removes a query-only token without losing an unrelated anchor", () => {
+    const env = installWindow({
+      search: "?token=fixture-query&tab=settings",
+      hash: "#privacy",
+      confirm: confirmMustNotBeCalled,
+    });
+    expect(bootstrapTokenFromUrl()).toBe("fixture-query");
+    expect(env.replacedWith).toEqual(["/?tab=settings#privacy"]);
+  });
+
   test("stores a URL token without prompting when nothing is stored yet", () => {
     const env = installWindow({ hash: "#token=fresh-token", confirm: confirmMustNotBeCalled });
     expect(bootstrapTokenFromUrl()).toBe("fresh-token");
