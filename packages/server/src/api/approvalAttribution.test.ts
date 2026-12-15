@@ -77,12 +77,12 @@ describe("Approval actor attribution", () => {
       scope: { target: "approvals.test", inScope: ["approvals.test"], outOfScope: [], mode: "strict" },
     });
 
-    operatorToken = srv.stores.createAccessToken({
+    operatorToken = srv.stores.tokens.createAccessToken({
       label: "Gate Operator",
       role: "operator",
       engagementId: engagement.id,
     }).rawToken;
-    viewerToken = srv.stores.createAccessToken({
+    viewerToken = srv.stores.tokens.createAccessToken({
       label: "Gate Viewer",
       role: "viewer",
       engagementId: engagement.id,

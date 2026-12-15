@@ -33,9 +33,9 @@ describe("engagement-scoped principals cannot trigger install-wide side effects 
     });
     engAId = engA.id;
     localMachineId = srv.stores.listMachines().find((m) => m.kind === "local")!.id;
-    scopedAdminToken = srv.stores.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: engAId }).rawToken;
-    scopedOperatorToken = srv.stores.createAccessToken({ label: "Scoped operator", role: "operator", engagementId: engAId }).rawToken;
-    unscopedOperatorToken = srv.stores.createAccessToken({ label: "Unscoped operator", role: "operator" }).rawToken;
+    scopedAdminToken = srv.stores.tokens.createAccessToken({ label: "Scoped admin", role: "admin", engagementId: engAId }).rawToken;
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({ label: "Scoped operator", role: "operator", engagementId: engAId }).rawToken;
+    unscopedOperatorToken = srv.stores.tokens.createAccessToken({ label: "Unscoped operator", role: "operator" }).rawToken;
     // Register a synthetic session token without spawning an agent process.
     (srv.sessionManager as unknown as { sessionTokens: Map<string, unknown> }).sessionTokens.set(sessionToken, {
       sessionId: "ses_fake_195",

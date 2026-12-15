@@ -186,8 +186,8 @@ describe("HTTP /api/engagements/:id/report HTML & PDF routes", () => {
     const sample = seedSampleEngagement(srv.stores);
     engagementId = sample.engagement.id;
     engagementSlug = sample.engagement.slug;
-    viewerToken = srv.stores.createAccessToken({ label: "Report Viewer", role: "viewer" }).rawToken;
-    operatorToken = srv.stores.createAccessToken({ label: "Report Operator", role: "operator" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Report Viewer", role: "viewer" }).rawToken;
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Report Operator", role: "operator" }).rawToken;
   });
 
   afterAll(() => {

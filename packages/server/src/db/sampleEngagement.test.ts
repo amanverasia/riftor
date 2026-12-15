@@ -340,12 +340,12 @@ describe("POST /api/engagements/sample", () => {
   });
 
   test("denies viewers and engagement-scoped operators without seeding", async () => {
-    const viewer = stores.createAccessToken({ label: "sample-viewer", role: "viewer" });
+    const viewer = stores.tokens.createAccessToken({ label: "sample-viewer", role: "viewer" });
     const viewerResponse = await api("/api/engagements/sample", viewer.rawToken, { method: "POST" });
     expect(viewerResponse.status).toBe(403);
     expect(await viewerResponse.json()).toEqual({ error: "Forbidden: viewer token is read-only" });
 
-    const scoped = stores.createAccessToken({
+    const scoped = stores.tokens.createAccessToken({
       label: "scoped-sample-operator",
       role: "operator",
       engagementId: "eng_some_other_fixture",

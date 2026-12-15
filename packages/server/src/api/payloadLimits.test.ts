@@ -137,7 +137,7 @@ describe("bounded list payloads (#147)", () => {
     });
 
     test("a viewer comparing receipts can tell different secrets apart", async () => {
-      const { rawToken } = srv.stores.createAccessToken({ label: "Comparing viewer", role: "viewer" });
+      const { rawToken } = srv.stores.tokens.createAccessToken({ label: "Comparing viewer", role: "viewer" });
       const exchange = (secret: string) => srv.stores.addEvidence(engagement.id, {
         kind: "http_exchange", title: "Exchange", rawRequest: `GET /\r\nAuthorization: Bearer ${secret}\r\n`,
       }).id;
@@ -180,7 +180,7 @@ describe("bounded list payloads (#147)", () => {
       expect(approvals[0]!.id).toBe(waiting.id);
       expect(approvals.filter((approval) => approval.status !== "pending")).toHaveLength(100);
     }
-    const { rawToken } = srv.stores.createAccessToken({ label: "Scoped", role: "operator", engagementId: engagement.id });
+    const { rawToken } = srv.stores.tokens.createAccessToken({ label: "Scoped", role: "operator", engagementId: engagement.id });
     for (const path of ["/api/state", "/api/approvals", "/api/approvals?status=pending"]) {
       const { approvals } = (await get<{ approvals: ApprovalRequest[] }>(path, rawToken)).body;
       expect(approvals.map((approval) => approval.id)).toEqual([waiting.id]);

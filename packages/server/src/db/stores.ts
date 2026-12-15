@@ -1,15 +1,9 @@
 import type { Database } from "bun:sqlite";
-import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  DEFAULT_METHODOLOGY_ITEMS,
-  normalizeHost,
-  type AccessRole,
   type ActivityEvent,
   type ActivityPage,
   type ActivityType,
-  type AccessTokenRecord,
   type AgentRole,
   type AgentSession,
   type ApprovalKind,
@@ -18,7 +12,7 @@ import {
   type Asset,
   type AssetCoverageStatus,
   type AssetKind,
-  type AuthPrincipal,
+  DEFAULT_METHODOLOGY_ITEMS,
   type Engagement,
   type EngagementNote,
   type EngagementSnapshot,
@@ -34,13 +28,15 @@ import {
   type FindingReviewState,
   type FindingSeverity,
   type FindingStatus,
+  type Loose,
   type Machine,
   type MachineCapabilities,
   type MachineKind,
   type MachineStatus,
   type MethodologyItem,
-  type NodeJoinTokenRecord,
   type NoiseProfile,
+  normalizeHost,
+  omitUndefined,
   type OrchestrationEvent,
   type OrchestrationEventKind,
   type ProviderKind,
@@ -52,51 +48,24 @@ import {
   type SessionMessagePage,
   type SessionMessageRole,
   type SessionStatus,
-  type Loose,
-  omitUndefined,
 } from "@riftor/contracts";
+import { computeEvidenceSha256, EvidenceChain, type EvidenceChainAnchor } from "./evidenceChain.ts";
 import { newId } from "./ids.ts";
-
-function nowIso(): string {
-  return new Date().toISOString();
-}
-
-function slugify(value: string): string {
-  const words = value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  return words.join("-").slice(0, 48) || "engagement";
-}
-
-function parseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-/** Anchored tip of an engagement's evidence hash chain (issue #70). */
-export interface EvidenceChainAnchor {
-  engagementId: string;
-  tipHash: string;
-  count: number;
-  updatedAt: string;
-}
-
-interface EvidenceVerifyCacheEntry {
-  dataVersion: number;
-  inserts: number;
-  mutations: number;
-  anchorTip: string | null;
-  anchorCount: number | null;
-  count: number;
-  lastRowid: number;
-  lastSha256: string;
-  lastId?: string | undefined;
-  prefixValid: boolean;
-  valid: boolean;
-  brokenAtId?: string | undefined;
-}
+import {
+  mapActivity,
+  mapApproval,
+  mapAsset,
+  mapEngagement,
+  mapEvidence,
+  mapExploration,
+  mapFinding,
+  mapMachine,
+  mapSession,
+  mapSessionMessage,
+} from "./rows.ts";
+import { TokenStore } from "./tokenStore.ts";
+import { nowIso, parseJson, slugify } from "./util.ts";
+import { scaffoldEngagementWorkdir } from "./workdir.ts";
 
 /** Everything `EvidenceSummary` has. Leaves out the captured request, response and cURL command. */
 const EVIDENCE_SUMMARY_COLUMNS =
@@ -113,140 +82,16 @@ function isUniqueConstraintError(err: unknown): boolean {
   return code === "SQLITE_CONSTRAINT_UNIQUE" || msg.includes("UNIQUE constraint failed");
 }
 
-/**
- * Hash one evidence receipt into the per-engagement chain.
- *
- * `hashVersion` 1 (or NULL, for rows written before versioning) hashes only the
- * legacy 14-element tuple. That tuple deliberately does NOT cover provenance
- * (`createdBySessionId`, `machineId`, `source`) or `hashVersion` itself: legacy
- * rows keep verifying unchanged, but those fields on a v1 row are
- * unauthenticated and may be attached or edited without breaking the chain.
- * Version 2 rows append the hash version and provenance to the tuple.
- * Never change the v1 tuple; add a new version instead.
- */
-export function computeEvidenceSha256(
-  prevHash: string,
-  ev: Loose<{
-    id: string;
-    engagementId: string;
-    findingId?: string;
-    assetId?: string;
-    kind: string;
-    title: string;
-    filename?: string;
-    filePath?: string;
-    caidoRequestId?: string;
-    rawRequest?: string;
-    rawResponse?: string;
-    curlCommand?: string;
-    createdBySessionId?: string;
-    machineId?: string;
-    source?: EvidenceSource;
-    hashVersion?: 1 | 2;
-    createdAt: string;
-  }>,
-): string {
-  const canonical: Array<string | number> = [
-    prevHash,
-    ev.id,
-    ev.engagementId,
-    ev.findingId ?? "",
-    ev.assetId ?? "",
-    ev.kind,
-    ev.title,
-    ev.filename ?? "",
-    ev.filePath ?? "",
-    ev.caidoRequestId ?? "",
-    ev.rawRequest ?? "",
-    ev.rawResponse ?? "",
-    ev.curlCommand ?? "",
-    ev.createdAt,
-  ];
-  if (ev.hashVersion === 2) {
-    canonical.push(2, ev.createdBySessionId ?? "", ev.machineId ?? "", ev.source ?? "");
-  }
-  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
-}
-
-const WORKSPACE_DIRS = [
-  "recon",
-  "poc",
-  "artifacts",
-  "notes",
-  "reports",
-  "loot",
-  "requests",
-  "wordlists",
-];
-
-export async function scaffoldEngagementWorkdir(
-  workdir: string,
-  scope: Scope,
-): Promise<void> {
-  if (!workdir) return;
-  try {
-    for (const dir of WORKSPACE_DIRS) {
-      await mkdir(join(workdir, dir), { recursive: true });
-    }
-    const scopeMd = [
-      `# Scope — ${scope.target}`,
-      "",
-      `- **Platform:** ${scope.platform || "N/A"}`,
-      `- **Mode:** ${scope.mode}`,
-      "",
-      "## In-Scope",
-      ...(scope.inScope.length ? scope.inScope.map((s) => `- \`${s}\``) : ["_(none)_"]),
-      "",
-      "## Out-of-Scope",
-      ...(scope.outOfScope.length ? scope.outOfScope.map((s) => `- \`${s}\``) : ["_(none)_"]),
-      ...(scope.notes ? ["", "## Notes", scope.notes] : []),
-      "",
-    ].join("\n");
-    await writeFile(join(workdir, "scope.md"), scopeMd, "utf8");
-
-    const giPath = join(workdir, ".gitignore");
-    const marker = "loot/\nrequests/\nartifacts/\n*.key\n*.pem\n*.token\n";
-    const existing = await readFile(giPath, "utf8").catch(() => "");
-    if (!existing.includes("loot/")) {
-      await writeFile(giPath, existing ? `${existing}\n${marker}` : marker, "utf8");
-    }
-  } catch {
-    // Non-fatal if workspace directory isn't locally writable
-  }
-}
-
 export class RiftorStores {
-  private evidenceCacheEnabled = false;
-  private readonly evidenceVerifyCache = new Map<string, EvidenceVerifyCacheEntry>();
-  private readonly lastTokenTouchAt = new Map<string, number>();
+  readonly tokens: TokenStore;
+  private readonly evidenceChain: EvidenceChain;
 
   constructor(
     public readonly db: Database,
     public readonly defaultWorkdirRoot: string,
   ) {
-    try {
-      this.db.exec(`
-        CREATE TEMP TABLE IF NOT EXISTS _riftor_ev_gen (
-          id INTEGER PRIMARY KEY CHECK (id = 1),
-          inserts INTEGER NOT NULL DEFAULT 0,
-          mutations INTEGER NOT NULL DEFAULT 0
-        );
-        INSERT OR IGNORE INTO _riftor_ev_gen (id, inserts, mutations) VALUES (1, 0, 0);
-        CREATE TEMP TRIGGER IF NOT EXISTS _riftor_ev_ai AFTER INSERT ON main.evidence BEGIN
-          UPDATE _riftor_ev_gen SET inserts = inserts + 1 WHERE id = 1;
-        END;
-        CREATE TEMP TRIGGER IF NOT EXISTS _riftor_ev_au AFTER UPDATE ON main.evidence BEGIN
-          UPDATE _riftor_ev_gen SET mutations = mutations + 1 WHERE id = 1;
-        END;
-        CREATE TEMP TRIGGER IF NOT EXISTS _riftor_ev_ad AFTER DELETE ON main.evidence BEGIN
-          UPDATE _riftor_ev_gen SET mutations = mutations + 1 WHERE id = 1;
-        END;
-      `);
-      this.evidenceCacheEnabled = true;
-    } catch {
-      // Read-only connections (e.g. `riftor doctor`) cannot create temp tables.
-      this.evidenceCacheEnabled = false;
-    }
+    this.tokens = new TokenStore(db);
+    this.evidenceChain = new EvidenceChain(db);
   }
 
   // ─── Engagements ──────────────────────────────────────────────────────────
@@ -255,14 +100,14 @@ export class RiftorStores {
     const rows = this.db
       .query("SELECT * FROM engagements ORDER BY updated_at DESC")
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapEngagement(r));
+    return rows.map((r) => mapEngagement(r));
   }
 
   getEngagement(id: string): Engagement | null {
     const row = this.db
       .query("SELECT * FROM engagements WHERE id = ?")
       .get(id) as Record<string, unknown> | null;
-    return row ? this.mapEngagement(row) : null;
+    return row ? mapEngagement(row) : null;
   }
 
   createEngagement(
@@ -415,33 +260,13 @@ export class RiftorStores {
     };
   }
 
-  private mapEngagement(r: Record<string, unknown>): Engagement {
-    return omitUndefined<Engagement>({
-      id: String(r.id),
-      name: String(r.name),
-      slug: String(r.slug),
-      workdir: String(r.workdir),
-      scope: parseJson<Scope>(String(r.scope_json), {
-        target: "",
-        inScope: [],
-        outOfScope: [],
-        mode: "strict",
-      }),
-      noiseProfile: String(r.noise_profile) as NoiseProfile,
-      budgetUsd: r.budget_usd !== null && r.budget_usd !== undefined ? Number(r.budget_usd) : undefined,
-      status: String(r.status) as Engagement["status"],
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    });
-  }
-
   // ─── Assets ───────────────────────────────────────────────────────────────
 
   listAssets(engagementId: string): Asset[] {
     const rows = this.db
       .query("SELECT * FROM assets WHERE engagement_id = ? ORDER BY created_at ASC")
       .all(engagementId) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapAsset(r));
+    return rows.map((r) => mapAsset(r));
   }
 
   bulkAddAssets(
@@ -517,7 +342,7 @@ export class RiftorStores {
             if (!parentCache.get(normalized)) {
               parentCache.set(normalized, id);
             }
-            out.push(this.mapAsset(inserted));
+            out.push(mapAsset(inserted));
           } else {
             const existing = selectExistingStmt.get(engagementId, item.kind, normalized) as Record<
               string,
@@ -527,7 +352,7 @@ export class RiftorStores {
               if (!parentCache.get(normalized)) {
                 parentCache.set(normalized, String(existing.id));
               }
-              out.push(this.mapAsset(existing));
+              out.push(mapAsset(existing));
             }
           }
         }
@@ -542,25 +367,7 @@ export class RiftorStores {
       .query("UPDATE assets SET coverage_status = ?, updated_at = ? WHERE id = ?")
       .run(coverageStatus, nowIso(), assetId);
     const row = this.db.query("SELECT * FROM assets WHERE id = ?").get(assetId) as Record<string, unknown> | null;
-    return row ? this.mapAsset(row) : null;
-  }
-
-  private mapAsset(r: Record<string, unknown>): Asset {
-    return omitUndefined<Asset>({
-      id: String(r.id),
-      engagementId: String(r.engagement_id),
-      kind: String(r.kind) as AssetKind,
-      value: String(r.value),
-      normalizedValue: String(r.normalized_value),
-      parentAssetId: r.parent_asset_id ? String(r.parent_asset_id) : undefined,
-      coverageStatus: String(r.coverage_status) as AssetCoverageStatus,
-      tags: parseJson<string[]>(String(r.tags_json), []),
-      metadata: parseJson<Record<string, unknown>>(String(r.metadata_json), {}),
-      discoveredBySessionId: r.discovered_by_session_id ? String(r.discovered_by_session_id) : undefined,
-      machineId: r.machine_id ? String(r.machine_id) : undefined,
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    });
+    return row ? mapAsset(row) : null;
   }
 
   // ─── Exploration Graph ────────────────────────────────────────────────────
@@ -569,7 +376,7 @@ export class RiftorStores {
     const rows = this.db
       .query("SELECT * FROM exploration_nodes WHERE engagement_id = ? ORDER BY created_at ASC")
       .all(engagementId) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapExploration(r));
+    return rows.map((r) => mapExploration(r));
   }
 
   addExplorationNode(
@@ -605,7 +412,7 @@ export class RiftorStores {
         ts,
       );
     const row = this.db.query("SELECT * FROM exploration_nodes WHERE id = ?").get(id) as Record<string, unknown>;
-    return this.mapExploration(row);
+    return mapExploration(row);
   }
 
   updateExplorationNode(
@@ -614,7 +421,7 @@ export class RiftorStores {
   ): ExplorationNode | null {
     const row = this.db.query("SELECT * FROM exploration_nodes WHERE id = ?").get(nodeId) as Record<string, unknown> | null;
     if (!row) return null;
-    const current = this.mapExploration(row);
+    const current = mapExploration(row);
     this.db
       .query(
         `UPDATE exploration_nodes SET status = ?, detail = ?, assigned_session_id = ?, updated_at = ? WHERE id = ?`,
@@ -627,23 +434,7 @@ export class RiftorStores {
         nodeId,
       );
     const updated = this.db.query("SELECT * FROM exploration_nodes WHERE id = ?").get(nodeId) as Record<string, unknown>;
-    return this.mapExploration(updated);
-  }
-
-  private mapExploration(r: Record<string, unknown>): ExplorationNode {
-    return omitUndefined<ExplorationNode>({
-      id: String(r.id),
-      engagementId: String(r.engagement_id),
-      kind: String(r.kind) as ExplorationNodeKind,
-      title: String(r.title),
-      detail: String(r.detail),
-      status: String(r.status) as ExplorationNodeStatus,
-      parentId: r.parent_id ? String(r.parent_id) : undefined,
-      assignedSessionId: r.assigned_session_id ? String(r.assigned_session_id) : undefined,
-      anchorAssetIds: parseJson<string[]>(String(r.anchor_asset_ids_json), []),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    });
+    return mapExploration(updated);
   }
 
   // ─── Findings ─────────────────────────────────────────────────────────────
@@ -652,7 +443,7 @@ export class RiftorStores {
     const rows = this.db
       .query("SELECT * FROM findings WHERE engagement_id = ? ORDER BY number ASC")
       .all(engagementId) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapFinding(r));
+    return rows.map((r) => mapFinding(r));
   }
 
   addFinding(
@@ -702,7 +493,7 @@ export class RiftorStores {
               .all(engagementId, titleNorm, epNorm, epNorm, epNorm) as Array<Record<string, unknown>>;
 
             const possibleDuplicates = candidateRows
-              .map((r) => this.mapFinding(r))
+              .map((r) => mapFinding(r))
               .filter(
                 (f) =>
                   f.title.trim().toLowerCase() === titleNorm ||
@@ -746,7 +537,7 @@ export class RiftorStores {
                 ts,
               ) as Record<string, unknown>;
 
-            return { finding: this.mapFinding(insertedRow), possibleDuplicates };
+            return { finding: mapFinding(insertedRow), possibleDuplicates };
           })
           .immediate();
       } catch (err) {
@@ -783,7 +574,7 @@ export class RiftorStores {
   ): Finding | null {
     const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown> | null;
     if (!row || (engagementId !== undefined && row.engagement_id !== engagementId)) return null;
-    const cur = this.mapFinding(row);
+    const cur = mapFinding(row);
     this.db
       .query(
         `UPDATE findings SET title = ?, severity = ?, confidence = ?, status = ?, description = ?, endpoint = ?, steps_json = ?, impact = ?, remediation = ?, cvss = ?, cwe = ?, references_json = ?, tags_json = ?, asset_ids_json = ?, evidence_ids_json = ?, review_state = ?, review_rationale = ?, reviewed_by = ?, reviewed_at = ?, updated_at = ?
@@ -813,14 +604,14 @@ export class RiftorStores {
         findingId,
       );
     const updated = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown>;
-    return this.mapFinding(updated);
+    return mapFinding(updated);
   }
 
   getFinding(findingId: string, engagementId: string): Finding | null {
     const row = this.db
       .query("SELECT * FROM findings WHERE id = ? AND engagement_id = ?")
       .get(findingId, engagementId) as Record<string, unknown> | null;
-    return row ? this.mapFinding(row) : null;
+    return row ? mapFinding(row) : null;
   }
 
   deleteFinding(findingId: string, engagementId?: string): boolean {
@@ -830,36 +621,6 @@ export class RiftorStores {
     return res.changes > 0;
   }
 
-  private mapFinding(r: Record<string, unknown>): Finding {
-    return omitUndefined<Finding>({
-      id: String(r.id),
-      engagementId: String(r.engagement_id),
-      number: Number(r.number),
-      title: String(r.title),
-      severity: String(r.severity) as FindingSeverity,
-      confidence: String(r.confidence) as FindingConfidence,
-      status: String(r.status) as FindingStatus,
-      description: String(r.description),
-      endpoint: r.endpoint ? String(r.endpoint) : undefined,
-      steps: parseJson<string[]>(String(r.steps_json), []),
-      impact: String(r.impact),
-      remediation: r.remediation ? String(r.remediation) : undefined,
-      cvss: r.cvss ? String(r.cvss) : undefined,
-      cwe: r.cwe ? String(r.cwe) : undefined,
-      references: parseJson<string[]>(String(r.references_json), []),
-      tags: parseJson<string[]>(String(r.tags_json), []),
-      assetIds: parseJson<string[]>(String(r.asset_ids_json), []),
-      evidenceIds: parseJson<string[]>(String(r.evidence_ids_json), []),
-      reviewState: String(r.review_state ?? "needs_review") as FindingReviewState,
-      reviewRationale: r.review_rationale ? String(r.review_rationale) : undefined,
-      reviewedBy: r.reviewed_by ? String(r.reviewed_by) : undefined,
-      reviewedAt: r.reviewed_at ? String(r.reviewed_at) : undefined,
-      createdBySessionId: r.created_by_session_id ? String(r.created_by_session_id) : undefined,
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    });
-  }
-
   // ─── Evidence (SHA-256 hash chain) ────────────────────────────────────────
 
   /** Complete receipts, for reports and archives. Anything that only lists them wants `listEvidenceSummaries`. */
@@ -867,7 +628,7 @@ export class RiftorStores {
     const rows = this.db
       .query("SELECT * FROM evidence WHERE engagement_id = ? ORDER BY rowid ASC")
       .all(engagementId) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapEvidence(r));
+    return rows.map((r) => mapEvidence(r));
   }
 
   /** The named receipts with what they captured. Skips IDs the engagement doesn't have. */
@@ -877,7 +638,7 @@ export class RiftorStores {
         "SELECT * FROM evidence WHERE engagement_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC",
       )
       .all(engagementId, JSON.stringify(ids)) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapEvidence(r));
+    return rows.map((r) => mapEvidence(r));
   }
 
   listEvidenceSummaries(engagementId: string, findingId?: string): EvidenceSummary[] {
@@ -887,7 +648,7 @@ export class RiftorStores {
          WHERE engagement_id = ?1 AND (?2 IS NULL OR finding_id = ?2) ORDER BY rowid ASC`,
       )
       .all(engagementId, findingId ?? null) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapEvidence(r));
+    return rows.map((r) => mapEvidence(r));
   }
 
   addEvidence(
@@ -992,7 +753,7 @@ export class RiftorStores {
         }
       }
 
-      this.advanceEvidenceAnchor(engagementId, sha256, createdAt);
+      this.evidenceChain.advanceAnchor(engagementId, sha256, createdAt);
 
       this.db.exec("RELEASE add_evidence");
     } catch (err) {
@@ -1004,277 +765,20 @@ export class RiftorStores {
     const row = this.db
       .query(`SELECT ${EVIDENCE_SUMMARY_COLUMNS} FROM evidence WHERE id = ?`)
       .get(id) as Record<string, unknown>;
-    return this.mapEvidence(row);
+    return mapEvidence(row);
   }
 
-  // ─── Evidence chain anchor (issue #70) ───────────────────────────────────
-
-  /**
-   * Read the anchored tip for an engagement's evidence chain, if one exists.
-   * Rows written before this table existed (or imported by older builds) have
-   * no anchor until the first verification bootstraps one.
-   */
   getEvidenceAnchor(engagementId: string): EvidenceChainAnchor | null {
-    try {
-      const row = this.db
-        .query("SELECT tip_hash, evidence_count, updated_at FROM evidence_chain_anchors WHERE engagement_id = ?")
-        .get(engagementId) as { tip_hash: string; evidence_count: number; updated_at: string } | null;
-      return row
-        ? { engagementId, tipHash: String(row.tip_hash), count: Number(row.evidence_count), updatedAt: String(row.updated_at) }
-        : null;
-    } catch (err) {
-      if (err instanceof Error && err.message.includes("no such table")) {
-        return null;
-      }
-      throw err;
-    }
+    return this.evidenceChain.getAnchor(engagementId);
   }
 
-  /**
-   * Bootstrap missing anchors for legacy engagements that already have rows in
-   * `evidence`, without modifying empty engagements or mutating during reads (#144).
-   */
-  bootstrapEvidenceAnchors(): number {
-    const res = this.db
-      .query(
-        `INSERT INTO evidence_chain_anchors (engagement_id, tip_hash, evidence_count, updated_at)
-         SELECT e.engagement_id,
-                (SELECT e2.sha256 FROM evidence e2 WHERE e2.engagement_id = e.engagement_id ORDER BY e2.rowid DESC LIMIT 1),
-                COUNT(*),
-                COALESCE(MAX(e.created_at), ?)
-         FROM evidence e
-         WHERE NOT EXISTS (
-           SELECT 1 FROM evidence_chain_anchors a WHERE a.engagement_id = e.engagement_id
-         )
-         GROUP BY e.engagement_id
-         ON CONFLICT(engagement_id) DO NOTHING`,
-      )
-      .run(nowIso());
-    return res.changes;
-  }
-
-  /**
-   * Write (or replace) the anchored tip. Used by verification bootstrap and by
-   * archive import, which rebuilds the anchor from the imported receipts.
-   */
   setEvidenceAnchor(engagementId: string, tipHash: string, count: number): void {
-    this.db
-      .query(
-        `INSERT INTO evidence_chain_anchors (engagement_id, tip_hash, evidence_count, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(engagement_id) DO UPDATE SET
-           tip_hash = excluded.tip_hash,
-           evidence_count = excluded.evidence_count,
-           updated_at = excluded.updated_at`,
-      )
-      .run(engagementId, tipHash, count, nowIso());
+    this.evidenceChain.setAnchor(engagementId, tipHash, count);
   }
 
-  /**
-   * Advance the anchor after appending a receipt. When no anchor exists yet
-   * (legacy engagement), bootstrap it from every row visible now so the whole
-   * existing chain is covered. An already-stale anchor is only advanced by one,
-   * never re-derived from the visible rows, so truncation stays detectable.
-   */
-  private advanceEvidenceAnchor(engagementId: string, tipHash: string, updatedAt: string): void {
-    const anchor = this.getEvidenceAnchor(engagementId);
-    if (anchor) {
-      this.db
-        .query(
-          "UPDATE evidence_chain_anchors SET tip_hash = ?, evidence_count = evidence_count + 1, updated_at = ? WHERE engagement_id = ?",
-        )
-        .run(tipHash, updatedAt, engagementId);
-      return;
-    }
-    const row = this.db
-      .query("SELECT COUNT(*) AS total FROM evidence WHERE engagement_id = ?")
-      .get(engagementId) as { total: number };
-    this.db
-      .query("INSERT INTO evidence_chain_anchors (engagement_id, tip_hash, evidence_count, updated_at) VALUES (?, ?, ?, ?)")
-      .run(engagementId, tipHash, Number(row.total), updatedAt);
-  }
-
-  private setEvidenceVerifyCache(engagementId: string, entry: EvidenceVerifyCacheEntry): void {
-    if (this.evidenceVerifyCache.has(engagementId)) {
-      this.evidenceVerifyCache.delete(engagementId);
-    } else if (this.evidenceVerifyCache.size >= 256) {
-      const oldestKey = this.evidenceVerifyCache.keys().next().value;
-      if (oldestKey !== undefined) this.evidenceVerifyCache.delete(oldestKey);
-    }
-    this.evidenceVerifyCache.set(engagementId, entry);
-  }
-
-  verifyEvidenceChain(
-    engagementId: string,
-    _options?: { verifyOnly?: boolean },
-  ): { valid: boolean; count: number; brokenAtId?: string } {
-    const anchor = this.getEvidenceAnchor(engagementId);
-    const anchorTip = anchor?.tipHash ?? null;
-    const anchorCount = anchor?.count ?? null;
-
-    let dataVersion = 0;
-    let inserts = 0;
-    let mutations = 0;
-    let cached: EvidenceVerifyCacheEntry | undefined;
-
-    if (this.evidenceCacheEnabled) {
-      dataVersion = Number(
-        (this.db.query("PRAGMA data_version").get() as { data_version?: number } | null)?.data_version ?? 0,
-      );
-      const gen = this.db.query("SELECT inserts, mutations FROM _riftor_ev_gen WHERE id = 1").get() as {
-        inserts?: number;
-        mutations?: number;
-      } | null;
-      inserts = Number(gen?.inserts ?? 0);
-      mutations = Number(gen?.mutations ?? 0);
-      cached = this.evidenceVerifyCache.get(engagementId);
-
-      if (
-        cached &&
-        cached.dataVersion === dataVersion &&
-        cached.mutations === mutations &&
-        cached.inserts === inserts &&
-        cached.anchorTip === anchorTip &&
-        cached.anchorCount === anchorCount
-      ) {
-        return {
-          valid: cached.valid,
-          count: cached.count,
-          ...(cached.brokenAtId ? { brokenAtId: cached.brokenAtId } : {}),
-        };
-      }
-
-      // Incremental verification for append-only additions on this connection.
-      if (
-        cached &&
-        cached.dataVersion === dataVersion &&
-        cached.mutations === mutations &&
-        cached.prefixValid &&
-        inserts > cached.inserts
-      ) {
-        let count = cached.count;
-        let lastRowid = cached.lastRowid;
-        let expectedPrev = cached.lastSha256;
-        let lastId = cached.lastId;
-        let firstBrokenId: string | undefined;
-
-        const stmt = this.db.query(
-          "SELECT rowid AS _rowid, * FROM evidence WHERE engagement_id = ? AND rowid > ? ORDER BY rowid ASC",
-        );
-        for (const rawRow of stmt.iterate(engagementId, cached.lastRowid) as Iterable<Record<string, unknown>>) {
-          count += 1;
-          lastRowid = Number(rawRow._rowid);
-          const ev = this.mapEvidence(rawRow);
-          lastId = ev.id;
-          if (!firstBrokenId) {
-            if (
-              ev.prevHash !== expectedPrev ||
-              (ev.hashVersion !== undefined && ev.hashVersion !== 1 && ev.hashVersion !== 2) ||
-              computeEvidenceSha256(ev.prevHash, ev) !== ev.sha256
-            ) {
-              firstBrokenId = ev.id;
-            }
-          }
-          expectedPrev = ev.sha256;
-        }
-
-        const prefixValid = !firstBrokenId;
-        const anchorMismatch = Boolean(anchor && (anchor.tipHash !== expectedPrev || anchor.count !== count));
-        const valid = prefixValid && !anchorMismatch;
-        const brokenAtId = firstBrokenId ?? (anchorMismatch ? lastId : undefined);
-
-        this.setEvidenceVerifyCache(engagementId, {
-          dataVersion,
-          inserts,
-          mutations,
-          anchorTip,
-          anchorCount,
-          count,
-          lastRowid,
-          lastSha256: expectedPrev,
-          lastId,
-          prefixValid,
-          valid,
-          brokenAtId,
-        });
-
-        return { valid, count, ...(brokenAtId ? { brokenAtId } : {}) };
-      }
-    }
-
-    // Full streaming verification (never writes on read paths and avoids buffering
-    // every raw request/response body in memory).
-    let expectedPrev = "GENESIS";
-    let count = 0;
-    let lastRowid = 0;
-    let lastId: string | undefined;
-    let firstBrokenId: string | undefined;
-
-    const stmt = this.db.query("SELECT rowid AS _rowid, * FROM evidence WHERE engagement_id = ? ORDER BY rowid ASC");
-    for (const rawRow of stmt.iterate(engagementId) as Iterable<Record<string, unknown>>) {
-      count += 1;
-      lastRowid = Number(rawRow._rowid);
-      const ev = this.mapEvidence(rawRow);
-      lastId = ev.id;
-      if (!firstBrokenId) {
-        if (
-          ev.prevHash !== expectedPrev ||
-          (ev.hashVersion !== undefined && ev.hashVersion !== 1 && ev.hashVersion !== 2) ||
-          computeEvidenceSha256(ev.prevHash, ev) !== ev.sha256
-        ) {
-          firstBrokenId = ev.id;
-        }
-      }
-      expectedPrev = ev.sha256;
-    }
-
-    const prefixValid = !firstBrokenId;
-    const anchorMismatch = Boolean(anchor && (anchor.tipHash !== expectedPrev || anchor.count !== count));
-    const valid = prefixValid && !anchorMismatch;
-    const brokenAtId = firstBrokenId ?? (anchorMismatch ? lastId : undefined);
-
-    if (this.evidenceCacheEnabled) {
-      this.setEvidenceVerifyCache(engagementId, {
-        dataVersion,
-        inserts,
-        mutations,
-        anchorTip,
-        anchorCount,
-        count,
-        lastRowid,
-        lastSha256: expectedPrev,
-        lastId,
-        prefixValid,
-        valid,
-        brokenAtId,
-      });
-    }
-
-    return { valid, count, ...(brokenAtId ? { brokenAtId } : {}) };
-  }
-
-  private mapEvidence(r: Record<string, unknown>): Evidence {
-    return omitUndefined<Evidence>({
-      id: String(r.id),
-      engagementId: String(r.engagement_id),
-      findingId: r.finding_id ? String(r.finding_id) : undefined,
-      assetId: r.asset_id ? String(r.asset_id) : undefined,
-      kind: String(r.kind) as EvidenceKind,
-      title: String(r.title),
-      filename: r.filename ? String(r.filename) : undefined,
-      filePath: r.file_path ? String(r.file_path) : undefined,
-      caidoRequestId: r.caido_request_id ? String(r.caido_request_id) : undefined,
-      rawRequest: r.raw_request ? String(r.raw_request) : undefined,
-      rawResponse: r.raw_response ? String(r.raw_response) : undefined,
-      curlCommand: r.curl_command ? String(r.curl_command) : undefined,
-      createdBySessionId: r.created_by_session_id == null ? undefined : String(r.created_by_session_id),
-      machineId: r.machine_id == null ? undefined : String(r.machine_id),
-      source: r.source == null ? undefined : String(r.source) as EvidenceSource,
-      hashVersion: r.hash_version == null ? undefined : Number(r.hash_version) as 1 | 2,
-      sha256: String(r.sha256),
-      prevHash: String(r.prev_hash),
-      createdAt: String(r.created_at),
-    });
+  /** Check every receipt's hash and the anchored tip. Never writes. */
+  verifyEvidenceChain(engagementId: string): { valid: boolean; count: number; brokenAtId?: string } {
+    return this.evidenceChain.verify(engagementId);
   }
 
   // ─── Methodology & Notes ──────────────────────────────────────────────────
@@ -1373,12 +877,12 @@ export class RiftorStores {
     const rows = this.db
       .query("SELECT * FROM machines ORDER BY kind ASC, created_at ASC")
       .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapMachine(r));
+    return rows.map((r) => mapMachine(r));
   }
 
   getMachine(id: string): Machine | null {
     const row = this.db.query("SELECT * FROM machines WHERE id = ?").get(id) as Record<string, unknown> | null;
-    return row ? this.mapMachine(row) : null;
+    return row ? mapMachine(row) : null;
   }
 
   upsertLocalMachine(capabilities: MachineCapabilities): Machine {
@@ -1500,32 +1004,6 @@ export class RiftorStores {
     return this.getMachine(id)!;
   }
 
-  private mapMachine(r: Record<string, unknown>): Machine {
-    return omitUndefined<Machine>({
-      id: String(r.id),
-      name: String(r.name),
-      kind: String(r.kind) as MachineKind,
-      sshTarget: r.ssh_target ? String(r.ssh_target) : undefined,
-      sshPort: r.ssh_port ? Number(r.ssh_port) : undefined,
-      sshIdentityFile: r.ssh_identity_file ? String(r.ssh_identity_file) : undefined,
-      remoteWorkdir: r.remote_workdir ? String(r.remote_workdir) : undefined,
-      daemonUrl: r.daemon_url ? String(r.daemon_url) : undefined,
-      status: String(r.status) as MachineStatus,
-      capabilities: parseJson<MachineCapabilities>(String(r.capabilities_json), {
-        hostname: "unknown",
-        os: "unknown",
-        isKali: false,
-        providers: {},
-        tools: [],
-        wordlists: [],
-        caidoDetected: false,
-      }),
-      lastProbedAt: r.last_probed_at ? String(r.last_probed_at) : undefined,
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    });
-  }
-
   // ─── Health & metrics ─────────────────────────────────────────────────────
 
   /** Whether the database still answers. False once its file is closed, locked away or damaged. */
@@ -1562,12 +1040,12 @@ export class RiftorStores {
       : (this.db
           .query("SELECT * FROM sessions ORDER BY updated_at DESC")
           .all() as Array<Record<string, unknown>>);
-    return rows.map((r) => this.mapSession(r));
+    return rows.map((r) => mapSession(r));
   }
 
   getSession(id: string): AgentSession | null {
     const row = this.db.query("SELECT * FROM sessions WHERE id = ?").get(id) as Record<string, unknown> | null;
-    return row ? this.mapSession(row) : null;
+    return row ? mapSession(row) : null;
   }
 
   createSessionRecord(input: Loose<{
@@ -1711,7 +1189,7 @@ export class RiftorStores {
     const rows = this.db
       .query("SELECT * FROM session_messages WHERE session_id = ? ORDER BY seq ASC")
       .all(sessionId) as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapSessionMessage(r));
+    return rows.map((r) => mapSessionMessage(r));
   }
 
   /** The newest messages, or the newest of those before the message with `seq` = `before`. */
@@ -1720,24 +1198,8 @@ export class RiftorStores {
       .query("SELECT * FROM session_messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?")
       .all(sessionId, opts.before ?? Number.MAX_SAFE_INTEGER, opts.limit + 1) as Array<Record<string, unknown>>;
     const hasMore = rows.length > opts.limit;
-    const messages = rows.slice(0, opts.limit).reverse().map((r) => this.mapSessionMessage(r));
+    const messages = rows.slice(0, opts.limit).reverse().map((r) => mapSessionMessage(r));
     return omitUndefined<SessionMessagePage>({ messages, nextBefore: hasMore ? messages[0]!.seq : undefined });
-  }
-
-  private mapSessionMessage(r: Record<string, unknown>): SessionMessage {
-    return omitUndefined<SessionMessage>({
-      id: String(r.id),
-      sessionId: String(r.session_id),
-      seq: Number(r.seq),
-      role: String(r.role) as SessionMessageRole,
-      kind: String(r.kind) as SessionMessageKind,
-      content: String(r.content),
-      toolName: r.tool_name ? String(r.tool_name) : undefined,
-      toolCallId: r.tool_call_id ? String(r.tool_call_id) : undefined,
-      toolInput: r.tool_input_json ? parseJson<Record<string, unknown>>(String(r.tool_input_json), {}) : undefined,
-      isError: Number(r.is_error) === 1,
-      createdAt: String(r.created_at),
-    });
   }
 
   appendSessionMessage(input: Loose<{
@@ -1891,26 +1353,9 @@ export class RiftorStores {
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     return {
-      events: page.map((r) => this.mapActivity(r)),
+      events: page.map((r) => mapActivity(r)),
       ...(rows.length > limit && last ? { nextCursor: `${String(last.created_at)}|${Number(last._rowid)}` } : {}),
     };
-  }
-
-  private mapActivity(r: Record<string, unknown>): ActivityEvent {
-    return omitUndefined<ActivityEvent>({
-      id: String(r.id),
-      engagementId: String(r.engagement_id),
-      type: String(r.type) as ActivityType,
-      actor: String(r.actor),
-      actorKind: String(r.actor_kind) as ActivityEvent["actorKind"],
-      ...(r.session_id ? { sessionId: String(r.session_id) } : {}),
-      ...(r.machine_id ? { machineId: String(r.machine_id) } : {}),
-      ...(r.target_id ? { targetId: String(r.target_id) } : {}),
-      ...(r.target_kind ? { targetKind: String(r.target_kind) as ActivityEvent["targetKind"] } : {}),
-      summary: String(r.summary),
-      ...(r.detail_json ? { detail: parseJson<Record<string, unknown>>(String(r.detail_json), {}) } : {}),
-      createdAt: String(r.created_at),
-    });
   }
 
   addOrchestrationEvent(input: Loose<{
@@ -1974,34 +1419,6 @@ export class RiftorStores {
     }));
   }
 
-  private mapSession(r: Record<string, unknown>): AgentSession {
-    return omitUndefined<AgentSession>({
-      id: String(r.id),
-      engagementId: String(r.engagement_id),
-      machineId: String(r.machine_id),
-      provider: String(r.provider) as ProviderKind,
-      role: String(r.role) as AgentRole,
-      title: String(r.title),
-      model: r.model ? String(r.model) : undefined,
-      thinkingLevel: r.thinking_level ? String(r.thinking_level) : undefined,
-      workdir: String(r.workdir),
-      sessionDir: r.session_dir ? String(r.session_dir) : undefined,
-      status: String(r.status) as SessionStatus,
-      statusDetail: r.status_detail ? String(r.status_detail) : undefined,
-      errorCategory: r.error_category ? (String(r.error_category) as SessionErrorCategory) : undefined,
-      connectionWarning: r.connection_warning ? (String(r.connection_warning) as SessionConnectionWarning) : undefined,
-      summary: r.summary ? String(r.summary) : undefined,
-      lastActivity: r.last_activity ? String(r.last_activity) : undefined,
-      settledAt: r.settled_at ? String(r.settled_at) : undefined,
-      archivedAt: r.archived_at ? String(r.archived_at) : undefined,
-      parentSessionId: r.parent_session_id ? String(r.parent_session_id) : undefined,
-      intentNodeId: r.intent_node_id ? String(r.intent_node_id) : undefined,
-      costUsd: Number(r.cost_usd ?? 0),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    });
-  }
-
   // ─── Approvals ────────────────────────────────────────────────────────────
 
   /** Every pending approval, then the most recent resolved ones. Newest first within each. */
@@ -2019,12 +1436,12 @@ export class RiftorStores {
     return [
       ...select("status = 'pending'", unlimited),
       ...select("status != 'pending'", RESOLVED_APPROVALS_LIMIT),
-    ].map((r) => this.mapApproval(r));
+    ].map((r) => mapApproval(r));
   }
 
   getApproval(id: string): ApprovalRequest | null {
     const row = this.db.query("SELECT * FROM approvals WHERE id = ?").get(id) as Record<string, unknown> | null;
-    return row ? this.mapApproval(row) : null;
+    return row ? mapApproval(row) : null;
   }
 
   createApproval(input: Loose<{
@@ -2081,243 +1498,6 @@ export class RiftorStores {
         resolvedBy ?? null,
         id,
       ) as Record<string, unknown> | null;
-    return row ? this.mapApproval(row) : null;
-  }
-
-  private mapApproval(r: Record<string, unknown>): ApprovalRequest {
-    return omitUndefined<ApprovalRequest>({
-      id: String(r.id),
-      engagementId: String(r.engagement_id),
-      sessionId: String(r.session_id),
-      machineId: String(r.machine_id),
-      kind: String(r.kind) as ApprovalKind,
-      title: String(r.title),
-      message: String(r.message),
-      details: parseJson<Record<string, unknown>>(String(r.details_json), {}),
-      options: r.options_json ? parseJson<string[]>(String(r.options_json), []) : undefined,
-      rpcRequestId: r.rpc_request_id ? String(r.rpc_request_id) : undefined,
-      status: String(r.status) as ApprovalStatus,
-      decisionNote: r.decision_note ? String(r.decision_note) : undefined,
-      responseValue: r.response_value_json ? parseJson<unknown>(String(r.response_value_json), undefined) : undefined,
-      createdAt: String(r.created_at),
-      resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
-      resolvedBy: r.resolved_by ? String(r.resolved_by) : undefined,
-    });
-  }
-
-  // ─── Scoped Access Tokens (Multi-User Tailscale Sharing) ───────────────────
-
-  listAccessTokens(): AccessTokenRecord[] {
-    const rows = this.db
-      .query("SELECT * FROM access_tokens ORDER BY created_at DESC")
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapAccessToken(r));
-  }
-
-  createAccessToken(input: Loose<{
-    label: string;
-    role: AccessRole;
-    engagementId?: string;
-    expiresInHours?: number;
-  }>): { record: AccessTokenRecord; rawToken: string } {
-    const id = newId("tok");
-    const rawToken = `rft_${randomBytes(24).toString("hex")}`;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
-    const tokenPrefix = rawToken.slice(0, 12);
-    const createdAt = nowIso();
-    if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
-      throw new Error("expiresInHours must be a positive number");
-    }
-    const expiresAt =
-      input.expiresInHours
-        ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
-        : null;
-
-    this.db
-      .query(
-        `INSERT INTO access_tokens (id, label, role, engagement_id, token_hash, token_prefix, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.label.trim() || "shared-user",
-        input.role,
-        input.engagementId ?? null,
-        tokenHash,
-        tokenPrefix,
-        createdAt,
-        expiresAt,
-      );
-
-    const row = this.db.query("SELECT * FROM access_tokens WHERE id = ?").get(id) as Record<string, unknown>;
-    return { record: this.mapAccessToken(row), rawToken };
-  }
-
-  private maybeTouchToken(
-    table: "access_tokens" | "node_tokens",
-    id: string,
-    currentLastUsedAt: unknown,
-  ): void {
-    const key = `${table}:${id}`;
-    const now = Date.now();
-    const lastTouched = this.lastTokenTouchAt.get(key);
-    const dbTouchMs =
-      typeof currentLastUsedAt === "string" && currentLastUsedAt ? Date.parse(currentLastUsedAt) : Number.NaN;
-    const effectiveLastMs = lastTouched ?? (Number.isFinite(dbTouchMs) ? dbTouchMs : undefined);
-    if (effectiveLastMs !== undefined && now - effectiveLastMs < 60_000) {
-      return;
-    }
-    this.db.query(`UPDATE ${table} SET last_used_at = ? WHERE id = ?`).run(new Date(now).toISOString(), id);
-    if (this.lastTokenTouchAt.has(key)) {
-      this.lastTokenTouchAt.delete(key);
-    } else if (this.lastTokenTouchAt.size >= 2048) {
-      const oldestKey = this.lastTokenTouchAt.keys().next().value;
-      if (oldestKey !== undefined) this.lastTokenTouchAt.delete(oldestKey);
-    }
-    this.lastTokenTouchAt.set(key, now);
-  }
-
-  verifyAccessToken(rawToken: string): AuthPrincipal | null {
-    if (!rawToken || !rawToken.startsWith("rft_")) return null;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
-    const row = this.db
-      .query("SELECT * FROM access_tokens WHERE token_hash = ?")
-      .get(tokenHash) as Record<string, unknown> | null;
-    if (!row) return null;
-    if (row.revoked_at) return null;
-    const expiresAt = row.expires_at ? String(row.expires_at) : undefined;
-    if (expiresAt && !(Date.parse(expiresAt) > Date.now())) return null;
-
-    this.maybeTouchToken("access_tokens", String(row.id), row.last_used_at);
-
-    return omitUndefined<AuthPrincipal>({
-      isMaster: false,
-      role: String(row.role) as AccessRole,
-      label: String(row.label),
-      engagementId: row.engagement_id ? String(row.engagement_id) : undefined,
-      tokenId: String(row.id),
-      expiresAt,
-    });
-  }
-
-  isAccessTokenUnrevoked(id: string): boolean {
-    return Boolean(this.db.query("SELECT 1 FROM access_tokens WHERE id = ? AND revoked_at IS NULL").get(id));
-  }
-
-  revokeAccessToken(id: string): boolean {
-    const res = this.db
-      .query("UPDATE access_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
-      .run(nowIso(), id);
-    return res.changes > 0;
-  }
-
-  private mapAccessToken(r: Record<string, unknown>): AccessTokenRecord {
-    return omitUndefined<AccessTokenRecord>({
-      id: String(r.id),
-      label: String(r.label),
-      role: String(r.role) as AccessRole,
-      engagementId: r.engagement_id ? String(r.engagement_id) : undefined,
-      tokenPrefix: String(r.token_prefix),
-      createdAt: String(r.created_at),
-      expiresAt: r.expires_at ? String(r.expires_at) : undefined,
-      lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
-      revokedAt: r.revoked_at ? String(r.revoked_at) : undefined,
-    });
-  }
-
-  // ── Node Join Tokens ──
-
-  listNodeTokens(): NodeJoinTokenRecord[] {
-    const rows = this.db
-      .query("SELECT * FROM node_tokens ORDER BY created_at DESC")
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((r) => this.mapNodeToken(r));
-  }
-
-  createNodeToken(input: Loose<{ label: string; expiresInHours?: number }>): {
-    record: NodeJoinTokenRecord;
-    rawToken: string;
-  } {
-    const id = newId("ntk");
-    const rawToken = `rfn_${randomBytes(24).toString("hex")}`;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
-    const tokenPrefix = rawToken.slice(0, 12);
-    const createdAt = nowIso();
-    if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
-      throw new Error("expiresInHours must be a positive number");
-    }
-    const expiresAt =
-      input.expiresInHours
-        ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
-        : null;
-
-    this.db
-      .query(
-        `INSERT INTO node_tokens (id, label, token_hash, token_prefix, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(id, input.label.trim() || "remote-node", tokenHash, tokenPrefix, createdAt, expiresAt);
-
-    const row = this.db.query("SELECT * FROM node_tokens WHERE id = ?").get(id) as Record<string, unknown>;
-    return { record: this.mapNodeToken(row), rawToken };
-  }
-
-  verifyNodeToken(rawToken: string): Loose<{ tokenId: string; label: string; machineId?: string }> | null {
-    if (!rawToken || !rawToken.startsWith("rfn_")) return null;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
-    const row = this.db
-      .query("SELECT * FROM node_tokens WHERE token_hash = ?")
-      .get(tokenHash) as Record<string, unknown> | null;
-    if (!row) return null;
-    if (row.revoked_at) return null;
-    if (row.expires_at && new Date(String(row.expires_at)).getTime() < Date.now()) {
-      return null;
-    }
-
-    this.maybeTouchToken("node_tokens", String(row.id), row.last_used_at);
-    return {
-      tokenId: String(row.id),
-      label: String(row.label),
-      machineId: row.machine_id ? String(row.machine_id) : undefined,
-    };
-  }
-
-  linkNodeTokenMachine(tokenId: string, machineId: string): void {
-    this.db.query("UPDATE node_tokens SET machine_id = ?, last_used_at = ? WHERE id = ?").run(machineId, nowIso(), tokenId);
-  }
-
-  /** Machine id a node token is bound to, if any (authoritative DB value). */
-  getNodeTokenMachineId(tokenId: string): string | undefined {
-    const row = this.db.query("SELECT machine_id FROM node_tokens WHERE id = ?").get(tokenId) as
-      | { machine_id: string | null }
-      | null;
-    return row?.machine_id || undefined;
-  }
-
-  /** True when a different, non-revoked node token is already bound to this machine. */
-  isMachineBoundToOtherNodeToken(machineId: string, tokenId: string): boolean {
-    return !!this.db
-      .query("SELECT 1 FROM node_tokens WHERE machine_id = ? AND id != ? AND revoked_at IS NULL LIMIT 1")
-      .get(machineId, tokenId);
-  }
-
-  revokeNodeToken(id: string): boolean {
-    const res = this.db
-      .query("UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
-      .run(nowIso(), id);
-    return res.changes > 0;
-  }
-
-  private mapNodeToken(r: Record<string, unknown>): NodeJoinTokenRecord {
-    return omitUndefined<NodeJoinTokenRecord>({
-      id: String(r.id),
-      label: String(r.label),
-      tokenPrefix: String(r.token_prefix),
-      machineId: r.machine_id ? String(r.machine_id) : undefined,
-      createdAt: String(r.created_at),
-      expiresAt: r.expires_at ? String(r.expires_at) : undefined,
-      lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
-      revokedAt: r.revoked_at ? String(r.revoked_at) : undefined,
-    });
+    return row ? mapApproval(row) : null;
   }
 }

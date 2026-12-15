@@ -34,7 +34,7 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
   }
 
   if (path === "/api/access/tokens" && method === "GET") {
-    return json({ tokens: stores.listAccessTokens() });
+    return json({ tokens: stores.tokens.listAccessTokens() });
   }
   if (path === "/api/access/tokens" && method === "POST") {
     const body = await readJsonBody<{
@@ -57,7 +57,7 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
       return errJson("Forbidden: engagement-scoped token cannot mint tokens for another engagement or unscoped", 403);
     }
     const role: AccessRole = body.role ?? "operator";
-    const created = stores.createAccessToken({
+    const created = stores.tokens.createAccessToken({
       label: body.label || "tailscale-user",
       role,
       engagementId: body.engagementId || undefined,
@@ -68,7 +68,7 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
   const tokDelMatch = path.match(/^\/api\/access\/tokens\/([^/]+)$/);
   if (tokDelMatch && method === "DELETE") {
     const tokenId = decodeURIComponent(tokDelMatch[1]!);
-    if (!stores.revokeAccessToken(tokenId)) {
+    if (!stores.tokens.revokeAccessToken(tokenId)) {
       return errJson("Token not found or already revoked", 404);
     }
     wsHub.closeByTokenId(tokenId);
@@ -76,14 +76,14 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
   }
 
   if (path === "/api/nodes/tokens" && method === "GET") {
-    return json({ tokens: stores.listNodeTokens() });
+    return json({ tokens: stores.tokens.listNodeTokens() });
   }
   if (path === "/api/nodes/tokens" && method === "POST") {
     const body = await readJsonBody<{ label?: string; expiresInHours?: number }>(req);
     if (body.expiresInHours !== undefined && (!Number.isFinite(body.expiresInHours) || body.expiresInHours <= 0)) {
       return errJson("expiresInHours must be a positive number", 400);
     }
-    const created = stores.createNodeToken({
+    const created = stores.tokens.createNodeToken({
       label: body.label || "remote-node",
       expiresInHours: body.expiresInHours,
     });
@@ -104,7 +104,7 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
   const nodeTokDel = path.match(/^\/api\/nodes\/tokens\/([^/]+)$/);
   if (nodeTokDel && method === "DELETE") {
     const tokenId = decodeURIComponent(nodeTokDel[1]!);
-    if (!stores.revokeNodeToken(tokenId)) {
+    if (!stores.tokens.revokeNodeToken(tokenId)) {
       return errJson("Node token not found or already revoked", 404);
     }
     nodeHub?.disconnectByTokenId(tokenId);

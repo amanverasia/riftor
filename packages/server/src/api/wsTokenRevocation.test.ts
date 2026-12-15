@@ -92,8 +92,8 @@ describe("/ws access tokens", () => {
   }
 
   test("revoke closes all sockets for the access token and leaves other credentials connected", async () => {
-    const revoked = srv.stores.createAccessToken({ label: "Revoked viewer", role: "viewer" });
-    const active = srv.stores.createAccessToken({ label: "Active viewer", role: "viewer" });
+    const revoked = srv.stores.tokens.createAccessToken({ label: "Revoked viewer", role: "viewer" });
+    const active = srv.stores.tokens.createAccessToken({ label: "Active viewer", role: "viewer" });
     const master = await connect(srv.config.authToken);
     const unrelated = await connect(active.rawToken);
     const first = await connect(revoked.rawToken);
@@ -122,7 +122,7 @@ describe("/ws access tokens", () => {
   });
 
   test("the heartbeat uses the authenticated token's deadline after upgrade", async () => {
-    const token = srv.stores.createAccessToken({ label: "Expiring viewer", role: "viewer", expiresInHours: 1 });
+    const token = srv.stores.tokens.createAccessToken({ label: "Expiring viewer", role: "viewer", expiresInHours: 1 });
     const { ws, closed } = await connect(token.rawToken);
     const deadline = Date.parse(token.record.expiresAt!);
     try {

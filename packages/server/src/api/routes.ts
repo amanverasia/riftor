@@ -152,7 +152,7 @@ export function createHttpHandler(deps: RouteDeps) {
     if (tokensEqual(token, config.authToken)) {
       principal = { isMaster: true, role: "admin", label: "Operator (Master)" };
     } else {
-      principal = stores.verifyAccessToken(token);
+      principal = stores.tokens.verifyAccessToken(token);
       if (!principal) {
         sessionCtx = sessionManager.verifySessionToken(token);
       }

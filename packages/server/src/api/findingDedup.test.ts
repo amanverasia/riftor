@@ -348,8 +348,8 @@ describe("Finding deduplication & merge REST API", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     sessionToken = readFileSync(tokenPath, "utf8");
-    operatorToken = srv.stores.createAccessToken({ label: "Dedup Operator", role: "operator" }).rawToken;
-    viewerToken = srv.stores.createAccessToken({ label: "Dedup Viewer", role: "viewer" }).rawToken;
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Dedup Operator", role: "operator" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Dedup Viewer", role: "viewer" }).rawToken;
   }, 20_000);
 
   afterAll(() => {

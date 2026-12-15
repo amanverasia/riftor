@@ -414,8 +414,8 @@ describe("HTTP /api/secrets & /api/notifications/test engagement routing", () =>
     });
 
     srv = await startRiftorServer({ dataDir: tmpDir, host: "127.0.0.1", port: 0, authToken: "routing-admin" });
-    viewerToken = srv.stores.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
-    operatorToken = srv.stores.createAccessToken({ label: "Operator", role: "operator" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Operator", role: "operator" }).rawToken;
     engA = srv.stores.createEngagement({
       name: "Alpha Corp",
       scope: { target: "alpha.example", inScope: ["alpha.example"], outOfScope: [], mode: "strict" },

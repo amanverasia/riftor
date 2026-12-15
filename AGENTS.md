@@ -46,7 +46,7 @@ bun run riftor start  # Start built control plane locally
    - Never add third-party runtime npm dependencies to `packages/extension`. Everything inside `packages/extension` must compile cleanly into a single self-contained `dist/riftor-extension.mjs` so remote nodes and `omp`/`pi` launches require no `node_modules`.
 
 2. **Tamper-evident SHA-256 evidence chain:**
-   - `computeEvidenceSha256` and `verifyEvidenceChain` (`packages/server/src/db/stores.ts`) guarantee stored evidence integrity per engagement.
+   - `computeEvidenceSha256` and `EvidenceChain` (`packages/server/src/db/evidenceChain.ts`) guarantee stored evidence integrity per engagement.
    - **Never** mutate stored `evidence` or `findings` rows during report generation or redaction.
    - Any new columns added to `evidence` (such as provenance metadata) must preserve backwards compatibility with existing SQLite databases via versioned hashing (`hash_version = 1` or `NULL` verifies the legacy 14-element canonical JSON tuple; `hash_version = 2` hashes the extended tuple for new rows). Always test mixed `v1 + v2` chains.
 

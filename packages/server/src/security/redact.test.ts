@@ -232,8 +232,8 @@ test("redacts by default on all formats, enforces the viewer opt-out rule, and p
   const server = await startRiftorServer({ dataDir: directory.path, host: "127.0.0.1", port: 0, authToken });
   try {
     const sample = seedSampleEngagement(server.stores);
-    const viewer = server.stores.createAccessToken({ label: "Fixture viewer", role: "viewer" });
-    const operator = server.stores.createAccessToken({ label: "Fixture operator", role: "operator" });
+    const viewer = server.stores.tokens.createAccessToken({ label: "Fixture viewer", role: "viewer" });
+    const operator = server.stores.tokens.createAccessToken({ label: "Fixture operator", role: "operator" });
     const path = `/api/engagements/${sample.engagement.id}/report`;
     const get = (query: string, token: string) => fetch(server.url + path + query, {
       headers: { Authorization: `Bearer ${token}` },

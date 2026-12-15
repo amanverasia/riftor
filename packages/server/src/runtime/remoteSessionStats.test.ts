@@ -138,7 +138,7 @@ describe("Remote node session stats", () => {
     const srv: RiftorServerHandle = await startRiftorServer({ dataDir, port: 0, host: "127.0.0.1" });
     cleanups.push(() => srv.stop());
 
-    const { rawToken } = srv.stores.createNodeToken({ label: "stats-node" });
+    const { rawToken } = srv.stores.tokens.createNodeToken({ label: "stats-node" });
     const daemon: NodeDaemonHandle = await startRiftorNodeDaemon({
       controlPlaneUrl: srv.url,
       token: rawToken,
@@ -269,7 +269,7 @@ describe("Remote node session stats", () => {
       name: "Legacy Node Test",
       scope: { target: "example.test", inScope: ["example.test"], outOfScope: [], mode: "strict" },
     });
-    const tokenId = stores.createNodeToken({ label: "kali-node" }).record.id;
+    const tokenId = stores.tokens.createNodeToken({ label: "kali-node" }).record.id;
     const sock1 = connectMockNode(nodeHub, tokenId);
 
     const session = stores.createSessionRecord({

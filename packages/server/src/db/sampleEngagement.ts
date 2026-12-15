@@ -10,7 +10,8 @@ import type {
   FindingSeverity,
   FindingStatus,
 } from "@riftor/contracts";
-import { scaffoldEngagementWorkdir, type RiftorStores } from "./stores.ts";
+import type { RiftorStores } from "./stores.ts";
+import { scaffoldEngagementWorkdir } from "./workdir.ts";
 
 export const SAMPLE_ENGAGEMENT_NAME = "Sample Engagement — Acme Corp";
 

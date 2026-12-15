@@ -133,8 +133,8 @@ describe("Burp MCP routes, RBAC, secrets masking, and methodology backfill", () 
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     sessionToken = readFileSync(tokenPath, "utf8");
-    viewerToken = srv.stores.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
-    scopedOperatorToken = srv.stores.createAccessToken({
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({
       label: "Scoped Operator A",
       role: "operator",
       engagementId: engAId,

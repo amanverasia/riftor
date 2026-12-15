@@ -1,0 +1,208 @@
+import type { Database } from "bun:sqlite";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  type AccessRole,
+  type AccessTokenRecord,
+  type AuthPrincipal,
+  type Loose,
+  type NodeJoinTokenRecord,
+  omitUndefined,
+} from "@riftor/contracts";
+import { newId } from "./ids.ts";
+import { mapAccessToken, mapNodeToken } from "./rows.ts";
+import { nowIso } from "./util.ts";
+
+/**
+ * Access tokens for people and join tokens for nodes. Only a hash of each token is stored,
+ * so the token itself is available once, when it's created.
+ */
+export class TokenStore {
+  private readonly lastTokenTouchAt = new Map<string, number>();
+
+  constructor(private readonly db: Database) {}
+
+  listAccessTokens(): AccessTokenRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM access_tokens ORDER BY created_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => mapAccessToken(r));
+  }
+
+  createAccessToken(input: Loose<{
+    label: string;
+    role: AccessRole;
+    engagementId?: string;
+    expiresInHours?: number;
+  }>): { record: AccessTokenRecord; rawToken: string } {
+    const id = newId("tok");
+    const rawToken = `rft_${randomBytes(24).toString("hex")}`;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenPrefix = rawToken.slice(0, 12);
+    const createdAt = nowIso();
+    if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
+      throw new Error("expiresInHours must be a positive number");
+    }
+    const expiresAt =
+      input.expiresInHours
+        ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
+        : null;
+
+    this.db
+      .query(
+        `INSERT INTO access_tokens (id, label, role, engagement_id, token_hash, token_prefix, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.label.trim() || "shared-user",
+        input.role,
+        input.engagementId ?? null,
+        tokenHash,
+        tokenPrefix,
+        createdAt,
+        expiresAt,
+      );
+
+    const row = this.db.query("SELECT * FROM access_tokens WHERE id = ?").get(id) as Record<string, unknown>;
+    return { record: mapAccessToken(row), rawToken };
+  }
+
+  private maybeTouchToken(
+    table: "access_tokens" | "node_tokens",
+    id: string,
+    currentLastUsedAt: unknown,
+  ): void {
+    const key = `${table}:${id}`;
+    const now = Date.now();
+    const lastTouched = this.lastTokenTouchAt.get(key);
+    const dbTouchMs =
+      typeof currentLastUsedAt === "string" && currentLastUsedAt ? Date.parse(currentLastUsedAt) : Number.NaN;
+    const effectiveLastMs = lastTouched ?? (Number.isFinite(dbTouchMs) ? dbTouchMs : undefined);
+    if (effectiveLastMs !== undefined && now - effectiveLastMs < 60_000) {
+      return;
+    }
+    this.db.query(`UPDATE ${table} SET last_used_at = ? WHERE id = ?`).run(new Date(now).toISOString(), id);
+    if (this.lastTokenTouchAt.has(key)) {
+      this.lastTokenTouchAt.delete(key);
+    } else if (this.lastTokenTouchAt.size >= 2048) {
+      const oldestKey = this.lastTokenTouchAt.keys().next().value;
+      if (oldestKey !== undefined) this.lastTokenTouchAt.delete(oldestKey);
+    }
+    this.lastTokenTouchAt.set(key, now);
+  }
+
+  verifyAccessToken(rawToken: string): AuthPrincipal | null {
+    if (!rawToken || !rawToken.startsWith("rft_")) return null;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const row = this.db
+      .query("SELECT * FROM access_tokens WHERE token_hash = ?")
+      .get(tokenHash) as Record<string, unknown> | null;
+    if (!row) return null;
+    if (row.revoked_at) return null;
+    const expiresAt = row.expires_at ? String(row.expires_at) : undefined;
+    if (expiresAt && !(Date.parse(expiresAt) > Date.now())) return null;
+
+    this.maybeTouchToken("access_tokens", String(row.id), row.last_used_at);
+
+    return omitUndefined<AuthPrincipal>({
+      isMaster: false,
+      role: String(row.role) as AccessRole,
+      label: String(row.label),
+      engagementId: row.engagement_id ? String(row.engagement_id) : undefined,
+      tokenId: String(row.id),
+      expiresAt,
+    });
+  }
+
+  isAccessTokenUnrevoked(id: string): boolean {
+    return Boolean(this.db.query("SELECT 1 FROM access_tokens WHERE id = ? AND revoked_at IS NULL").get(id));
+  }
+
+  revokeAccessToken(id: string): boolean {
+    const res = this.db
+      .query("UPDATE access_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(nowIso(), id);
+    return res.changes > 0;
+  }
+
+  listNodeTokens(): NodeJoinTokenRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM node_tokens ORDER BY created_at DESC")
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => mapNodeToken(r));
+  }
+
+  createNodeToken(input: Loose<{ label: string; expiresInHours?: number }>): {
+    record: NodeJoinTokenRecord;
+    rawToken: string;
+  } {
+    const id = newId("ntk");
+    const rawToken = `rfn_${randomBytes(24).toString("hex")}`;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenPrefix = rawToken.slice(0, 12);
+    const createdAt = nowIso();
+    if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
+      throw new Error("expiresInHours must be a positive number");
+    }
+    const expiresAt =
+      input.expiresInHours
+        ? new Date(Date.now() + input.expiresInHours * 3600_000).toISOString()
+        : null;
+
+    this.db
+      .query(
+        `INSERT INTO node_tokens (id, label, token_hash, token_prefix, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.label.trim() || "remote-node", tokenHash, tokenPrefix, createdAt, expiresAt);
+
+    const row = this.db.query("SELECT * FROM node_tokens WHERE id = ?").get(id) as Record<string, unknown>;
+    return { record: mapNodeToken(row), rawToken };
+  }
+
+  verifyNodeToken(rawToken: string): Loose<{ tokenId: string; label: string; machineId?: string }> | null {
+    if (!rawToken || !rawToken.startsWith("rfn_")) return null;
+    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const row = this.db
+      .query("SELECT * FROM node_tokens WHERE token_hash = ?")
+      .get(tokenHash) as Record<string, unknown> | null;
+    if (!row) return null;
+    if (row.revoked_at) return null;
+    if (row.expires_at && new Date(String(row.expires_at)).getTime() < Date.now()) {
+      return null;
+    }
+
+    this.maybeTouchToken("node_tokens", String(row.id), row.last_used_at);
+    return {
+      tokenId: String(row.id),
+      label: String(row.label),
+      machineId: row.machine_id ? String(row.machine_id) : undefined,
+    };
+  }
+
+  linkNodeTokenMachine(tokenId: string, machineId: string): void {
+    this.db.query("UPDATE node_tokens SET machine_id = ?, last_used_at = ? WHERE id = ?").run(machineId, nowIso(), tokenId);
+  }
+
+  /** Machine id a node token is bound to, if any (authoritative DB value). */
+  getNodeTokenMachineId(tokenId: string): string | undefined {
+    const row = this.db.query("SELECT machine_id FROM node_tokens WHERE id = ?").get(tokenId) as
+      | { machine_id: string | null }
+      | null;
+    return row?.machine_id || undefined;
+  }
+
+  /** True when a different, non-revoked node token is already bound to this machine. */
+  isMachineBoundToOtherNodeToken(machineId: string, tokenId: string): boolean {
+    return !!this.db
+      .query("SELECT 1 FROM node_tokens WHERE machine_id = ? AND id != ? AND revoked_at IS NULL LIMIT 1")
+      .get(machineId, tokenId);
+  }
+
+  revokeNodeToken(id: string): boolean {
+    const res = this.db
+      .query("UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(nowIso(), id);
+    return res.changes > 0;
+  }
+}

@@ -87,7 +87,7 @@ describe("Resilient Remote Node Disconnect & Failure Tracking", () => {
       scope: { target: "example.com", inScope: ["*.example.com"], outOfScope: [], mode: "strict" },
     });
     engagementId = eng.id;
-    tokenId = stores.createNodeToken({ label: "kali-node" }).record.id;
+    tokenId = stores.tokens.createNodeToken({ label: "kali-node" }).record.id;
     machineId = connectNode(nodeHub, tokenId).machineId;
   });
 

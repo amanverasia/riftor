@@ -217,12 +217,12 @@ async function bootChildServer(): Promise<void> {
   process.stdin.on("close", () => shutdown(0));
 
   const seeded = seedSampleEngagement(srv.stores);
-  const operatorTok = srv.stores.createAccessToken({
+  const operatorTok = srv.stores.tokens.createAccessToken({
     label: "E2E Operator",
     role: "operator",
     engagementId: seeded.engagement.id,
   });
-  const viewerTok = srv.stores.createAccessToken({
+  const viewerTok = srv.stores.tokens.createAccessToken({
     label: "E2E Viewer",
     role: "viewer",
     engagementId: seeded.engagement.id,
