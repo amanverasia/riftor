@@ -10,15 +10,25 @@
   },
   "homepage": "https://docs.riftor.dev",
   "private": true,
+  "engines": {
+    "node": ">=22.23.4"
+  },
   "scripts": {
     "dev": "astro dev",
+    "check": "astro check",
     "build": "astro build",
     "preview": "npm run build && npx wrangler@4 dev",
     "deploy": "npm run build && npx wrangler@4 deploy"
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.2",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource/silkscreen": "5.3.1",
     "astro": "7.4.14",
     "starlight-links-validator": "0.27.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "typescript": "5.9.3"
   }
 }

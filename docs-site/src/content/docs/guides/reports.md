@@ -30,7 +30,7 @@ GET /api/engagements/<id>/report?format=markdown&reviewFilter=non_rejected&redac
 | `reviewFilter` | `non_rejected`, `approved`, `all` | `non_rejected` |
 | `redacted` | `true`, `false` | `true` |
 
-The response is JSON with `format`, `content`, `redacted` and a `redactionSummary` (a total and counts by category). PDF content is base64-encoded. Add `raw=1` to a PDF request to download the file itself.
+The response is JSON with `format`, `content`, `redacted` and a `redactionSummary` (a total and counts by category). For PDF, the response also includes `encoding: "base64"` and `content` holds the encoded bytes. Add `raw=1` to a PDF request to download the file itself.
 
 ## Which findings are included
 
@@ -62,4 +62,4 @@ The MCP tool `riftor_report_export` always returns a redacted report.
 
 ## Integrity line
 
-The Markdown and JSON reports include whether the engagement's evidence chain verified when the report was generated. See [Evidence chain](/concepts/evidence-chain/).
+Markdown, JSON, HTML and PDF reports include whether the engagement's evidence chain verified when the report was generated. See [Evidence chain](/concepts/evidence-chain/).

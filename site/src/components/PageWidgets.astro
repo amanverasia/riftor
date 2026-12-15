@@ -5,8 +5,8 @@
 <div id="page-widgets" aria-hidden="true">
 
   <!-- ═══ PIXEL MONKEY — right edge, clinging & swinging ═══ -->
-  <div class="pe" id="monkey-widget" style="position:absolute;right:0;top:180px;">
-    <svg width="48" height="64" viewBox="0 0 24 32" fill="none" style="image-rendering:pixelated;cursor:pointer;" id="monkey-svg">
+  <div class="pe" id="monkey-widget">
+    <svg width="48" height="64" viewBox="0 0 24 32" fill="none" id="monkey-svg">
       <!-- tail curling from top -->
       <rect x="4" y="0" width="2" height="2" fill="#8b6914"/>
       <rect x="2" y="2" width="2" height="2" fill="#8b6914"/>
@@ -33,7 +33,7 @@
         <rect x="13" y="10" width="1" height="1" fill="#fff"/>
       </g>
       <!-- eyes (hover - wide/surprised) -->
-      <g id="monkey-eyes-hover" style="display:none;">
+      <g id="monkey-eyes-hover">
         <rect x="8" y="9" width="3" height="3" fill="#08080c"/>
         <rect x="13" y="9" width="3" height="3" fill="#08080c"/>
         <rect x="9" y="9" width="1" height="1" fill="#5eead4"/>
@@ -67,10 +67,10 @@
   </div>
 
   <!-- ═══ PIXEL SPIDER — top-left, hanging from thread ═══ -->
-  <div class="pe spider-wrapper" style="position:absolute;left:32px;top:100px;cursor:pointer;">
+  <div class="pe spider-wrapper">
     <!-- thread -->
-    <div class="spider-thread" style="width:1px;height:60px;background:#52525b;margin:0 auto;"></div>
-    <svg width="24" height="24" viewBox="0 0 12 12" fill="none" style="image-rendering:pixelated;" class="spider-dangle">
+    <div class="spider-thread"></div>
+    <svg width="24" height="24" viewBox="0 0 12 12" fill="none" class="spider-dangle">
       <!-- body -->
       <rect x="4" y="2" width="4" height="3" fill="#52525b"/>
       <rect x="3" y="5" width="6" height="4" fill="#27272a"/>
@@ -91,8 +91,8 @@
   </div>
 
   <!-- ═══ PIXEL GHOST — floating left side ═══ -->
-  <div class="ghost-float pe" style="position:absolute;left:16px;top:55%;cursor:pointer;">
-    <svg width="32" height="36" viewBox="0 0 16 18" fill="none" style="image-rendering:pixelated;opacity:0.25;">
+  <div class="ghost-float pe">
+    <svg width="32" height="36" viewBox="0 0 16 18" fill="none">
       <!-- body -->
       <rect x="4" y="0" width="8" height="2" fill="#a1a1aa"/>
       <rect x="2" y="2" width="12" height="10" fill="#a1a1aa"/>
@@ -114,8 +114,8 @@
   </div>
 
   <!-- ═══ PIXEL BAT — top right area ═══ -->
-  <div class="bat-flap pe" style="position:absolute;right:60px;top:35%;cursor:pointer;">
-    <svg width="32" height="20" viewBox="0 0 16 10" fill="none" style="image-rendering:pixelated;opacity:0.2;">
+  <div class="bat-flap pe">
+    <svg width="32" height="20" viewBox="0 0 16 10" fill="none">
       <!-- wing left -->
       <rect x="0" y="2" width="2" height="4" fill="#52525b"/>
       <rect x="2" y="1" width="2" height="5" fill="#52525b"/>
@@ -139,10 +139,10 @@
   </div>
 
   <!-- ═══ WALKING HACKER — roams bottom of screen ═══ -->
-  <div class="pe" id="walker" style="position:absolute;bottom:4px;left:50%;cursor:pointer;">
+  <div class="pe" id="walker">
     <!-- emote bubble -->
     <div id="walker-emote"></div>
-    <svg width="40" height="48" viewBox="0 0 20 24" fill="none" style="image-rendering:pixelated;" id="walker-svg">
+    <svg width="40" height="48" viewBox="0 0 20 24" fill="none" id="walker-svg">
       <!-- beanie -->
       <rect x="6" y="0" width="8" height="2" fill="#52525b"/>
       <rect x="6" y="0" width="8" height="1" fill="#3f3f46"/>
@@ -180,18 +180,18 @@
   </div>
 
   <!-- ═══ COFFEE CUP — bottom left, steaming ═══ -->
-  <div class="pe coffee-widget" style="position:absolute;left:24px;bottom:16px;cursor:pointer;">
-    <div style="position:relative;">
+  <div class="pe coffee-widget">
+    <div>
       <!-- steam particles -->
-      <div class="steam-rise" style="position:absolute;top:-12px;left:8px;">
-        <svg width="20" height="14" viewBox="0 0 10 7" fill="none" style="image-rendering:pixelated;">
+      <div class="steam-rise">
+        <svg width="20" height="14" viewBox="0 0 10 7" fill="none">
           <rect x="2" y="5" width="1" height="1" fill="#52525b" opacity="0.5"/>
           <rect x="5" y="3" width="1" height="1" fill="#52525b" opacity="0.3"/>
           <rect x="3" y="1" width="1" height="1" fill="#52525b" opacity="0.2"/>
           <rect x="7" y="0" width="1" height="1" fill="#52525b" opacity="0.15"/>
         </svg>
       </div>
-      <svg width="28" height="24" viewBox="0 0 14 12" fill="none" style="image-rendering:pixelated;">
+      <svg width="28" height="24" viewBox="0 0 14 12" fill="none">
         <!-- cup -->
         <rect x="2" y="2" width="8" height="2" fill="#a1a1aa"/>
         <rect x="1" y="4" width="10" height="5" fill="#52525b"/>
@@ -213,11 +213,19 @@
 <style>
   #page-widgets { position: fixed; inset: 0; z-index: 40; overflow: hidden; pointer-events: none; display: none; }
   @media (min-width: 1100px) { #page-widgets { display: block; } }
-  #page-widgets .pe { pointer-events: auto; }
+  #page-widgets .pe { position: absolute; pointer-events: auto; }
+  #page-widgets svg { image-rendering: pixelated; }
+  #walker { bottom: 4px; left: 0; transform: translateX(60vw); cursor: pointer; }
+  #walker.left #walker-svg { scale: -1 1; }
   #walker-emote { position: absolute; top: -30px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 11px 'Silkscreen', monospace; padding: 2px 6px; background: var(--bg); color: var(--ink); border: 2px solid var(--edge); opacity: 0; transition: opacity .3s, transform .3s; pointer-events: none; }
+  #walker-emote.visible { opacity: 1; transform: translate(-50%, -4px); }
 
   /* Monkey swing */
+  #monkey-eyes-hover, #monkey-svg:hover #monkey-eyes-normal { display: none; }
+  #monkey-svg:hover #monkey-eyes-hover { display: block; }
   #monkey-widget {
+    right: 0;
+    top: 180px;
     animation: monkey-swing 4s ease-in-out infinite;
     transform-origin: top right;
   }
@@ -236,6 +244,8 @@
   }
 
   /* Spider dangle */
+  .spider-wrapper { left: 32px; top: 100px; transition: transform .4s ease; }
+  .spider-thread { width: 1px; height: 60px; background: #52525b; margin: 0 auto; transform-origin: bottom; transition: transform .4s ease; }
   .spider-dangle {
     animation: spider-sway 5s ease-in-out infinite;
     transform-origin: top center;
@@ -246,8 +256,8 @@
     70% { transform: rotate(-5deg); }
   }
   /* Spider hover — drops down on thread then springs back */
-  .spider-wrapper .spider-thread { transition: height 0.4s ease; }
-  .spider-wrapper:hover .spider-thread { height: 90px !important; }
+  .spider-wrapper:hover { transform: translateY(30px); }
+  .spider-wrapper:hover .spider-thread { transform: scaleY(1.5); }
   .spider-wrapper:hover .spider-dangle {
     animation: spider-panic 0.15s linear infinite;
   }
@@ -259,10 +269,12 @@
 
   /* Ghost float */
   .ghost-float {
+    left: 16px;
+    top: 55%;
     animation: ghost-drift 8s ease-in-out infinite;
     transition: opacity 0.3s;
   }
-  .ghost-float svg { transition: opacity 0.3s, transform 0.3s; }
+  .ghost-float svg { opacity: .25; transition: opacity 0.3s, transform 0.3s; }
   @keyframes ghost-drift {
     0%, 100% { transform: translate(0, 0); }
     25% { transform: translate(6px, -12px); }
@@ -271,7 +283,7 @@
   }
   /* Ghost hover — becomes visible and shakes like startled */
   .ghost-float:hover svg {
-    opacity: 0.7 !important;
+    opacity: 0.7;
     transform: scale(1.2);
   }
   .ghost-float:hover {
@@ -286,9 +298,11 @@
 
   /* Bat flap */
   .bat-flap {
+    right: 60px;
+    top: 35%;
     animation: bat-fly 6s ease-in-out infinite;
   }
-  .bat-flap svg { transition: opacity 0.3s, transform 0.3s; }
+  .bat-flap svg { opacity: .2; transition: opacity 0.3s, transform 0.3s; }
   @keyframes bat-fly {
     0%, 100% { transform: translate(0, 0) scaleY(1); }
     15% { transform: translate(-8px, -6px) scaleY(0.85); }
@@ -299,7 +313,7 @@
   }
   /* Bat hover — flaps frantically and becomes visible */
   .bat-flap:hover svg {
-    opacity: 0.6 !important;
+    opacity: 0.6;
     transform: scale(1.3);
   }
   .bat-flap:hover {
@@ -312,6 +326,9 @@
 
   /* Steam rise */
   .steam-rise {
+    position: absolute;
+    top: -12px;
+    left: 8px;
     animation: steam 3s ease-in-out infinite;
   }
   @keyframes steam {
@@ -319,7 +336,7 @@
     50% { transform: translateY(-6px); opacity: 0.8; }
   }
   /* Coffee hover — jiggles and steam intensifies */
-  .coffee-widget { transition: transform 0.2s; }
+  .coffee-widget { left: 24px; bottom: 16px; transition: transform 0.2s; }
   .coffee-widget:hover { transform: rotate(-5deg) scale(1.15); }
   .coffee-widget:hover .steam-rise {
     animation: steam-hot 0.8s ease-in-out infinite;
@@ -357,101 +374,56 @@
 </style>
 
 <script>
-  // Monkey eye swap on hover
-  const monkeySvg = document.getElementById('monkey-svg');
-  const eyesNormal = document.getElementById('monkey-eyes-normal');
-  const eyesHover = document.getElementById('monkey-eyes-hover');
+  const walker = document.getElementById('walker')!;
+  const bubble = document.getElementById('walker-emote')!;
+  const emotes = ['in scope?', 'sha ok', 'coffee', 'needs review', 'deny', 'zzz', 'redacted', 'gg'];
+  const motion = matchMedia('(min-width: 1100px) and (prefers-reduced-motion: no-preference)');
+  let walk: Animation | undefined;
+  let nextWalk: number;
+  let hideBubble: number;
+  let position = 60;
 
-  monkeySvg?.addEventListener('mouseenter', () => {
-    if (eyesNormal) eyesNormal.style.display = 'none';
-    if (eyesHover) eyesHover.style.display = '';
-  });
-  monkeySvg?.addEventListener('mouseleave', () => {
-    if (eyesNormal) eyesNormal.style.display = '';
-    if (eyesHover) eyesHover.style.display = 'none';
-  });
-
-  // ═══ WALKING HACKER ═══
-  const walker = document.getElementById('walker');
-  const walkerSvg = document.getElementById('walker-svg');
-  const walkerEmote = document.getElementById('walker-emote');
-  if (walker && walkerSvg && walkerEmote) {
-    let posX = Math.round(window.innerWidth * 0.6);
-    let targetX = posX;
-    let facingLeft = false;
-    let isWalking = false;
-    let waiting = false;
-    let emoteTimeout: number | undefined;
-
-    walker.style.left = posX + 'px';
-
-    const emotes = ['in scope?', 'sha ok', 'coffee', 'needs review', 'deny', 'pwned?', 'zzz', 'nmap…', 'redacted', 'gg'];
-
-    function showEmote() {
-      const em = emotes[Math.floor(Math.random() * emotes.length)];
-      walkerEmote.textContent = em;
-      walkerEmote.style.opacity = '1';
-      walkerEmote.style.transform = 'translateX(-50%) translateY(-4px)';
-      clearTimeout(emoteTimeout);
-      emoteTimeout = window.setTimeout(() => {
-        walkerEmote.style.opacity = '0';
-        walkerEmote.style.transform = 'translateX(-50%) translateY(0)';
-      }, 2000);
-    }
-
-    function pickTarget() {
-      const margin = 60;
-      targetX = margin + Math.round(Math.random() * (window.innerWidth - margin * 2));
-    }
-
-    function step() {
-      const dx = targetX - posX;
-      if (Math.abs(dx) < 2) {
-        // arrived — idle
-        if (isWalking) {
-          isWalking = false;
-          walker.classList.remove('walking');
-          // chance to emote when stopping
-          if (Math.random() < 0.6) showEmote();
-        }
-        // pick a new target after a random pause (once per arrival, not every frame)
-        if (!waiting) {
-          waiting = true;
-          setTimeout(() => { waiting = false; pickTarget(); }, 2000 + Math.random() * 5000);
-        }
-      } else {
-        // walk toward target
-        if (!isWalking) {
-          isWalking = true;
-          walker.classList.add('walking');
-        }
-        const dir = dx > 0 ? 1 : -1;
-        const speed = 0.6 + Math.random() * 0.3;
-        posX += dir * speed;
-        walker.style.left = Math.round(posX) + 'px';
-
-        // flip sprite
-        const shouldFaceLeft = dir < 0;
-        if (shouldFaceLeft !== facingLeft) {
-          facingLeft = shouldFaceLeft;
-          walkerSvg.style.transform = facingLeft ? 'scaleX(-1)' : '';
-        }
-      }
-      requestAnimationFrame(step);
-    }
-
-    // click to emote
-    walker.addEventListener('click', () => showEmote());
-
-    // start after a beat (stay put when the visitor prefers reduced motion)
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) setTimeout(() => {
-      pickTarget();
-      requestAnimationFrame(step);
-    }, 1500);
-
-    // random emotes while idle
-    setInterval(() => {
-      if (!isWalking && Math.random() < 0.3) showEmote();
-    }, 6000);
+  function showEmote() {
+    bubble.textContent = emotes[Math.floor(Math.random() * emotes.length)];
+    bubble.classList.add('visible');
+    clearTimeout(hideBubble);
+    hideBubble = window.setTimeout(() => bubble.classList.remove('visible'), 2000);
   }
+
+  // Animate one trip on the compositor. No per-frame JS or idle polling.
+  function startWalk() {
+    const target = 6 + Math.random() * 85;
+    const distance = Math.abs(target - position) * innerWidth / 100;
+    walker.classList.toggle('left', target < position);
+    walker.classList.add('walking');
+    walk?.cancel();
+    walk = walker.animate(
+      [{ transform: `translateX(${position}vw)` }, { transform: `translateX(${target}vw)` }],
+      { duration: distance / 45 * 1000, fill: 'forwards' },
+    );
+    walk.onfinish = () => {
+      position = target;
+      walker.classList.remove('walking');
+      if (Math.random() < 0.6) showEmote();
+      nextWalk = window.setTimeout(startWalk, 2000 + Math.random() * 5000);
+    };
+  }
+
+  function syncMotion() {
+    clearTimeout(nextWalk);
+    clearTimeout(hideBubble);
+    if (walk) {
+      walk.onfinish = null;
+      walk.cancel();
+    }
+    walker.classList.remove('walking', 'left');
+    bubble.classList.remove('visible');
+    position = 60;
+    if (motion.matches && !document.hidden) nextWalk = window.setTimeout(startWalk, 1500);
+  }
+
+  walker.addEventListener('click', showEmote);
+  motion.addEventListener('change', syncMotion);
+  document.addEventListener('visibilitychange', syncMotion);
+  syncMotion();
 </script>

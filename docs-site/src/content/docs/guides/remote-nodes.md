@@ -27,7 +27,7 @@ In **Node Fleet**, or from the CLI:
 riftor node token create office-kali --expires-hours 168
 ```
 
-The command prints the token (`rfn_...`) and a ready-to-run join command. The CLI help lists 168 hours as the default expiry. Only the SHA-256 digest of a token is stored. Creating tokens needs an `admin` token.
+The 168-hour expiry above is explicit. Without `--expires-hours`, the token does not expire automatically. Only the SHA-256 digest of a token is stored. Creating tokens needs an `admin` token.
 
 ### 3. Join from the remote machine
 

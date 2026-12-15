@@ -13,7 +13,7 @@ Riftor keeps state in a data directory, `~/.riftor` by default. Change it with `
 | `secrets.json` | Integration settings: Caido, Burp, OSINT keys, webhooks. | `0600` |
 | `telemetry.json` | The [telemetry](/reference/telemetry/) setting and a rotating install id. | `0600` |
 | `riftor.db` | The SQLite database (WAL mode). | |
-| `sessions/` | Per-session agent state (`--session-dir`). | |
+| `sessions/` | Per-session agent state. `--session-dir` is an argument to the agent runtime, not a Riftor CLI flag. | |
 | `browser-profiles/` | Saved [browser auth profiles](/guides/browser/#auth-profiles), per engagement. | |
 
 Riftor tightens `config.json` and `secrets.json` to `0600` if they are group or world readable.
@@ -24,7 +24,7 @@ Treat the whole data directory as sensitive. The database holds raw requests, re
 
 Riftor never silently discards a broken `config.json` or `secrets.json`. It copies the file to `<name>.corrupt-<timestamp>` first.
 
-- **`config.json`:** Riftor refuses to start and does **not** mint a new token. Fix the JSON, or delete the file on purpose to start over. Deleting it makes existing Mission Control links and access tokens stop working.
+- **`config.json`:** Riftor refuses to start and does **not** mint a new token. Fix the JSON, or delete the file on purpose to start over. A new master token invalidates links that used the old master token. It does **not** revoke separately issued access tokens: their hashes are stored in `riftor.db`. Revoke them separately.
 - **`secrets.json`:** Riftor starts, prints a warning with the backup path, and runs without the stored credentials until you restore the backup or fix the file.
 
 ## `config.json`
@@ -58,7 +58,7 @@ Every key is optional. Placeholders below are not real values.
 }
 ```
 
-You normally edit these in **Settings** rather than by hand. The API never returns secret values. `GET /api/secrets` reports only URLs and `...Configured` booleans.
+You normally edit these in **Settings** rather than by hand. `GET /api/secrets` requires an unscoped admin. It returns service URLs, configuration flags and webhook metadata (event selections, cooldowns and per-engagement configuration status). It does not return keys, tokens or webhook URLs.
 
 ## Environment variables
 
