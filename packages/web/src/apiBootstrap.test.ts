@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { apiFetch, bootstrapTokenFromUrl, saveAuthToken } from "./api.ts";
+import { ApiError, apiFetch, bootstrapTokenFromUrl, buildWsUrl, onAuthLoss, saveAuthToken } from "./api.ts";
 
 const TOKEN_KEY = "riftor.authToken";
 
@@ -161,4 +161,102 @@ describe("bootstrapTokenFromUrl token-switch confirmation", () => {
     expect(bootstrapTokenFromUrl()).toBe("operator-token");
     expect(env.replacedWith).toHaveLength(0);
   });
+});
+
+describe("apiFetch", () => {
+  /** Answers one request, and returns what was sent. */
+  async function exchange(response: Response, init?: RequestInit) {
+    const request = spyOn(globalThis, "fetch").mockResolvedValue(response);
+    try {
+      const result = await apiFetch("/api/fixture", init).catch((error: unknown) => error);
+      return { result, headers: request.mock.calls[0]![1]!.headers };
+    } finally {
+      request.mockRestore();
+    }
+  }
+
+  test("sends the stored token and lets the caller add headers", async () => {
+    installWindow({ stored: "fixture-token", confirm: confirmMustNotBeCalled });
+    const { result, headers } = await exchange(Response.json({ value: 1 }), { headers: { "X-Fixture": "yes" } });
+    expect(result).toEqual({ value: 1 });
+    expect(headers).toEqual({ Authorization: "Bearer fixture-token", "Content-Type": "application/json", "X-Fixture": "yes" });
+  });
+
+  test("sends no Authorization header when signed out", async () => {
+    installWindow({ confirm: confirmMustNotBeCalled });
+    expect((await exchange(Response.json({}))).headers).toEqual({ "Content-Type": "application/json" });
+  });
+
+  test("a failure carries the server's message, its status and the rest of the answer", async () => {
+    installWindow({ stored: "fixture-token", confirm: confirmMustNotBeCalled });
+    const conflict = (await exchange(Response.json({ error: "Already resolved", retryable: false }, { status: 409 }))).result as ApiError;
+    expect(conflict).toBeInstanceOf(ApiError);
+    expect(conflict).toMatchObject({ message: "Already resolved", status: 409, data: { retryable: false } });
+    const proxy = (await exchange(new Response("<html>", { status: 502 }))).result as ApiError;
+    expect(proxy).toMatchObject({ message: "HTTP 502", status: 502, data: {} });
+  });
+
+  test("a rejected token is forgotten, but not because of a request that was cancelled", async () => {
+    const env = installWindow({ stored: "fixture-token", confirm: confirmMustNotBeCalled });
+    await exchange(new Response(null, { status: 401 }), { signal: AbortSignal.abort() });
+    expect(env.storage.getItem(TOKEN_KEY)).toBe("fixture-token");
+    expect((await exchange(new Response(null, { status: 403 }))).result).toMatchObject({ status: 403 });
+    expect(env.storage.getItem(TOKEN_KEY)).toBe("fixture-token");
+    expect((await exchange(new Response(null, { status: 401 }))).result).toMatchObject({ message: "UNAUTHORIZED", status: 401 });
+    expect(env.storage.getItem(TOKEN_KEY)).toBeNull();
+  });
+});
+
+describe("onAuthLoss", () => {
+  function watch(stored: string) {
+    const env = installWindow({ stored, confirm: confirmMustNotBeCalled });
+    const page = new EventTarget();
+    Object.assign(globals.window as object, {
+      addEventListener: page.addEventListener.bind(page),
+      removeEventListener: page.removeEventListener.bind(page),
+    });
+    const reasons: string[] = [];
+    const stop = onAuthLoss((reason) => reasons.push(reason));
+    /** What a browser sends to this tab after another one wrote to storage. */
+    const storageEvent = (key: string | null, storageArea: unknown = env.storage) =>
+      page.dispatchEvent(Object.assign(new Event("storage"), { key, storageArea }));
+    return { env, reasons, stop, storageEvent };
+  }
+
+  test("tells another tab's sign-out apart from a different sign-in", () => {
+    const { env, reasons, storageEvent } = watch("fixture-mine");
+    env.storage.setItem(TOKEN_KEY, "fixture-other");
+    storageEvent(TOKEN_KEY);
+    env.storage.removeItem(TOKEN_KEY);
+    storageEvent(null);
+    expect(reasons).toEqual(["changed", "rejected"]);
+  });
+
+  test("ignores other keys, other storage and a token that didn't change", () => {
+    const { env, reasons, storageEvent } = watch("fixture-mine");
+    storageEvent(TOKEN_KEY);
+    env.storage.setItem(TOKEN_KEY, "fixture-other");
+    storageEvent("riftor_theme");
+    storageEvent(TOKEN_KEY, new FakeStorage());
+    expect(reasons).toEqual([]);
+  });
+
+  test("says nothing after it was stopped", () => {
+    const { env, reasons, stop, storageEvent } = watch("fixture-mine");
+    stop();
+    env.storage.removeItem(TOKEN_KEY);
+    storageEvent(TOKEN_KEY);
+    expect(reasons).toEqual([]);
+  });
+});
+
+test("the live connection uses the page's host, and TLS when the page does", () => {
+  installWindow({ stored: "fixture token&", confirm: confirmMustNotBeCalled });
+  const at = (protocol: string, host: string) => {
+    Object.assign((globals.window as { location: object }).location, { protocol, host });
+    return buildWsUrl();
+  };
+  expect(at("http:", "127.0.0.1:4777")).toBe("ws://127.0.0.1:4777/ws?token=fixture%20token%26");
+  expect(at("https:", "riftor.example.ts.net")).toBe("wss://riftor.example.ts.net/ws?token=fixture%20token%26");
+  expect(buildWsUrl(null)).toBeNull();
 });
