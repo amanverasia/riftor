@@ -103,7 +103,7 @@ An engagement-pinned `admin` is an admin only inside that engagement. It gets `4
 
 ## Session tokens
 
-Each spawned agent session gets an ephemeral `RIFTOR_SESSION_TOKEN`, bound to its session, engagement and machine. The extension uses it to call back to the control plane.
+Each spawned agent session gets an ephemeral `RIFTOR_SESSION_TOKEN`, bound to its session, engagement and machine. The extension uses it to call back to the control plane. The token is valid until the session stops. For an agent on a remote node, that includes restarts of the control plane, which stores only a SHA-256 digest of the token.
 
 A session token:
 

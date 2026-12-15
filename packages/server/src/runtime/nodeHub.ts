@@ -376,6 +376,7 @@ export class NodeHub {
         const updated = this.stores.updateMachineProbe(machineId, status, frame.capabilities);
         if (updated) this.wsHub.broadcast({ type: "machine.updated", machine: updated });
       }
+      if (Array.isArray(frame.activeSessionIds)) this.stopUnwantedSessions(machineId, frame.activeSessionIds);
       return;
     }
 
@@ -512,6 +513,7 @@ export class NodeHub {
    * Runtime-level reattachment/teardown is delegated to `onSessionsReconciled`.
    */
   reconcileSessions(machineId: string, activeSessionIds: string[]): NodeSessionReconciliation {
+    this.stopUnwantedSessions(machineId, activeSessionIds);
     const alive = new Set(activeSessionIds);
     const machineName = this.nameOf(machineId);
     const reattachedSessionIds: string[] = [];
@@ -558,6 +560,16 @@ export class NodeHub {
     };
     this.sessionHandlers?.onSessionsReconciled?.(result);
     return result;
+  }
+
+  /** Ends agents that shouldn't run anymore, such as one that was stopped while its node was offline. */
+  private stopUnwantedSessions(machineId: string, activeSessionIds: readonly string[]): void {
+    for (const sessionId of activeSessionIds) {
+      const session = this.stores.getSession(String(sessionId));
+      if (session?.machineId !== machineId || NodeHub.TERMINAL_SESSION_STATUSES.has(session.status)) {
+        this.stopRemoteSession(machineId, String(sessionId));
+      }
+    }
   }
 
   async startRemoteSession(

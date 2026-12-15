@@ -39,6 +39,12 @@ history, release artifacts and checksums.
 - Reports work again for findings that were saved with text in place of a list.
 - A session no longer starts or resumes on the local machine when its own machine was
   removed. It now says that the machine wasn't found.
+- **Stop** now always ends an agent on a remote node. If the node was offline at that
+  moment, the agent used to keep running unnoticed after the node came back. The same
+  applies to settling, archiving and deleting a session.
+- Agents on remote nodes survive a normal restart of the control plane, including
+  their approvals and tools. Their sessions used to be marked as stopped, while the
+  agents kept running without anyone being able to see or control them.
 - An approval can't hide a part of its command anymore. Control characters could erase
   it in a terminal, and others could reverse the order in which it is shown. Both now
   appear as codes such as `\u001b`. The same protects everything else the CLI prints,

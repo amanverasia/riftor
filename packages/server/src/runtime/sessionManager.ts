@@ -71,7 +71,6 @@ interface LiveRuntime {
   machineId?: string;
   piClient?: PiRpcClient;
   acpClient?: AcpClient;
-  sessionToken: string;
   stopped?: boolean;
   lastTurnError: string | null;
   completedTurns: number;
@@ -311,7 +310,7 @@ export class SessionManager {
       if (rt) {
         rt.stopped = true;
         this.markSessionRetired(sessionId);
-        this.sessionTokens.delete(rt.sessionToken);
+        this.revokeSessionToken(sessionId);
         this.budgetTurnOverrides.delete(sessionId);
         rt.piClient?.stop();
         rt.acpClient?.stop();
@@ -343,9 +342,6 @@ export class SessionManager {
       this.runtimes.set(sessionId, {
         kind: "remote_node",
         machineId: result.machineId,
-        // The real token lives in the node process; this control plane cannot
-        // recover it after a restart, so an empty token means nothing to revoke.
-        sessionToken: "",
         lastTurnError: null,
         completedTurns: 0,
         lastCompletedResult: null,
@@ -367,7 +363,22 @@ export class SessionManager {
   }
 
   verifySessionToken(token: string): SessionTokenContext | null {
-    return this.sessionTokens.get(token) ?? null;
+    const known = this.sessionTokens.get(token);
+    if (known) return known;
+    // An agent on a remote node keeps its token while the control plane restarts.
+    const sessionId = this.stores.tokens.findTokenSession(token);
+    const session = sessionId ? this.stores.getSession(sessionId) : null;
+    if (!session || isTerminalSessionStatus(session.status)) return null;
+    const context = { sessionId: session.id, engagementId: session.engagementId, machineId: session.machineId };
+    this.sessionTokens.set(token, context);
+    return context;
+  }
+
+  private revokeSessionToken(sessionId: string): void {
+    for (const [token, context] of this.sessionTokens) {
+      if (context.sessionId === sessionId) this.sessionTokens.delete(token);
+    }
+    this.stores.tokens.deleteSessionToken(sessionId);
   }
 
   private emitOrchestrationEvent(input: Omit<OrchestrationEvent, "id" | "createdAt">): OrchestrationEvent {
@@ -392,7 +403,7 @@ export class SessionManager {
     if (!rt) return;
     rt.stopped = true;
     this.markSessionRetired(sessionId);
-    this.sessionTokens.delete(rt.sessionToken);
+    this.revokeSessionToken(sessionId);
     this.budgetTurnOverrides.delete(sessionId);
     if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
       this.nodeHub.stopRemoteSession(rt.machineId, sessionId);
@@ -579,13 +590,13 @@ export class SessionManager {
       const nodeRt: LiveRuntime = {
         kind: "remote_node",
         machineId: machine.id,
-        sessionToken,
         lastTurnError: null,
         completedTurns: 0,
         lastCompletedResult: null,
         idleListeners: [],
       };
       this.runtimes.set(session.id, nodeRt);
+      this.stores.tokens.saveSessionToken(session.id, sessionToken);
       try {
         const started = await this.nodeHub.startRemoteSession(machine.id, {
           sessionId: session.id,
@@ -615,7 +626,7 @@ export class SessionManager {
       } catch (err) {
         this.runtimes.delete(session.id);
         this.markSessionRetired(session.id);
-        this.sessionTokens.delete(sessionToken);
+        this.revokeSessionToken(session.id);
         this.nodeHub.stopRemoteSession(machine.id, session.id);
         const errMsg = err instanceof Error ? err.message : String(err);
         const errored = this.stores.updateSessionState(session.id, {
@@ -647,7 +658,6 @@ export class SessionManager {
     if (session.provider === "acp") {
       const acpRt: LiveRuntime = {
         kind: "acp",
-        sessionToken,
         lastTurnError: null,
         completedTurns: 0,
         lastCompletedResult: null,
@@ -675,7 +685,7 @@ export class SessionManager {
         acpRt.stopped = true;
         acpClient.stop();
         this.markSessionRetired(session.id);
-        this.sessionTokens.delete(sessionToken);
+        this.revokeSessionToken(session.id);
         const errMsg = err instanceof Error ? err.message : String(err);
         const errored = this.stores.updateSessionState(session.id, {
           status: "error",
@@ -707,7 +717,6 @@ export class SessionManager {
 
     const piRt: LiveRuntime = {
       kind: "pi_rpc",
-      sessionToken,
       lastTurnError: null,
       completedTurns: 0,
       lastCompletedResult: null,
@@ -754,7 +763,7 @@ export class SessionManager {
       piClient.stop();
       if (this.runtimes.get(session.id) === piRt) this.runtimes.delete(session.id);
       this.markSessionRetired(session.id);
-      this.sessionTokens.delete(sessionToken);
+      this.revokeSessionToken(session.id);
       const errMsg = err instanceof Error ? err.message : String(err);
       const errored = this.stores.updateSessionState(session.id, {
         status: "error",
@@ -1571,7 +1580,7 @@ export class SessionManager {
     this.stderr.flush(sessionId);
     if (activeRt === exitedRt) {
       this.markSessionRetired(sessionId);
-      this.sessionTokens.delete(exitedRt.sessionToken);
+      this.revokeSessionToken(sessionId);
       this.budgetTurnOverrides.delete(sessionId);
       const listeners = exitedRt.idleListeners.splice(0, exitedRt.idleListeners.length);
       for (const fn of listeners) {
@@ -2158,8 +2167,14 @@ export class SessionManager {
       clearTimeout(timer);
     }
     this.nodeDisconnectTimers.clear();
-    for (const id of [...this.runtimes.keys()]) {
-      this.stopSession(id);
+    for (const [id, rt] of [...this.runtimes]) {
+      // Agents on remote nodes keep running, and continue once the control plane is back.
+      if (rt.kind !== "remote_node") this.stopSession(id);
     }
+  }
+
+  /** How many agents keep running on remote nodes when the control plane stops. */
+  get remoteAgentCount(): number {
+    return [...this.runtimes.values()].filter((rt) => rt.kind === "remote_node").length;
   }
 }

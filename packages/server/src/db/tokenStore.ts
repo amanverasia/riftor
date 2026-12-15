@@ -12,9 +12,13 @@ import { newId } from "./ids.ts";
 import { mapAccessToken, mapNodeToken } from "./rows.ts";
 import { nowIso } from "./util.ts";
 
+function hashToken(rawToken: string): string {
+  return createHash("sha256").update(rawToken, "utf8").digest("hex");
+}
+
 /**
- * Access tokens for people and join tokens for nodes. Only a hash of each token is stored,
- * so the token itself is available once, when it's created.
+ * Access tokens for people, join tokens for nodes and the tokens of agents on nodes. Only a
+ * hash of each token is stored, so the token itself is available once, when it's created.
  */
 export class TokenStore {
   private readonly lastTokenTouchAt = new Map<string, number>();
@@ -36,7 +40,7 @@ export class TokenStore {
   }>): { record: AccessTokenRecord; rawToken: string } {
     const id = newId("tok");
     const rawToken = `rft_${randomBytes(24).toString("hex")}`;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenHash = hashToken(rawToken);
     const tokenPrefix = rawToken.slice(0, 12);
     const createdAt = nowIso();
     if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
@@ -93,7 +97,7 @@ export class TokenStore {
 
   verifyAccessToken(rawToken: string): AuthPrincipal | null {
     if (!rawToken || !rawToken.startsWith("rft_")) return null;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenHash = hashToken(rawToken);
     const row = this.db
       .query("SELECT * FROM access_tokens WHERE token_hash = ?")
       .get(tokenHash) as Record<string, unknown> | null;
@@ -138,7 +142,7 @@ export class TokenStore {
   } {
     const id = newId("ntk");
     const rawToken = `rfn_${randomBytes(24).toString("hex")}`;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenHash = hashToken(rawToken);
     const tokenPrefix = rawToken.slice(0, 12);
     const createdAt = nowIso();
     if (input.expiresInHours !== undefined && (!Number.isFinite(input.expiresInHours) || input.expiresInHours <= 0)) {
@@ -162,7 +166,7 @@ export class TokenStore {
 
   verifyNodeToken(rawToken: string): Loose<{ tokenId: string; label: string; machineId?: string }> | null {
     if (!rawToken || !rawToken.startsWith("rfn_")) return null;
-    const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
+    const tokenHash = hashToken(rawToken);
     const row = this.db
       .query("SELECT * FROM node_tokens WHERE token_hash = ?")
       .get(tokenHash) as Record<string, unknown> | null;
@@ -204,5 +208,21 @@ export class TokenStore {
       .query("UPDATE node_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")
       .run(nowIso(), id);
     return res.changes > 0;
+  }
+  /** Remembers the token of an agent on a remote node, which can outlive the control plane. */
+  saveSessionToken(sessionId: string, rawToken: string): void {
+    this.db
+      .query("INSERT OR REPLACE INTO session_tokens (session_id, token_hash) VALUES (?, ?)")
+      .run(sessionId, hashToken(rawToken));
+  }
+
+  /** The session that a saved token belongs to. */
+  findTokenSession(rawToken: string): string | null {
+    const row = this.db.query("SELECT session_id FROM session_tokens WHERE token_hash = ?").get(hashToken(rawToken));
+    return (row as { session_id: string } | null)?.session_id ?? null;
+  }
+
+  deleteSessionToken(sessionId: string): void {
+    this.db.query("DELETE FROM session_tokens WHERE session_id = ?").run(sessionId);
   }
 }
