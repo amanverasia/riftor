@@ -9,6 +9,7 @@ import type {
   NodeSessionStartSpec,
   NodeToControlFrame,
 } from "@riftor/contracts";
+import { trimEndMatching } from "@riftor/contracts";
 import { BrowserManager, type BrowserManagerOptions } from "../browser/browserManager.ts";
 import { PiRpcClient } from "./piRpcClient.ts";
 import { buildAgentBaseEnv } from "./sessionEnv.ts";
@@ -169,7 +170,7 @@ export class BoundedNodeFrameQueue {
 
 /** Node WebSocket URL — deliberately token-free (see `nodeWsHeaders`). */
 export function nodeWsUrl(wsBase: string): string {
-  return `${wsBase.replace(/\/+$/, "")}/ws/node`;
+  return `${trimEndMatching(wsBase, /\//)}/ws/node`;
 }
 
 /**
@@ -183,7 +184,7 @@ export function nodeWsHeaders(token: string): Record<string, string> {
 }
 
 function toHttpAndWsUrls(rawUrl: string): { httpUrl: string; wsBase: string } {
-  const clean = rawUrl.trim().replace(/\/+$/, "");
+  const clean = trimEndMatching(rawUrl.trim(), /\//);
   let httpUrl = clean.startsWith("ws://")
     ? `http://${clean.slice(5)}`
     : clean.startsWith("wss://")
@@ -195,7 +196,7 @@ function toHttpAndWsUrls(rawUrl: string): { httpUrl: string; wsBase: string } {
   try {
     const parsed = new URL(httpUrl);
     parsed.searchParams.delete("token");
-    httpUrl = parsed.href.replace(/\/+$/, "");
+    httpUrl = trimEndMatching(parsed.href, /\//);
   } catch {
     // Keep the string form; the socket URL helper only appends `/ws/node`.
   }
@@ -732,7 +733,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         try {
           const frame = JSON.parse(String(ev.data)) as ControlToNodeFrame;
           void handleControlFrame(frame).catch((err) => {
-            console.error(`[riftor-node] Unhandled error processing control frame (${frame.type}):`, err);
+            console.error("[riftor-node] Unhandled error processing control frame:", frame.type, err);
           });
         } catch {
           // ignore malformed control frame

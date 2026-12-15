@@ -12,3 +12,4 @@ export * from "./probeRules.ts";
 export * from "./activity.ts";
 export * from "./browser.ts";
 export * from "./telemetry.ts";
+export * from "./text.ts";

@@ -6,6 +6,11 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- Redacted reports no longer fail when an engagement has captured thousands of
+  different tokens, and a hostile response can no longer stall the server while a
+  report is created.
+- Redaction now also hides a cookie's value if it equals the cookie's name, and the
+  values of names that start with an underscore, such as `_token`.
 - Streaming agent output no longer slows down the rest of Mission Control.
   A token now updates only the transcript or dashboard card that shows it.
 - Mission Control notices a connection that died without closing, for example
