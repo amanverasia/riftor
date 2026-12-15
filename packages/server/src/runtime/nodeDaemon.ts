@@ -26,6 +26,10 @@ export interface NodeDaemonOptions {
   /** Cap on frames buffered for replay while the control plane socket is down. */
   maxQueuedFrames?: number;
   browserManagerOptions?: Partial<BrowserManagerOptions>;
+  /** Called when the connection is lost, can't be restored yet, or is back. */
+  onNotice?: (message: string) => void;
+  /** Called when the node stopped because trying again can't help. Not called by `stop()`. */
+  onStopped?: (reason: string) => void;
 }
 
 export interface NodeDaemonHandle {
@@ -183,6 +187,39 @@ export function nodeWsHeaders(token: string): Record<string, string> {
   return { Authorization: `Bearer ${token}` };
 }
 
+/** Why this node must not connect again, if the control plane closed the connection for good. */
+function finalCloseReason(code: number, reason: string): string | null {
+  if (code === 4001) return "Another node connected with the same join token. Create a separate token for every machine";
+  if (code === 4003) return `The control plane refused this node: ${reason || "Node token revoked"}`;
+  return null;
+}
+
+/** Asks why a connection failed, because a WebSocket only says that it did. */
+async function explainFailedConnection(httpUrl: string, token: string): Promise<{ problem: string; tokenRefused: boolean }> {
+  try {
+    const res = await fetch(`${httpUrl}/ws/node`, {
+      headers: nodeWsHeaders(token),
+      redirect: "manual",
+      signal: AbortSignal.timeout(5_000),
+    });
+    const answer = (await res.text()).trim().slice(0, 200);
+    if (res.status === 401) {
+      return { problem: "The control plane refused the join token. It is wrong, expired or revoked", tokenRefused: true };
+    }
+    const problem = res.status === 403
+      ? `The control plane refused the connection: ${answer}`
+      : res.status === 400
+        ? `The control plane at ${httpUrl} answers, but the WebSocket connection failed. A proxy in between may block it`
+        : `There is no Riftor control plane at ${httpUrl} (HTTP ${res.status})`;
+    return { problem, tokenRefused: false };
+  } catch (error) {
+    return {
+      problem: `No control plane answers at ${httpUrl}: ${error instanceof Error ? error.message : String(error)}`,
+      tokenRefused: false,
+    };
+  }
+}
+
 function toHttpAndWsUrls(rawUrl: string): { httpUrl: string; wsBase: string } {
   const clean = trimEndMatching(rawUrl.trim(), /\//);
   let httpUrl = clean.startsWith("ws://")
@@ -234,6 +271,8 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
   let backoffMs = 1_000;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  let wasConnected = false;
+  let lastProblem: string | null = null;
   const connectedWaiters: Array<{ resolve: (id: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }> = [];
 
   /**
@@ -341,6 +380,9 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         });
       }
       backoffMs = 1_000;
+      if (wasConnected) opts.onNotice?.("Connected again");
+      wasConnected = true;
+      lastProblem = null;
       const pending = connectedWaiters.splice(0, connectedWaiters.length);
       for (const w of pending) {
         clearTimeout(w.timer);
@@ -662,9 +704,9 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
     });
     record.client = client;
     liveSessions.set(spec.sessionId, record);
-    client.start();
 
     try {
+      client.start();
       const state = await client.getState(12_000);
       const modelObj = state?.model as Record<string, unknown> | undefined;
       const modelName =
@@ -695,6 +737,42 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
     }
   }
 
+  function stop() {
+    stopped = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    void browserManager.shutdown();
+    for (const entry of liveSessions.values()) {
+      entry.stopped = true;
+      entry.client.stop();
+    }
+    liveSessions.clear();
+    try {
+      ws?.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+
+  function giveUp(reason: string) {
+    stop();
+    for (const w of connectedWaiters.splice(0, connectedWaiters.length)) {
+      clearTimeout(w.timer);
+      w.reject(new Error(reason));
+    }
+    opts.onStopped?.(reason);
+  }
+
+  async function explainFailedAttempt() {
+    const { problem, tokenRefused } = await explainFailedConnection(httpUrl, opts.token);
+    if (stopped || ws?.readyState === WebSocket.OPEN) return;
+    // Agents may still be working here if it was connected before, so only a first attempt ends here.
+    if (tokenRefused && !wasConnected) return giveUp(problem);
+    if (wasConnected && problem !== lastProblem) opts.onNotice?.(problem);
+    lastProblem = problem;
+  }
+
   function scheduleReconnect() {
     if (stopped) return;
     if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -712,9 +790,11 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         headers: nodeWsHeaders(opts.token),
       } as unknown as string[]);
       ws = sock;
+      let opened = false;
 
       sock.onopen = () => {
         if (ws !== sock) return;
+        opened = true;
         sendNodeFrame({
           type: "node.hello",
           payload: {
@@ -734,6 +814,11 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
           const frame = JSON.parse(String(ev.data)) as ControlToNodeFrame;
           void handleControlFrame(frame).catch((err) => {
             console.error("[riftor-node] Unhandled error processing control frame:", frame.type, err);
+            // Without an answer, the control plane would wait until the request times out.
+            if ("requestId" in frame) {
+              const error = err instanceof Error ? err.message : String(err);
+              sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: false, error });
+            }
           });
         } catch {
           // ignore malformed control frame
@@ -743,16 +828,10 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
       sock.onclose = (ev) => {
         if (ws === sock) ws = null;
         if (stopped) return;
-        if (ev.code === 4003) {
-          // Revoked token — stop reconnecting and fail waiters
-          stopped = true;
-          const pending = connectedWaiters.splice(0, connectedWaiters.length);
-          for (const w of pending) {
-            clearTimeout(w.timer);
-            w.reject(new Error("Node join token was revoked"));
-          }
-          return;
-        }
+        const final = finalCloseReason(ev.code, ev.reason);
+        if (final) return giveUp(final);
+        if (!opened) void explainFailedAttempt();
+        else if (wasConnected) opts.onNotice?.("Connection lost, trying again. Agents on this machine keep running");
         scheduleReconnect();
       };
 
@@ -774,23 +853,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
   }, opts.heartbeatMs ?? 20_000);
 
   return {
-    stop: () => {
-      stopped = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
-      void browserManager.shutdown();
-      for (const entry of liveSessions.values()) {
-        entry.stopped = true;
-        entry.client.stop();
-      }
-      liveSessions.clear();
-      try {
-        ws?.close();
-      } catch {
-        // ignore
-      }
-      ws = null;
-    },
+    stop,
     getMachineId: () => machineId,
     waitConnected: (timeoutMs = 10_000) => {
       if (machineId && ws?.readyState === WebSocket.OPEN) {
@@ -800,7 +863,9 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         const timer = setTimeout(() => {
           const idx = connectedWaiters.findIndex((w) => w.resolve === resolve);
           if (idx >= 0) connectedWaiters.splice(idx, 1);
-          reject(new Error(`Timed out waiting for node connection after ${timeoutMs}ms`));
+          // A host that drops packets hasn't failed any attempt yet.
+          const explained = lastProblem ?? explainFailedConnection(httpUrl, opts.token).then(({ problem }) => problem);
+          void Promise.resolve(explained).then((problem) => reject(new Error(problem)));
         }, timeoutMs);
         connectedWaiters.push({ resolve, reject, timer });
       });

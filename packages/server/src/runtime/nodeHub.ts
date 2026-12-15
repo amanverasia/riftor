@@ -312,14 +312,6 @@ export class NodeHub {
       this.stores.tokens.linkNodeTokenMachine(ws.data.tokenId, machine.id);
 
       const oldWs = this.sockets.get(machine.id);
-      if (oldWs && oldWs !== ws) {
-        try {
-          oldWs.close(4001, "Superseded by reconnect");
-        } catch {
-          // ignore
-        }
-      }
-
       const prevMachineId = ws.data.machineId;
       if (prevMachineId && prevMachineId !== machine.id && this.sockets.get(prevMachineId) === ws) {
         this.sockets.delete(prevMachineId);
@@ -329,6 +321,14 @@ export class NodeHub {
       this.sockets.set(machine.id, ws);
       this.tokenToMachine.set(ws.data.tokenId, machine.id);
       this.armHeartbeatWatchdog(machine.id);
+      // Only now, or closing it would count as a disconnect and mark the machine offline.
+      if (oldWs && oldWs !== ws) {
+        try {
+          oldWs.close(4001, "Superseded by reconnect");
+        } catch {
+          // ignore
+        }
+      }
 
       let extensionBundleSource: string | undefined;
       let extensionHash: string | undefined;
