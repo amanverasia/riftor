@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { BindMode, TailscalePeer, TailscaleStatus } from "@riftor/contracts";
+import { runProcessWithTimeout } from "../runtime/sshTransport.ts";
 
 const TAILSCALE_PATHS = [
   "/opt/homebrew/bin/tailscale",
@@ -98,15 +99,10 @@ export function parseTailscaleStatusOutput(
 
 async function detectServeUrl(bin: string, port: number): Promise<string | undefined> {
   try {
-    const proc = Bun.spawn([bin, "serve", "status", "--json"], {
-      stdout: "pipe",
-      stderr: "pipe",
+    const { stdout, code, timedOut } = await runProcessWithTimeout([bin, "serve", "status", "--json"], {
+      timeoutMs: 5_000,
     });
-    const [stdout, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      proc.exited,
-    ]);
-    if (code !== 0 || !stdout.includes("{")) return undefined;
+    if (timedOut || code !== 0 || !stdout.includes("{")) return undefined;
     const raw = extractJsonObject<{
       Web?: Record<
         string,
@@ -144,12 +140,20 @@ export async function getTailscaleStatus(port: number, bindMode: BindMode): Prom
   }
 
   try {
-    const proc = Bun.spawn([bin, "status", "--json"], { stdout: "pipe", stderr: "pipe" });
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
+    const { stdout, stderr, code, timedOut } = await runProcessWithTimeout([bin, "status", "--json"], {
+      timeoutMs: 5_000,
+    });
+    if (timedOut) {
+      return {
+        installed: true,
+        running: false,
+        backendState: "Error",
+        bindMode,
+        peers: [],
+        reachableUrls: { local: `http://127.0.0.1:${port}` },
+        error: "tailscale status timed out after 5000ms",
+      };
+    }
     if (code !== 0 && !stdout.includes("{")) {
       return {
         installed: true,
@@ -192,13 +196,17 @@ export async function configureTailscaleServe(
     ? ["serve", "--bg", `--https=${httpsPort}`, `http://127.0.0.1:${port}`]
     : ["serve", `--https=${httpsPort}`, "off"];
 
-  const proc = Bun.spawn([bin, ...args], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const { stdout, stderr, code, timedOut } = await runProcessWithTimeout([bin, ...args], {
+    timeoutMs: 10_000,
+  });
   const status = await getTailscaleStatus(port, bindMode);
+  if (timedOut) {
+    return {
+      ok: false,
+      status,
+      error: "tailscale serve timed out after 10000ms",
+    };
+  }
   if (code !== 0) {
     return {
       ok: false,

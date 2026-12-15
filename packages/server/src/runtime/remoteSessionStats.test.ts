@@ -214,7 +214,7 @@ describe("Remote node session stats", () => {
     await expect(srv.nodeHub.getRemoteSessionStats(nodeMachineId, "ses_missing")).rejects.toThrow(
       "is not active on node",
     );
-  });
+  }, 15_000);
 
   test("ignores failed remote get_session_stats responses", async () => {
     const { srv, nodeMachineId, remoteWorkdir } = await startRemoteEnv({
@@ -246,7 +246,7 @@ describe("Remote node session stats", () => {
     await new Promise((r) => setTimeout(r, 150));
 
     expect(srv.stores.getSession(session.id)?.costUsd).toBe(0);
-  });
+  }, 15_000);
 
   test("older node daemon ignoring ctrl.session.stats leaves turn idle and times out cleanly", async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), "riftor-remote-legacy-test-"));

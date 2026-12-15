@@ -47,7 +47,6 @@ class FakeWebSocket {
     this.onmessage?.({ data: JSON.stringify(frame) });
   }
 
-  // biome-ignore lint/suspicious/noExplicitAny: test-only decoded frame access
   frames(): any[] {
     return this.sent.map((raw) => JSON.parse(raw));
   }

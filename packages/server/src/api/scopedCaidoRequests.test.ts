@@ -158,6 +158,8 @@ describe("Caido proxy history requires an unscoped principal (#202)", () => {
 
   test("engagement-scoped and session tokens get 403 without hitting Caido", async () => {
     const callsBefore = caidoCallCount;
+    const evidenceABefore = srv.stores.listEvidence(engAId).length;
+    const evidenceBBefore = srv.stores.listEvidence(engBId).length;
     for (const token of [scopedAdminToken, scopedOperatorToken, scopedViewerToken, sessionToken]) {
       const listRes = await call(token, "GET", "/api/caido/requests");
       expect({ endpoint: "list", status: listRes.status }).toEqual({ endpoint: "list", status: 403 });
@@ -169,8 +171,8 @@ describe("Caido proxy history requires an unscoped principal (#202)", () => {
       expect({ endpoint: "attach", status: attachRes.status }).toEqual({ endpoint: "attach", status: 403 });
     }
     expect(caidoCallCount).toBe(callsBefore);
-    expect(srv.stores.listEvidence(engAId)).toHaveLength(0);
-    expect(srv.stores.listEvidence(engBId)).toHaveLength(0);
+    expect(srv.stores.listEvidence(engAId)).toHaveLength(evidenceABefore);
+    expect(srv.stores.listEvidence(engBId)).toHaveLength(evidenceBBefore);
   });
 
   test("unscoped master and operator tokens retain full Caido history access and attach", async () => {

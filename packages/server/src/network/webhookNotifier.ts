@@ -117,7 +117,21 @@ export interface ResolvedWebhookConfig {
   cooldownSec: number;
 }
 
+function addBoundedSet(set: Set<string>, value: string, maxSize: number): void {
+  if (set.has(value)) {
+    set.delete(value);
+  } else if (set.size >= maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(value);
+}
+
 export class WebhookNotifier {
+  private static readonly MAX_SEEN_FINDINGS = 10_000;
+  private static readonly MAX_LAST_SENT_AT = 2_000;
+  private static readonly MAX_BUDGET_ALERTED = 1_000;
+
   private readonly seenFindings = new Set<string>();
   private readonly machineStatuses = new Map<string, MachineStatus>();
   private readonly budgetAlerted = new Set<string>();
@@ -132,7 +146,7 @@ export class WebhookNotifier {
   ) {
     for (const eng of stores.listEngagements()) {
       for (const f of stores.listFindings(eng.id)) {
-        this.seenFindings.add(f.id);
+        addBoundedSet(this.seenFindings, f.id, WebhookNotifier.MAX_SEEN_FINDINGS);
       }
     }
     for (const m of stores.listMachines()) {
@@ -142,6 +156,21 @@ export class WebhookNotifier {
 
   observe(event: ServerWsEvent): void {
     try {
+      if (event.type === "engagement.deleted") {
+        const prefix = `${event.engagementId}:`;
+        for (const k of this.budgetAlerted) {
+          if (k.startsWith(prefix)) this.budgetAlerted.delete(k);
+        }
+        for (const k of this.lastSentAt.keys()) {
+          if (k.startsWith(prefix)) this.lastSentAt.delete(k);
+        }
+        return;
+      }
+
+      if (event.type === "finding.deleted") {
+        this.seenFindings.delete(event.findingId);
+        return;
+      }
       if (event.type === "approval.created") {
         const apr = event.approval;
         const eng = this.stores.getEngagement(apr.engagementId);
@@ -161,7 +190,7 @@ export class WebhookNotifier {
       if (event.type === "finding.upserted") {
         const f = event.finding;
         if (this.seenFindings.has(f.id)) return;
-        this.seenFindings.add(f.id);
+        addBoundedSet(this.seenFindings, f.id, WebhookNotifier.MAX_SEEN_FINDINGS);
         if (f.severity !== "critical" && f.severity !== "high") return;
         const eng = this.stores.getEngagement(f.engagementId);
         this.enqueue({
@@ -206,7 +235,7 @@ export class WebhookNotifier {
           return;
         }
         if (this.budgetAlerted.has(key)) return;
-        this.budgetAlerted.add(key);
+        addBoundedSet(this.budgetAlerted, key, WebhookNotifier.MAX_BUDGET_ALERTED);
         this.enqueue({
           event: "budget.exceeded",
           severity: "critical",
@@ -291,9 +320,23 @@ export class WebhookNotifier {
     if (alert.event !== "test" && resolved.cooldownSec > 0) {
       const key = `${alert.engagementId ?? "global"}:${alert.event}`;
       const now = this.nowMs();
+      const cooldownMs = resolved.cooldownSec * 1000;
       const last = this.lastSentAt.get(key);
-      if (last !== undefined && now - last < resolved.cooldownSec * 1000) {
+      if (last !== undefined && now - last < cooldownMs) {
         return;
+      }
+      if (this.lastSentAt.has(key)) {
+        this.lastSentAt.delete(key);
+      } else if (this.lastSentAt.size >= WebhookNotifier.MAX_LAST_SENT_AT) {
+        for (const [k, ts] of this.lastSentAt) {
+          if (now - ts >= cooldownMs) this.lastSentAt.delete(k);
+          if (this.lastSentAt.size < WebhookNotifier.MAX_LAST_SENT_AT) break;
+        }
+        while (this.lastSentAt.size >= WebhookNotifier.MAX_LAST_SENT_AT) {
+          const oldest = this.lastSentAt.keys().next().value;
+          if (oldest === undefined) break;
+          this.lastSentAt.delete(oldest);
+        }
       }
       this.lastSentAt.set(key, now);
     }

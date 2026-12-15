@@ -102,7 +102,7 @@ async function runQuickProbe(
     const timeoutPromise = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => {
         try {
-          proc.kill();
+          proc.kill("SIGKILL");
         } catch {
           // ignore
         }
@@ -110,8 +110,8 @@ async function runQuickProbe(
       }, timeoutMs);
     });
     const exitedPromise = Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
+      new Response(proc.stdout).text().catch(() => ""),
+      new Response(proc.stderr).text().catch(() => ""),
       proc.exited,
     ]).then(([stdout, stderr, code]) => ({
       code,
@@ -122,6 +122,7 @@ async function runQuickProbe(
     const res = await Promise.race([exitedPromise, timeoutPromise]);
     if (timer) clearTimeout(timer);
     if (res === "timeout") {
+      void proc.exited.catch(() => {});
       return { code: null, out: "", timedOut: true };
     }
     return res;
@@ -132,6 +133,43 @@ async function runQuickProbe(
       timedOut: false,
     };
   }
+}
+
+export async function runProcessWithTimeout(
+  cmd: string[],
+  opts: { timeoutMs: number; stdin?: Uint8Array | Buffer },
+): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
+  const proc = Bun.spawn(cmd, {
+    stdout: "pipe",
+    stderr: "pipe",
+    ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+  });
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // ignore if already exited
+      }
+      resolve("timeout");
+    }, opts.timeoutMs);
+  });
+  const donePromise = Promise.all([
+    new Response(proc.stdout).text().catch(() => ""),
+    new Response(proc.stderr).text().catch(() => ""),
+    proc.exited,
+  ]).then(([stdout, stderr, code]) => ({ stdout, stderr, code }));
+
+  const raced = await Promise.race([donePromise, timeoutPromise]);
+  if (timer) clearTimeout(timer);
+  if (raced === "timeout" || timedOut) {
+    void proc.exited.catch(() => {});
+    return { stdout: "", stderr: "", code: null, timedOut: true };
+  }
+  return { ...raced, timedOut: false };
 }
 
 async function verifyLocalTool(
@@ -395,7 +433,10 @@ export function parseRemoteProbeOutput(stdout: string, fallbackHostname: string)
   };
 }
 
-export async function probeSshMachine(machine: Machine): Promise<{
+export async function probeSshMachine(
+  machine: Machine,
+  timeoutMs = 15_000,
+): Promise<{
   online: boolean;
   capabilities: MachineCapabilities;
   error?: string;
@@ -407,15 +448,18 @@ export async function probeSshMachine(machine: Machine): Promise<{
       error: "Missing sshTarget",
     };
   }
-  const proc = Bun.spawn(
+  const { stdout, stderr, code, timedOut } = await runProcessWithTimeout(
     ["ssh", "-T", ...baseSshArgs(machine), machine.sshTarget, buildRemoteProbeCommand()],
-    { stdout: "pipe", stderr: "pipe" },
+    { timeoutMs },
   );
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+
+  if (timedOut) {
+    return {
+      online: false,
+      capabilities: machine.capabilities,
+      error: `SSH probe timed out after ${timeoutMs}ms`,
+    };
+  }
 
   if (code !== 0) {
     return {
@@ -439,11 +483,12 @@ export async function probeSshMachine(machine: Machine): Promise<{
 export async function stageExtensionToSshMachine(
   machine: Machine,
   extensionBundlePath: string,
+  timeoutMs = 15_000,
 ): Promise<string> {
   if (!machine.sshTarget) throw new Error("Missing sshTarget");
   const bytes = await readFile(extensionBundlePath);
   const remotePath = "~/.riftor/runtime/riftor-extension.mjs";
-  const proc = Bun.spawn(
+  const { stderr, code, timedOut } = await runProcessWithTimeout(
     [
       "ssh",
       ...baseSshArgs(machine),
@@ -452,12 +497,11 @@ export async function stageExtensionToSshMachine(
       "-c",
       `mkdir -p ~/.riftor/runtime && cat > ${remotePath}`,
     ],
-    { stdin: bytes, stdout: "pipe", stderr: "pipe" },
+    { timeoutMs, stdin: bytes },
   );
-  const [stderr, code] = await Promise.all([
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  if (timedOut) {
+    throw new Error(`Staging extension to ${machine.sshTarget} timed out after ${timeoutMs}ms`);
+  }
   if (code !== 0) {
     throw new Error(`Failed to stage extension to ${machine.sshTarget}: ${stderr.trim() || code}`);
   }

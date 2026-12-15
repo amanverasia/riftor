@@ -251,7 +251,7 @@ describe("Scope Addition Validation & Remote Session Env Isolation", () => {
     expect(spec.env.RIFTOR_NOISE_PROFILE).toBe("balanced");
     expect(spec.env.RIFTOR_NONCE).toBeTruthy();
 
-    expect(Object.prototype.hasOwnProperty.call(spec.env, "HOME")).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(spec.env, "PATH")).toBe(false);
+    expect(Object.hasOwn(spec.env, "HOME")).toBe(false);
+    expect(Object.hasOwn(spec.env, "PATH")).toBe(false);
   });
 });

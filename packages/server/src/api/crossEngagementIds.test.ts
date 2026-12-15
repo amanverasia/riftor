@@ -76,6 +76,7 @@ describe("Cross-engagement ID trust", () => {
     });
 
   test("evidence POST rejects foreign findingId/assetId and leaves the foreign finding untouched", async () => {
+    const evidenceBefore = srv.stores.listEvidence(engA).length;
     const before = JSON.stringify(srv.stores.getFinding(findingB, engB));
     const res = await api(`/api/engagements/${engA}/evidence`, sessionAToken, {
       kind: "command_output",
@@ -90,7 +91,7 @@ describe("Cross-engagement ID trust", () => {
     });
     expect(res2.status).toBe(404);
     expect(JSON.stringify(srv.stores.getFinding(findingB, engB))).toBe(before);
-    expect(srv.stores.listEvidence(engA).length).toBe(0);
+    expect(srv.stores.listEvidence(engA).length).toBe(evidenceBefore);
 
     const { finding } = srv.stores.addFinding(engA, {
       title: "Session A finding",

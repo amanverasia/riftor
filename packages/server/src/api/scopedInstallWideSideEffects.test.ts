@@ -26,6 +26,7 @@ describe("engagement-scoped principals cannot trigger install-wide side effects 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "riftor-scoped-install-wide-195-test-"));
     srv = await startRiftorServer({ dataDir: dir, host: "127.0.0.1", port: 0, authToken: masterToken, telemetry: false });
+    await srv.localProbePromise;
     const engA = srv.stores.createEngagement({
       name: "Scoped install-wide engagement A",
       scope: { target: "https://a.example.test", inScope: ["a.example.test"], outOfScope: [], mode: "strict" },

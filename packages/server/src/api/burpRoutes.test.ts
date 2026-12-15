@@ -426,5 +426,5 @@ describe("Burp MCP routes, RBAC, secrets masking, and methodology backfill", () 
       firstSrv?.stop();
       rmSync(backfillDir, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });

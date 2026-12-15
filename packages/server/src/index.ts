@@ -1,3 +1,4 @@
+import { hostname as osHostname } from "node:os";
 import { isTailscaleOrLoopbackIp, type BindMode } from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler } from "./api/routes.ts";
@@ -65,6 +66,7 @@ export interface RiftorServerHandle {
   caido: CaidoClient;
   burp: BurpMcpClient;
   telemetry: TelemetrySender | null;
+  localProbePromise: Promise<void>;
   stop: () => void;
 }
 
@@ -98,8 +100,17 @@ export async function startRiftorServer(
   );
   wsHub.addListener((event) => activityRecorder.observe(event));
 
-  const localCaps = await probeLocalMachine();
-  stores.upsertLocalMachine(localCaps);
+  if (!stores.listMachines().some((m) => m.kind === "local")) {
+    stores.upsertLocalMachine({
+      hostname: osHostname(),
+      os: `${process.platform}/${process.arch}`,
+      isKali: false,
+      providers: {},
+      tools: [],
+      wordlists: [],
+      caidoDetected: false,
+    });
+  }
 
   const secrets = loadSecrets(config.dataDir);
   const caido = new CaidoClient({
@@ -272,6 +283,28 @@ export async function startRiftorServer(
   config.port = boundPort;
   sessionManager.setServerPort(boundPort);
 
+  let stopped = false;
+  const localBeforeProbe = stores.listMachines().find((m) => m.kind === "local");
+  const initialLocalUpdatedAt = localBeforeProbe?.updatedAt;
+  const initialLocalCapsJson = localBeforeProbe ? JSON.stringify(localBeforeProbe.capabilities) : null;
+  const localProbePromise = probeLocalMachine()
+    .then((localCaps) => {
+      if (stopped) return;
+      const currentLocal = stores.listMachines().find((m) => m.kind === "local");
+      if (
+        currentLocal &&
+        (currentLocal.updatedAt !== initialLocalUpdatedAt ||
+          JSON.stringify(currentLocal.capabilities) !== initialLocalCapsJson)
+      ) {
+        return;
+      }
+      const machine = stores.upsertLocalMachine(localCaps);
+      wsHub.broadcast({ type: "machine.updated", machine });
+    })
+    .catch(() => {
+      // Non-fatal: operator can re-probe from Node Fleet.
+    });
+
   // Periodically close UI sockets whose access token has since expired.
   const wsExpiryTimer = setInterval(() => wsHub.closeExpired(), 60_000);
   wsExpiryTimer.unref();
@@ -285,6 +318,7 @@ export async function startRiftorServer(
   telemetry?.start();
 
   const stop = () => {
+    stopped = true;
     clearInterval(wsExpiryTimer);
     telemetry?.stop();
     void browserHub.shutdown();
@@ -308,6 +342,7 @@ export async function startRiftorServer(
     caido,
     burp,
     telemetry,
+    localProbePromise,
     stop,
   };
 }
