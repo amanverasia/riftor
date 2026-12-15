@@ -201,7 +201,8 @@ export function createHttpHandler(deps: RouteDeps) {
       }));
     }
     response.headers.set("X-Request-Id", requestId);
-    return await compressResponse(req, response);
+    // Reading the body can still fail, for example for a file that was just deleted.
+    return await compressResponse(req, response).catch((error: unknown) => internalError(req, requestId, error));
   };
 
   async function dispatch(req: Request): Promise<Response> {

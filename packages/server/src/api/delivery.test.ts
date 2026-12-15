@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
@@ -75,6 +75,20 @@ describe("response delivery (#158)", () => {
     expect(await cacheControl("/some/deep/link")).toBe("no-cache");
     expect(await cacheControl("/api/engagements")).toBe("no-store");
     expect(await cacheControl("/assets/index-a1b2c3.js?token=fixture")).toBe("no-store");
+  });
+
+  test("a file that can't be read is reported like any other failure, without its path", async () => {
+    mkdirSync(join(srv.config.webDistPath, "assets/unreadable-a1b2c3.js"), { recursive: true });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { res, body } = await get("/assets/unreadable-a1b2c3.js", { "Accept-Encoding": "gzip" });
+      expect(res.status).toBe(500);
+      expect(JSON.parse(body.toString())).toEqual({ error: "Internal server error", requestId: res.headers.get("X-Request-Id") });
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(String(log.mock.calls[0]?.[0])).not.toContain("unreadable");
+    } finally {
+      log.mockRestore();
+    }
   });
 
   test("a file from another version is missing, not a page stored under its name", async () => {
