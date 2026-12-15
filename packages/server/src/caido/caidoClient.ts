@@ -61,15 +61,16 @@ export class CaidoClient {
       throw new ExpectedError(`Can't reach Caido: ${error instanceof Error ? error.message : String(error)}`, 502);
     });
 
-    if (!res.ok) {
-      throw new ExpectedError(`Caido GraphQL HTTP ${res.status}`, 502);
+    if (res.status === 401 || res.status === 403) {
+      throw new ExpectedError(`Caido refused the token (HTTP ${res.status})`, 502);
     }
-    // Another program at this address may answer with something else than JSON.
+    if (!res.ok) throw new ExpectedError(`Caido GraphQL HTTP ${res.status}`, 502);
     const json = (await res.json().catch(() => null)) as { data?: T; errors?: Array<{ message: string }> } | null;
-    if (json?.errors?.length) {
+    if (!json) throw new ExpectedError(`Something else than Caido answers at ${this.config.url}`, 502);
+    if (json.errors?.length) {
       throw new ExpectedError(json.errors.map((e) => e.message).join("; "), 502);
     }
-    if (!json?.data) throw new ExpectedError("Empty Caido GraphQL response", 502);
+    if (!json.data) throw new ExpectedError("Empty Caido GraphQL response", 502);
     return json.data;
   }
 
