@@ -5,6 +5,10 @@ description: A scope-checked headless Chromium for agents, with live mirroring a
 
 The Riftor Browser gives agents a real browser for single-page apps and authenticated flows. The agent uses it through the `riftor_browser` tool, and you watch and take over from the **Browser** view in Mission Control.
 
+When the viewport has keyboard focus, `Tab` and `Shift+Tab` move to the next
+or previous control in Mission Control. `Escape` returns focus to the mirror
+controls. These keys stay local.
+
 ## What it does
 
 - Runs headless Chromium on the machine where the session runs, in browser contexts that belong to an engagement.

@@ -6,6 +6,9 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- Mission Control keeps keyboard focus in the top dialog, labels the engagement
+  selector and announces transcript updates to screen readers. `Tab`, `Shift+Tab`
+  and `Escape` now leave the browser viewport.
 - Mission Control removes rejected tokens and hides private views after sign-out
   or a change of identity in another tab. Connection failures no longer retry
   indefinitely after a rejected sign-in.

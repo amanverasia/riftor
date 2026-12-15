@@ -116,6 +116,13 @@ test.describe("Riftor v1.3 E2E smoke suite", () => {
     expect(markdownText).not.toContain(FAKE_COOKIE);
     expect(markdownText).not.toContain(FAKE_POC_PATH);
 
+    const redactionToggle = dialog.getByRole("button", { name: "Show unredacted" });
+    await redactionToggle.click();
+    await dialog.getByRole("button", { name: "Cancel" }).focus();
+    await page.keyboard.press("Escape");
+    await expect(redactionToggle).toBeFocused();
+    await expect(dialog.getByRole("button", { name: "Confirm unredacted preview" })).toHaveCount(0);
+
     await dialog.getByRole("button", { name: "HTML", exact: true }).click();
     const iframe = dialog.locator('iframe[title="HTML report preview"]');
     await expect(iframe).toBeVisible();
@@ -136,6 +143,7 @@ test.describe("Riftor v1.3 E2E smoke suite", () => {
 
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
+    await expect(page.getByRole("button", { name: "Export report" })).toBeFocused();
 
     const evRes = await page.request.get(`${server.url}/api/engagements/${server.engagementId}/evidence`, {
       headers: { Authorization: `Bearer ${server.operatorToken}` },
@@ -282,7 +290,7 @@ test.describe("Riftor v1.3 E2E smoke suite", () => {
     await expect(page.getByText("Viewer · read-only").first()).toBeVisible();
 
     await expect(page.locator('button[title="New Engagement"]')).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Edit or delete engagement" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Edit (or delete )?engagement$/i })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Edit / Manage" })).toHaveCount(0);
 
     await page.locator("aside nav").getByRole("button", { name: /Findings/ }).click();
@@ -316,7 +324,7 @@ test.describe("Riftor v1.3 E2E smoke suite", () => {
 
       await mobilePage.getByRole("button", { name: "Open navigation menu" }).click();
       await expect(mobilePage.locator('button[title="New Engagement"]')).toHaveCount(0);
-      await expect(mobilePage.getByRole("button", { name: "Edit or delete engagement" })).toHaveCount(0);
+      await expect(mobilePage.getByRole("button", { name: /^Edit (or delete )?engagement$/i })).toHaveCount(0);
       await mobilePage.locator("aside nav").getByRole("button", { name: /Findings/ }).click();
       await expect(mobilePage.getByText("Viewer · read-only").first()).toBeVisible();
       await expect(mobilePage.getByRole("button", { name: /Add Finding/i })).toHaveCount(0);

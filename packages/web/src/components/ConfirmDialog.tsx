@@ -1,6 +1,6 @@
-import { useId, useRef, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
-import { useModalFocus } from "../lib/useModalFocus.ts";
+import { Modal } from "./Modal.tsx";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -34,30 +34,20 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const messageId = useId();
   const errorId = useId();
 
-  useModalFocus(open, panelRef, busy ? undefined : onCancel);
-
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !busy) onCancel();
-      }}
+    <Modal
+      aria-labelledby={titleId}
+      aria-describedby={error ? `${messageId} ${errorId}` : messageId}
+      dismissOnBackdrop
+      onDismiss={busy ? undefined : onCancel}
     >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={error ? `${messageId} ${errorId}` : messageId}
-        className="w-full max-w-sm min-w-0 space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl"
-      >
+      <div className="w-full max-w-sm min-w-0 space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl">
         <div className="flex min-w-0 items-start gap-2.5">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
           <div className="min-w-0">
@@ -99,6 +89,6 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

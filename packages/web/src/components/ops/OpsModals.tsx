@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type {
   AgentRole,
   AgentSession,
@@ -9,7 +9,7 @@ import type {
 } from "@riftor/contracts";
 import { Sparkles } from "lucide-react";
 import { apiFetch } from "../../api.ts";
-import { useModalFocus } from "../../lib/useModalFocus.ts";
+import { Modal } from "../Modal.tsx";
 import { THINKING_LEVELS, type ScanType } from "./types.ts";
 
 interface OpsModalsProps {
@@ -47,11 +47,6 @@ export function OpsModals({
   onSessionCreated,
   onSelectSession,
 }: OpsModalsProps) {
-  const newSessionRef = useRef<HTMLFormElement>(null);
-  const scanModalRef = useRef<HTMLFormElement>(null);
-  useModalFocus(showNewSession && !readOnly, newSessionRef, onCloseNewSession);
-  useModalFocus(showScanModal && !readOnly, scanModalRef, onCloseScanModal);
-
   const [machineModels, setMachineModels] = useState<AvailableModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
 
@@ -169,12 +164,8 @@ export function OpsModals({
   return (
     <>
       {!readOnly && showNewSession && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+        <Modal aria-labelledby="new-session-title" onDismiss={onCloseNewSession}>
           <form
-            ref={newSessionRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="new-session-title"
             onSubmit={handleCreateSession}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
@@ -315,16 +306,12 @@ export function OpsModals({
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
 
       {!readOnly && showScanModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+        <Modal aria-labelledby="scan-modal-title" onDismiss={onCloseScanModal}>
           <form
-            ref={scanModalRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="scan-modal-title"
             onSubmit={handleLaunchScan}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
@@ -443,7 +430,7 @@ export function OpsModals({
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
     </>
   );

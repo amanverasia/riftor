@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ApprovalRequest } from "@riftor/contracts";
 import { AlertTriangle, Check, Clock, Globe, ShieldAlert, X } from "lucide-react";
 import { apiFetch } from "../api.ts";
@@ -9,7 +9,7 @@ import {
   prunePendingResolveErrors,
 } from "../lib/approvalDrawerState.ts";
 import { formatElapsed } from "../lib/attentionQueue.ts";
-import { useModalFocus } from "../lib/useModalFocus.ts";
+import { Modal } from "./Modal.tsx";
 
 interface Props {
   approvals: ApprovalRequest[];
@@ -37,8 +37,6 @@ export function ApprovalDrawer({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [resolveErrors, setResolveErrors] = useState<Record<string, string>>({});
   const [drawerNotices, setDrawerNotices] = useState<ApprovalResolveFailureNotice[]>([]);
-  const panelRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open, panelRef);
 
   useEffect(() => {
     const pendingIds = new Set(approvals.filter((a) => a.status === "pending").map((a) => a.id));
@@ -50,15 +48,6 @@ export function ApprovalDrawer({
       setDrawerNotices((prev) => (prev.length === 0 ? prev : []));
     }
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -127,19 +116,8 @@ export function ApprovalDrawer({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="approval-drawer-title"
-        className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-2xl"
-      >
+    <Modal aria-labelledby="approval-drawer-title" placement="right" dismissOnBackdrop onDismiss={onClose}>
+      <div className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-2xl">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-warn" />
@@ -349,6 +327,6 @@ export function ApprovalDrawer({
           )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

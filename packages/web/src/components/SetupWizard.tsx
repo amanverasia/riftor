@@ -12,7 +12,7 @@ import type {
 import { ArrowLeft, ArrowRight, ClipboardPaste, Loader2, RefreshCw, Rocket, X, Zap } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import { formatMachineStatusLabel } from "../lib/attentionQueue.ts";
-import { useModalFocus } from "../lib/useModalFocus.ts";
+import { Modal } from "./Modal.tsx";
 import {
   AUTH_TEXT,
   buildEngagementPayload,
@@ -96,12 +96,7 @@ export function SetupWizard({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const dialogRef = useRef<HTMLDivElement>(null);
   const checkSeq = useRef(0);
-
-  useModalFocus(true, dialogRef, () => {
-    if (!submitting) onClose();
-  });
 
   async function runReadiness(id: string, refresh = false) {
     const seq = ++checkSeq.current;
@@ -215,14 +210,8 @@ export function SetupWizard({
   const inputCls = "mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-xs sm:p-4">
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="setup-wizard-title"
-        className="flex max-h-full w-full max-w-2xl min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl"
-      >
+    <Modal aria-labelledby="setup-wizard-title" onDismiss={submitting ? undefined : onClose}>
+      <div className="flex max-h-full w-full max-w-2xl min-w-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0">
             <h3 id="setup-wizard-title" className="text-sm font-bold text-ink">
@@ -643,6 +632,6 @@ export function SetupWizard({
           </div>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

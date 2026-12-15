@@ -134,6 +134,7 @@ export function BrowserView({
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const viewportCanvasRef = useRef<HTMLDivElement>(null);
+  const mirrorToggleRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (eligibleMachines.length === 0) return;
@@ -333,7 +334,13 @@ export function BrowserView({
   async function handleCanvasKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (readOnly || !activeContext) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "Enter" || e.key === "Tab" || e.key === "Backspace" || e.key === "Escape" || e.key.startsWith("Arrow")) {
+    // Keep navigation keys local, including Shift+Tab.
+    if (e.key === "Tab") return;
+    if (e.key === "Escape") {
+      mirrorToggleRef.current?.focus();
+      return;
+    }
+    if (e.key === "Enter" || e.key === "Backspace" || e.key.startsWith("Arrow")) {
       e.preventDefault();
       await sendInput({ type: "key", key: e.key });
       return;
@@ -865,6 +872,7 @@ export function BrowserView({
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
+                    ref={mirrorToggleRef}
                     type="button"
                     onClick={() => setMirrorPaused((v) => !v)}
                     className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover hover:text-ink"
@@ -969,8 +977,10 @@ export function BrowserView({
               {/* Live Viewport Canvas */}
               <div
                 ref={viewportCanvasRef}
+                role="group"
                 tabIndex={readOnly ? -1 : 0}
                 aria-label={readOnly ? "Live browser viewport mirror" : "Interactive browser viewport"}
+                aria-describedby={readOnly ? undefined : "viewport-keyboard-help"}
                 onClick={!readOnly ? (e) => void handleCanvasClick(e) : undefined}
                 onKeyDown={!readOnly ? (e) => void handleCanvasKeyDown(e) : undefined}
                 onWheel={!readOnly ? (e) => void handleCanvasWheel(e) : undefined}
@@ -991,6 +1001,11 @@ export function BrowserView({
                   </div>
                 )}
               </div>
+              {!readOnly && (
+                <p id="viewport-keyboard-help" className="text-[11px] text-ink-muted">
+                  Tab or Shift+Tab leaves the viewport. Escape returns to the mirror controls.
+                </p>
+              )}
 
               {/* Accessible Keyboard Input Bar (Operators / Admins Only) */}
               {!readOnly && (
