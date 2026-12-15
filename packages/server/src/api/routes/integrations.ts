@@ -1,0 +1,153 @@
+import { evaluateScopeHost, isInfraHost, isPrivateOrRestrictedHost, normalizeHost } from "@riftor/contracts";
+import { burpToolRequiresDestination, inspectBurpCallArguments } from "../../burp/burpMcpClient.ts";
+import { buildCurlFromCaido } from "../../caido/caidoClient.ts";
+import { saveSecrets } from "../../config.ts";
+import { redactForViewer } from "../../security/viewerRedaction.ts";
+import { errJson, json, readJsonBody } from "../http.ts";
+import type { RouteContext } from "./context.ts";
+
+function extractHostForScope(target: string): string {
+  const trimmed = target.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("://")) {
+    try {
+      return normalizeHost(new URL(trimmed).hostname);
+    } catch {
+      return normalizeHost(trimmed);
+    }
+  }
+  if (trimmed.includes("::") && !trimmed.startsWith("[")) {
+    return normalizeHost(`[${trimmed}]`);
+  }
+  return normalizeHost(trimmed);
+}
+
+/** Burp and Caido. */
+export async function integrationRoutes(ctx: RouteContext): Promise<Response | null> {
+  const { req, url, path, method, principal, sessionCtx, config, stores, wsHub, caido, burp } = ctx;
+
+  if ((path === "/api/burp/status" || path === "/api/agent/burp/status") && method === "GET") {
+    return json(await burp.getStatus());
+  }
+  if ((path === "/api/burp/tools" || path === "/api/agent/burp/tools") && method === "GET") {
+    try {
+      return json({ tools: await burp.listTools() });
+    } catch (error) {
+      return errJson(error instanceof Error ? error.message : String(error), 502);
+    }
+  }
+  if ((path === "/api/burp/call" || path === "/api/agent/burp/call") && method === "POST") {
+    if (principal?.role === "viewer") {
+      return errJson("Forbidden: viewer token is read-only", 403);
+    }
+    const body = await readJsonBody<{ name?: string; arguments?: Record<string, unknown>; engagementId?: string }>(req);
+    if (!body.name) return errJson("name is required");
+    if (
+      body.arguments !== undefined &&
+      (!body.arguments || typeof body.arguments !== "object" || Array.isArray(body.arguments))
+    ) {
+      return errJson("arguments must be a JSON object");
+    }
+    const args = body.arguments ?? {};
+    const requestedEngId =
+      typeof body.engagementId === "string" && body.engagementId.trim() ? body.engagementId.trim() : undefined;
+    const pinnedEngagementId = sessionCtx?.engagementId || principal?.engagementId;
+    if (pinnedEngagementId && requestedEngId && requestedEngId !== pinnedEngagementId) {
+      return errJson("Forbidden: token restricted to another engagement", 403);
+    }
+    const burpEngagementId = pinnedEngagementId || requestedEngId;
+    const engagement = burpEngagementId ? stores.getEngagement(burpEngagementId) : null;
+    if (burpEngagementId && !engagement) {
+      return errJson("Engagement not found", 404);
+    }
+    const scope = engagement?.scope;
+    const { targets, hasDestination, hasMalformedDestination } = inspectBurpCallArguments(args);
+    if (burpToolRequiresDestination(body.name) && (!hasDestination || hasMalformedDestination)) {
+      return errJson("Blocked Burp call: arguments must identify a clear network destination", 403);
+    }
+    if (scope) {
+      for (const target of targets) {
+        const host = extractHostForScope(target);
+        if (!host || isInfraHost(host)) continue;
+        const verdict = evaluateScopeHost(host, scope);
+        if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
+          return errJson(`Blocked Burp call: ${verdict.message}`, 403);
+        }
+        if (verdict.verdict !== "in_scope" && isPrivateOrRestrictedHost(host)) {
+          return errJson(
+            `Blocked Burp call: private/loopback/metadata host "${host}" is not explicitly in-scope`,
+            403,
+          );
+        }
+      }
+    }
+    try {
+      return json({ result: await burp.callTool(body.name, args) });
+    } catch (error) {
+      return errJson(error instanceof Error ? error.message : String(error), 502);
+    }
+  }
+
+  if (path === "/api/caido/status" && method === "GET") {
+    return json(await caido.getStatus());
+  }
+  if (path === "/api/caido/config" && method === "PUT") {
+    const body = await readJsonBody<{ url?: string; token?: string }>(req);
+    const updated = saveSecrets(config.dataDir, {
+      ...(body.url !== undefined ? { caidoUrl: body.url } : {}),
+      ...(body.token !== undefined ? { caidoToken: body.token } : {}),
+    });
+    caido.setConfig({ url: updated.caidoUrl || "http://127.0.0.1:8080", token: updated.caidoToken });
+    return json({ status: await caido.getStatus() });
+  }
+  if (path === "/api/caido/requests" && method === "GET") {
+    if (!principal || principal.engagementId) {
+      return errJson("Forbidden: Caido proxy history requires an unscoped token", 403);
+    }
+    const filter = url.searchParams.get("filter") || "";
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 30)));
+    const requests = await caido.listRequests(filter, limit);
+    return json(redactForViewer(principal, { requests }));
+  }
+  const caidoReqMatch = path.match(/^\/api\/caido\/requests\/([^/]+)(?:\/(.*))?$/);
+  if (caidoReqMatch) {
+    if (!principal || principal.engagementId) {
+      return errJson("Forbidden: Caido proxy history requires an unscoped token", 403);
+    }
+    const reqId = decodeURIComponent(caidoReqMatch[1]!);
+    const sub = caidoReqMatch[2] || "";
+    const detail = await caido.getRequest(reqId);
+    if (!detail) return errJson("Caido request not found", 404);
+    if (sub === "" && method === "GET") {
+      return json(redactForViewer(principal, { request: detail, curl: buildCurlFromCaido(detail) }));
+    }
+    if (sub === "attach" && method === "POST") {
+      const body = await readJsonBody<{ engagementId?: string; findingId?: string; title?: string }>(req);
+      if (!body.engagementId) return errJson("engagementId required");
+      const scopedEng = sessionCtx?.engagementId ?? principal?.engagementId;
+      if (scopedEng && body.engagementId !== scopedEng) {
+        return errJson("Forbidden: token restricted to another engagement", 403);
+      }
+      if (!stores.getEngagement(body.engagementId)) return errJson("Engagement not found", 404);
+      if (body.findingId && !stores.getFinding(body.findingId, body.engagementId)) {
+        return errJson("Finding not found in this engagement", 404);
+      }
+      const evidence = stores.addEvidence(body.engagementId, {
+        findingId: body.findingId,
+        kind: "caido_request",
+        title: body.title || `${detail.method} ${detail.host}${detail.path}`,
+        caidoRequestId: detail.id,
+        rawRequest: detail.rawRequest,
+        rawResponse: detail.rawResponse,
+        curlCommand: buildCurlFromCaido(detail),
+        source: "caido",
+        createdBySessionId: sessionCtx?.sessionId,
+        machineId: sessionCtx?.machineId,
+      });
+      wsHub.broadcast({ type: "evidence.created", evidence });
+      return json({ evidence }, 201);
+    }
+  }
+
+  return null;
+}
