@@ -4,7 +4,7 @@ import { Activity, Archive, Bell, ChevronDown, ChevronRight, Download, Key, Moni
 import { apiFetch } from "../api.ts";
 import type { ThemeMode } from "../theme.ts";
 import { CaidoView } from "./CaidoView.tsx";
-import { TelemetrySettingsSection } from "./TelemetrySettings.tsx";
+import { TelemetrySettingsSection, type TelemetrySettings } from "./TelemetrySettings.tsx";
 
 interface Props {
   engagement: Engagement | null;
@@ -15,6 +15,7 @@ interface Props {
   canAccessCaido?: boolean;
   /** Viewer tokens: hide controls that change integration settings or evidence. */
   readOnly?: boolean;
+  telemetry: TelemetrySettings;
   /** Appearance is owned by App so the sidebar toggle and this view never disagree. */
   themeMode: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
@@ -52,6 +53,7 @@ export function SettingsView({
   canImport = false,
   canAccessCaido = true,
   readOnly = false,
+  telemetry,
   themeMode,
   onThemeChange,
   onEngagementImported,
@@ -345,15 +347,16 @@ export function SettingsView({
       {/* Appearance / Paper Theme */}
       <section className="rounded-xl border border-border bg-surface p-5 shadow-xs space-y-4">
         <div>
-          <h2 className="text-sm font-bold text-ink">Appearance</h2>
+          <h2 id="appearance-heading" className="text-sm font-bold text-ink">Appearance</h2>
           <p className="text-xs text-ink-muted">
             Switch between Paper Light (default), Warm Ink Dark, or match your OS preference.
           </p>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-3">
+        <div role="group" aria-labelledby="appearance-heading" className="grid gap-3 md:grid-cols-3">
           <button
             type="button"
+            aria-pressed={themeMode === "light"}
             onClick={() => onThemeChange("light")}
             className={`theme-light flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
               themeMode === "light"
@@ -376,6 +379,7 @@ export function SettingsView({
 
           <button
             type="button"
+            aria-pressed={themeMode === "dark"}
             onClick={() => onThemeChange("dark")}
             className={`theme-dark flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
               themeMode === "dark"
@@ -398,6 +402,7 @@ export function SettingsView({
 
           <button
             type="button"
+            aria-pressed={themeMode === "system"}
             onClick={() => onThemeChange("system")}
             className={`flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
               themeMode === "system"
@@ -416,7 +421,7 @@ export function SettingsView({
         </div>
       </section>
 
-      <TelemetrySettingsSection canEdit={isAdmin && !readOnly} />
+      <TelemetrySettingsSection telemetry={telemetry} />
 
       {/* OSINT API Keys */}
       {isAdmin && (

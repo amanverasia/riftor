@@ -27,7 +27,10 @@ Targets, hostnames, IPs, scope, finding text, evidence, severities, reports, pro
 
 Run `riftor telemetry status` to see the saved preference, whether sending is active and why. `riftor telemetry preview` shows the next heartbeat and daily summary locally, without sending anything or starting the control plane. Both commands accept `--json`. See the [CLI reference](/reference/cli/#riftor-telemetry) for directory and connection options.
 
-In **Settings → Usage data**, choose **Show exactly what's sent** to view the next payload. The [privacy settings API](/reference/privacy-api/) describes the equivalent preview and how to distinguish a saved preference from actual sending.
+In **Settings → Usage data**, choose **Show exactly what's sent** to view the next payload.
+Opening the preview requests fresh data. If it fails, choose **Retry** to load a new
+preview without changing your preference. The [privacy settings API](/reference/privacy-api/)
+describes the equivalent preview and how to distinguish a saved preference from actual sending.
 
 ## Private usage dashboard
 
@@ -49,4 +52,8 @@ The environment variables override the setting. `riftor start` prints a line say
 
 The setting lives in `~/.riftor/telemetry.json`. If that file cannot be read or is malformed, Riftor treats telemetry as disabled and sends nothing, so a corrupt file can never undo an opt-out.
 
-Until an admin acknowledges it, Mission Control shows an informational banner about usage data. Changing the setting needs an `admin` token that is not pinned to an engagement.
+If you see the usage data notice, **Review in Settings** opens the preference.
+Saving an opt-out also dismisses the notice. Dismissing the notice by itself
+leaves the preference unchanged. If dismissal fails, the notice stays visible
+so you can try again. Changing the setting needs an `admin` token that is not
+pinned to an engagement.

@@ -18,6 +18,8 @@ npm run check    # typecheck Astro pages and scripts
 npm run build    # writes dist/
 npm test         # http-cache-semantics patch check
 npm run test:build  # check emitted HTML against the production CSP
+npx playwright install --only-shell chromium  # once per Playwright version
+npm run test:browser  # keyboard navigation and theme sync against dist/
 ```
 
 `npm run dev` and `npm run build` copy the repository's root `install.sh` to
@@ -26,6 +28,10 @@ always serves the installer from the same commit as the site. The copy is
 gitignored; edit the root `install.sh`, never the copy.
 
 The version in the banner and footer comes from the root `package.json`.
+
+The homepage and 404 page share the `riftor-theme` preference across tabs.
+Clearing it restores the system color scheme. The browser tests use a local
+Astro preview on port 4322 and stop it on completion.
 
 ## Content
 

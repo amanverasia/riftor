@@ -21,7 +21,10 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/amanverasia/riftor' }],
       editLink: { baseUrl: 'https://github.com/amanverasia/riftor/edit/main/docs-site/' },
       customCss: ['./src/styles/custom.css'],
-      components: { ThemeSelect: './src/components/ThemeToggle.astro' },
+      components: {
+        ThemeSelect: './src/components/ThemeToggle.astro',
+        Banner: './src/components/Banner.astro',
+      },
       head: [
         { tag: 'meta', attrs: { property: 'og:image', content: socialImage } },
         { tag: 'meta', attrs: { property: 'og:image:type', content: 'image/png' } },

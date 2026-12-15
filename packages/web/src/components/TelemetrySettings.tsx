@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import type { TelemetryPreview, TelemetryStatus } from "@riftor/contracts";
 import { BarChart3, ChevronDown, ChevronRight, X } from "lucide-react";
 import { apiFetch } from "../api.ts";
@@ -33,44 +33,79 @@ function describeStatus(status: TelemetryStatus): string {
   }
 }
 
-export function TelemetrySettingsSection({ canEdit }: { canEdit: boolean }) {
-  const [status, setStatus] = useState<TelemetryStatus | null>(null);
-  const [preview, setPreview] = useState<TelemetryPreview | null>(null);
-  const [showPreview, setShowPreview] = useState(false);
+const TELEMETRY_PATH = "/api/settings/telemetry";
+
+type ReadResult<T> = { data: T; failed: false } | { data: null; failed: true };
+
+function useTelemetryRead<T>(path: string, { visible = true, preload = false } = {}) {
+  const [result, setResult] = useState<ReadResult<T> | null>(null);
+  const [attempt, retry] = useReducer((n: number) => n + 1, 0);
+  // Preload once for the notice. Reopening Settings should still pick up changes made elsewhere.
+  const shouldRead = visible || (preload && !result);
+
+  useEffect(() => {
+    if (!shouldRead) return;
+    setResult(null);
+    const controller = new AbortController();
+    const { signal } = controller;
+    function finish(response: ReadResult<T>) {
+      // A successful save while this read was in flight takes precedence.
+      if (!signal.aborted) setResult((current) => current ?? response);
+    }
+    void apiFetch<T>(path, { signal }).then(
+      (data) => finish({ data, failed: false }),
+      () => finish({ data: null, failed: true }),
+    );
+    return () => controller.abort();
+  }, [path, shouldRead, attempt]);
+
+  return { data: result?.data, failed: result?.failed, retry, setResult };
+}
+
+/** The notice and the switch share one status and cannot submit conflicting writes. */
+export function useTelemetrySettings(canEdit: boolean, settingsOpen: boolean) {
+  const { data, setResult, failed, retry } = useTelemetryRead<{ status: TelemetryStatus }>(TELEMETRY_PATH, {
+    visible: settingsOpen,
+    preload: canEdit,
+  });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<"notice" | "preference" | null>(null);
 
-  useEffect(() => {
-    void apiFetch<{ status: TelemetryStatus }>("/api/settings/telemetry")
-      .then((res) => setStatus(res.status))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (!showPreview) return;
-    void apiFetch<TelemetryPreview>("/api/settings/telemetry/preview")
-      .then(setPreview)
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-  }, [showPreview, status?.enabled]);
-
-  async function setEnabled(enabled: boolean) {
+  async function save(enabled?: boolean) {
+    if (!canEdit || !data || busy) return;
     setBusy(true);
-    setError(null);
+    setSaveError(null);
     try {
-      const res = await apiFetch<{ status: TelemetryStatus }>("/api/settings/telemetry", {
+      const res = await apiFetch<{ status: TelemetryStatus }>(TELEMETRY_PATH, {
         method: "PUT",
         body: JSON.stringify({ enabled, acknowledgeNotice: true }),
       });
-      setStatus(res.status);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setResult({ data: res, failed: false });
+    } catch {
+      setSaveError(enabled === undefined ? "notice" : "preference");
     } finally {
       setBusy(false);
     }
   }
 
+  return { status: data?.status, canEdit, failed, retry, busy, saveError, save };
+}
+
+export type TelemetrySettings = ReturnType<typeof useTelemetrySettings>;
+
+function ReadFailure({ message, retry }: { message: string; retry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-danger">
+      {message}
+      <button type="button" className="font-semibold underline" onClick={retry}>Retry</button>
+    </div>
+  );
+}
+
+export function TelemetrySettingsSection({ telemetry }: { telemetry: TelemetrySettings }) {
+  const { status, canEdit, failed, retry, busy, saveError, save } = telemetry;
+  const [showPreview, setShowPreview] = useState(false);
   const lockedByEnv = status?.reason === "disabled_by_env";
-  const effectiveOn = Boolean(status?.enabled) && !lockedByEnv && status?.reason !== "settings_unreadable";
 
   return (
     <section aria-labelledby="telemetry-settings-heading" className="rounded-xl border border-border bg-surface p-5 shadow-xs space-y-4">
@@ -82,20 +117,20 @@ export function TelemetrySettingsSection({ canEdit }: { canEdit: boolean }) {
               Usage data
             </h2>
             <p className="text-xs text-ink-muted break-words">
-              Riftor sends anonymous usage counts so we can see how many installs are live and which features get used.
+              Anonymous usage counts help us see how many installs are live and which features get used.
               Only this control plane sends; remote nodes and agents never do.
             </p>
           </div>
         </div>
-        {canEdit ? (
+        {status && (canEdit ? (
           <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs font-semibold text-ink">
             <input
               type="checkbox"
               role="switch"
               className="h-4 w-4 accent-[var(--accent)]"
-              checked={effectiveOn}
-              disabled={busy || !status || lockedByEnv}
-              onChange={(e) => void setEnabled(e.target.checked)}
+              checked={status.enabled && !lockedByEnv && status.reason !== "settings_unreadable"}
+              disabled={busy || lockedByEnv}
+              onChange={(e) => void save(e.target.checked)}
               aria-describedby="telemetry-status-text"
             />
             Send anonymous usage data
@@ -104,17 +139,24 @@ export function TelemetrySettingsSection({ canEdit }: { canEdit: boolean }) {
           <span className="shrink-0 rounded-md border border-border px-2 py-1 text-[11px] text-ink-muted">
             Admins can change this
           </span>
-        )}
+        ))}
       </div>
 
-      {status && (
-        <p id="telemetry-status-text" className="flex items-center gap-2 text-xs text-ink-2">
+      {failed ? (
+        <ReadFailure message="Usage data status unavailable. We couldn’t check your preference." retry={retry} />
+      ) : !status ? (
+        <p role="status" className="text-xs text-ink-muted">Loading usage data status…</p>
+      ) : (
+        <p role="status" id="telemetry-status-text" className="flex items-center gap-2 text-xs text-ink-2">
           <span
             aria-hidden="true"
             className={`h-2 w-2 shrink-0 rounded-full ${status.active ? "bg-accent" : "bg-ink-muted"}`}
           />
           <span className="min-w-0 break-words">{describeStatus(status)}</span>
         </p>
+      )}
+      {saveError === "preference" && (
+        <p role="alert" className="text-xs text-danger">Could not save your usage data preference. Try again.</p>
       )}
       {lockedByEnv && (
         <p className="text-xs text-ink-muted break-words">
@@ -156,59 +198,46 @@ export function TelemetrySettingsSection({ canEdit }: { canEdit: boolean }) {
           {showPreview ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
           Show exactly what's sent
         </button>
-        {showPreview && preview && (
-          <div className="mt-2 space-y-3">
-            <div className="space-y-1">
-              <p className="text-[11px] text-ink-muted">
-                Heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs:
-              </p>
-              <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
-                {JSON.stringify(preview.heartbeat, null, 2)}
-              </pre>
-            </div>
-            <div className="space-y-1">
-              <p className="text-[11px] text-ink-muted">
-                Daily summary for {preview.rollup.day} (UTC), sent once after the day ends. Sample engagements and
-                manual findings are left out; custom model names become <code>other</code>:
-              </p>
-              <pre className="max-h-80 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
-                {JSON.stringify(preview.rollup, null, 2)}
-              </pre>
-            </div>
-          </div>
-        )}
+        {showPreview && <UsageDataPreview key={String(status?.enabled)} />}
       </div>
-
-      {error && <p className="text-xs text-danger break-words">{error}</p>}
     </section>
   );
 }
 
-/** One-time disclosure for admins: telemetry is on by default (opt-out). */
-export function TelemetryNoticeBanner({ isAdmin, onOpenSettings }: { isAdmin: boolean; onOpenSettings: () => void }) {
-  const [status, setStatus] = useState<TelemetryStatus | null>(null);
-
-  useEffect(() => {
-    if (!isAdmin) return;
-    void apiFetch<{ status: TelemetryStatus }>("/api/settings/telemetry")
-      .then((res) => setStatus(res.status))
-      .catch(() => {});
-  }, [isAdmin]);
-
-  if (!isAdmin || !status || status.noticeAcknowledged || !status.enabled || status.reason === "disabled_by_env") {
-    return null;
+function UsageDataPreview() {
+  const { data: preview, failed, retry } = useTelemetryRead<TelemetryPreview>(`${TELEMETRY_PATH}/preview`);
+  if (failed) return <ReadFailure message="Could not load the usage data preview." retry={retry} />;
+  if (!preview) {
+    return <p role="status" className="text-xs text-ink-muted">Loading usage data preview…</p>;
   }
+  return (
+    <div className="mt-2 space-y-3">
+      <div className="space-y-1">
+        <p className="text-[11px] text-ink-muted">
+          Heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs:
+        </p>
+        <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
+          {JSON.stringify(preview.heartbeat, null, 2)}
+        </pre>
+      </div>
+      <div className="space-y-1">
+        <p className="text-[11px] text-ink-muted">
+          Daily summary for {preview.rollup.day} (UTC), sent once after the day ends. Sample engagements and
+          manual findings are left out; custom model names become <code>other</code>:
+        </p>
+        <pre className="max-h-80 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
+          {JSON.stringify(preview.rollup, null, 2)}
+        </pre>
+      </div>
+    </div>
+  );
+}
 
-  async function acknowledge() {
-    try {
-      const res = await apiFetch<{ status: TelemetryStatus }>("/api/settings/telemetry", {
-        method: "PUT",
-        body: JSON.stringify({ acknowledgeNotice: true }),
-      });
-      setStatus(res.status);
-    } catch {
-      setStatus(null);
-    }
+/** One-time disclosure for admins: telemetry is on by default (opt-out). */
+export function TelemetryNoticeBanner({ telemetry, onOpenSettings }: { telemetry: TelemetrySettings; onOpenSettings: () => void }) {
+  const { status, canEdit, busy, saveError, save } = telemetry;
+  if (!canEdit || !status || status.noticeAcknowledged || !status.enabled || status.reason === "disabled_by_env") {
+    return null;
   }
 
   return (
@@ -218,8 +247,9 @@ export function TelemetryNoticeBanner({ isAdmin, onOpenSettings }: { isAdmin: bo
       className="flex flex-wrap items-center justify-between gap-2 border-b border-info/30 bg-info-surface px-4 py-2 text-xs text-info"
     >
       <span className="min-w-0 break-words">
-        Riftor sends anonymous usage counts: version, OS, running sessions, and daily per-model totals such as how many
-        agent findings were approved. No targets, finding text or engagement data.
+        {status.active ? "Riftor sends" : "This build does not send"} anonymous usage counts: version, OS, running
+        sessions, and daily per-model totals such as how many agent findings were approved. No targets, finding text
+        or engagement data.
       </span>
       <span className="flex shrink-0 items-center gap-2">
         <button
@@ -231,13 +261,17 @@ export function TelemetryNoticeBanner({ isAdmin, onOpenSettings }: { isAdmin: bo
         </button>
         <button
           type="button"
-          onClick={() => void acknowledge()}
+          onClick={() => void save()}
+          disabled={busy}
           aria-label="Dismiss usage data notice"
           className="rounded-md p-1 text-info hover:bg-surface-hover"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </span>
+      {saveError === "notice" && (
+        <span role="alert" className="text-danger">Could not save the dismissal. Try dismissing the notice again.</span>
+      )}
     </div>
   );
 }

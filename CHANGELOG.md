@@ -6,6 +6,12 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- Mission Control keeps the usage notice in sync with opt-outs, distinguishes
+  unavailable settings from a confirmed opt-out and lets you retry failed previews.
+- Screen readers can identify the selected appearance. The sidebar theme button
+  now follows OS changes, and mobile visitors can change themes on the docs
+  homepage and 404 page. The website menu closes when keyboard focus leaves it,
+  and the website now syncs theme changes across open tabs.
 - Mission Control keeps keyboard focus in the top dialog, labels the engagement
   selector and announces transcript updates to screen readers. `Tab`, `Shift+Tab`
   and `Escape` now leave the browser viewport.

@@ -47,6 +47,12 @@ read. The `.corrupt-…` backup may still contain private values. Keep it out
 of screenshots, issue reports and source control. Restore a known good copy
 before saving other settings. See [Configuration files](/reference/configuration/).
 
+## “Usage data status unavailable”
+
+Mission Control could not read the preference. The switch stays hidden until
+the status is known. Choose **Retry** in **Settings → Usage data** to check
+again. Retrying does not change the preference or confirm an opt-out.
+
 ## Usage data shows “off” even though the preference is on
 
 `riftor telemetry status` distinguishes the saved setting from the effective
