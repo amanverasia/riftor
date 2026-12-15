@@ -6,6 +6,9 @@ updates:
       - /infra/telemetry
     schedule:
       interval: weekly
+    # Most malicious releases are found and removed within days. See bunfig.toml.
+    cooldown:
+      default-days: 3
     groups:
       workspace-minor-patch:
         update-types: [minor, patch]
@@ -16,6 +19,8 @@ updates:
       - /docs-site
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
     groups:
       sites-minor-patch:
         update-types: [minor, patch]
@@ -24,6 +29,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
     groups:
       actions:
         patterns: ["*"]
