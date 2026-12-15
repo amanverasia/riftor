@@ -11,7 +11,6 @@
   },
   "scripts": {
     "dev": "bun --watch src/main.ts",
-    "build": "bun build src/main.ts --outdir dist --target bun",
     "typecheck": "tsc --noEmit",
     "test": "bun ../../scripts/run-tests.ts"
   }

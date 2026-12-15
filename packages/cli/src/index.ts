@@ -82,7 +82,7 @@ function printHelp() {
 
 Usage:
   riftor --version | riftor version
-  riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
+  riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update] [--log-requests]
   riftor doctor [--json]
   riftor update [--check] [--no-build] [--dir <path>]
   riftor browser status [--json] [--dir <path>]
@@ -222,8 +222,8 @@ function startUpdateAvailabilityCheck(sourceRoot: string): () => void {
 async function cmdStart(flags: Record<string, string | boolean>) {
   assertKnownFlags(
     flags,
-    ["port", "host", "data-dir", "no-open", "tailscale", "serve", "no-auto-update"],
-    "riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]",
+    ["port", "host", "data-dir", "no-open", "tailscale", "serve", "no-auto-update", "log-requests"],
+    "riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update] [--log-requests]",
   );
   const port = parsePort(flags.port);
   const host = flagStr(flags, "host");
@@ -250,7 +250,13 @@ async function cmdStart(flags: Record<string, string | boolean>) {
     }
   }
 
-  const srv = await startRiftorServer({ port, host, dataDir, tailscale: tailscale || serve });
+  const srv = await startRiftorServer({
+    port,
+    host,
+    dataDir,
+    tailscale: tailscale || serve,
+    logRequests: flags["log-requests"] ? true : undefined,
+  });
   const localMachine = srv.stores.listMachines().find((m) => m.kind === "local");
 
   console.log(`\n  Riftor Control Plane online (${srv.config.bindMode})`);

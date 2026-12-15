@@ -17,6 +17,7 @@ const BOOLEAN_FLAGS = new Set([
   "check",
   "no-build",
   "no-auto-update",
+  "log-requests",
   "token-stdin",
 ]);
 

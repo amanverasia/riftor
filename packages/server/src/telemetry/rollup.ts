@@ -13,7 +13,7 @@ import {
   type TelemetryRollup,
 } from "@riftor/contracts";
 import { SAMPLE_ENGAGEMENT_NAME } from "../db/sampleEngagement.ts";
-import { RIFTOR_VERSION } from "./heartbeat.ts";
+import { RIFTOR_VERSION } from "../version.ts";
 
 /** How many missed days a control plane catches up on after being offline. */
 export const ROLLUP_BACKFILL_DAYS = 7;

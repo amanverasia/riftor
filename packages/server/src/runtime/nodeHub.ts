@@ -124,6 +124,10 @@ export class NodeHub {
     return this.sockets.has(machineId);
   }
 
+  get connectedCount(): number {
+    return this.sockets.size;
+  }
+
   /** Latest extension-bundle verification problem for a machine, if any. */
   getExtensionStatus(machineId: string): NodeExtensionStatus | undefined {
     return this.extensionIssues.get(machineId);

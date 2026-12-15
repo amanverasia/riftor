@@ -8,10 +8,8 @@ import {
   type TelemetryHeartbeat,
   type TelemetryInstallMethod,
 } from "@riftor/contracts";
-import serverPkg from "../../package.json";
 import type { RiftorStores } from "../db/stores.ts";
-
-export const RIFTOR_VERSION: string = serverPkg.version;
+import { RIFTOR_VERSION } from "../version.ts";
 
 const RUNNING_STATUSES: ReadonlySet<SessionStatus> = new Set(["starting", "idle", "working", "blocked"]);
 

@@ -719,6 +719,9 @@ export class SessionManager {
     let spawnCwd: string | undefined = session.workdir;
 
     if (opts.customCommand) {
+      // New engagements get their folder in the background. Without one, starting
+      // a process fails as if the command were missing.
+      mkdirSync(session.workdir, { recursive: true });
       spawnCommand = opts.customCommand.command;
       spawnArgs = opts.customCommand.args;
     } else if (machine.kind === "ssh") {

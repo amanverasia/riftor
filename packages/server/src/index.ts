@@ -47,6 +47,7 @@ export * from "./browser/browserProfiles.ts";
 export * from "./browser/browserManager.ts";
 export * from "./browser/browserHub.ts";
 export * from "./mcp/mcpServer.ts";
+export * from "./version.ts";
 export * from "./telemetry/settings.ts";
 export * from "./telemetry/heartbeat.ts";
 export * from "./telemetry/rollup.ts";
@@ -78,6 +79,7 @@ export async function startRiftorServer(
     dbPath: string;
     tailscale: boolean;
     bindMode: BindMode;
+    logRequests: boolean;
     browserManagerOptions: Partial<BrowserManagerOptions>;
     /** Telemetry sender overrides (tests inject fetch/release). `false` disables it entirely. */
     telemetry: Partial<Omit<TelemetrySenderOptions, "dataDir" | "stores">> | false;

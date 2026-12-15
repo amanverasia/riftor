@@ -1,4 +1,5 @@
 import { isAmbiguousIpLiteral, isIp, isIpv6, isPlausibleHost, normalizeHost } from "@riftor/contracts";
+import { RIFTOR_VERSION } from "../version.ts";
 
 /**
  * Client for a Burp Suite MCP server (PortSwigger's "Burp MCP Server" extension).
@@ -328,7 +329,7 @@ export class BurpMcpClient {
     await this.rpc("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "riftor", version: "1.11.0" },
+      clientInfo: { name: "riftor", version: RIFTOR_VERSION },
     });
     this.initialized = true;
     try {

@@ -72,6 +72,7 @@ These return `403` to anyone who is not `admin`. Every endpoint below is install
 
 These are not admin-only, but they act on the whole install rather than one engagement, so they require an **unscoped** token (the master token or an access token with no `engagementId`). Unscoped `operator` and `admin` tokens can use them; engagement-pinned tokens of any role and session tokens get `403`.
 
+- `GET /api/metrics` (activity counts for the whole install)
 - `POST /api/browser/install` (the shared browser runtime on a machine)
 - approving a `browser_install` approval via `POST /api/approvals/<id>/resolve` (an engagement-pinned token can still deny it)
 - `POST /api/machines/<id>/probe` and `POST /api/machines/<id>/readiness`

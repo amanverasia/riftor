@@ -11,6 +11,7 @@ import type { RiftorStores } from "../db/stores.ts";
 import type { SessionManager } from "../runtime/sessionManager.ts";
 import { ReportRedactor } from "../security/redact.ts";
 import { generateReport, type ReportFormat, type ReviewFilter } from "../security/reports.ts";
+import { RIFTOR_VERSION } from "../version.ts";
 
 interface McpToolDef {
   name: string;
@@ -232,7 +233,7 @@ export class RiftorMcpServer {
         id,
         result: {
           protocolVersion: "2024-11-05",
-          serverInfo: { name: "riftor", version: "1.11.0" },
+          serverInfo: { name: "riftor", version: RIFTOR_VERSION },
           capabilities: { tools: {} },
         },
       };

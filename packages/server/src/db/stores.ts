@@ -1497,6 +1497,32 @@ export class RiftorStores {
     };
   }
 
+  // ─── Health & metrics ─────────────────────────────────────────────────────
+
+  /** Whether the database still answers. False once its file is closed, locked away or damaged. */
+  isReadable(): boolean {
+    try {
+      this.db.query("SELECT 1 FROM engagements LIMIT 1").get();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Counts for `GET /api/metrics`. Never names or contents. */
+  countWork(): { databaseBytes: number; pendingApprovals: number; sessions: Partial<Record<SessionStatus, number>> } {
+    const count = (sql: string) => Number((this.db.query(sql).get() as { n: number }).n);
+    const sessions = this.db.query("SELECT status, COUNT(*) AS n FROM sessions GROUP BY status").all() as Array<{
+      status: SessionStatus;
+      n: number;
+    }>;
+    return {
+      databaseBytes: count("SELECT page_count * page_size AS n FROM pragma_page_count(), pragma_page_size()"),
+      pendingApprovals: count("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending'"),
+      sessions: Object.fromEntries(sessions.map(({ status, n }) => [status, n])),
+    };
+  }
+
   // ─── Sessions & Messages ──────────────────────────────────────────────────
 
   listSessions(engagementId?: string): AgentSession[] {
