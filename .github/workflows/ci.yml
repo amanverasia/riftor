@@ -22,6 +22,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
+      - name: Check that dependencies come from npm
+        run: |
+          locks="bun.lock infra/telemetry/bun.lock site/package-lock.json docs-site/package-lock.json"
+          if grep -oE 'https?://[^"]+\.tgz' $locks | grep -v ':https://registry\.npmjs\.org/'; then
+            echo "::error::A lockfile downloads packages from another server. Set the registry to https://registry.npmjs.org/ and install again."
+            exit 1
+          fi
+
       - uses: ./.github/actions/install-workspace
 
       - name: Lint (Biome)

@@ -1,0 +1,3 @@
+[install]
+# A mirror in someone's own Bun settings would otherwise end up in bun.lock.
+registry = "https://registry.npmjs.org/"
