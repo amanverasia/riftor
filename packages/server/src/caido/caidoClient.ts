@@ -5,8 +5,35 @@ export interface CaidoConfig {
   token?: string;
 }
 
+/** Caido sends the bytes of a request or response as base64. */
+function decodeBlob(blob: string | undefined): string | undefined {
+  return blob === undefined ? undefined : Buffer.from(blob, "base64").toString("utf8");
+}
+
+interface RequestList {
+  requests?: {
+    edges?: Array<{
+      node: {
+        id: string;
+        method: string;
+        host: string;
+        port: number;
+        path: string;
+        query?: string;
+        isTls: boolean;
+        createdAt?: string;
+        response?: { statusCode?: number; length?: number };
+      };
+    }>;
+  };
+}
+
 export class CaidoClient {
-  constructor(private config: CaidoConfig) {}
+  private config: CaidoConfig = { url: "" };
+
+  constructor(config: CaidoConfig) {
+    this.setConfig(config);
+  }
 
   setConfig(config: CaidoConfig): void {
     this.config = {
@@ -68,35 +95,25 @@ export class CaidoClient {
   }
 
   async listRequests(filter = "", first = 30): Promise<CaidoRequestSummary[]> {
-    const data = await this.graphql<{
-      requests?: {
-        edges?: Array<{
-          node: {
-            id: string;
-            method: string;
-            host: string;
-            port: number;
-            path: string;
-            query?: string;
-            isTls: boolean;
-            createdAt?: string;
-            response?: { statusCode?: number; length?: number };
-          };
-        }>;
-      };
-    }>(
-      `query ListRequests($filter: HTTPQL, $first: Int) {
-        requests(filter: $filter, first: $first, order: { by: ID, ordering: DESC }) {
-          edges {
-            node {
-              id method host port path query isTls createdAt
-              response { statusCode length }
+    const load = (filterType: string, filterValue: unknown) =>
+      this.graphql<RequestList>(
+        `query ListRequests($filter: ${filterType}, $first: Int) {
+          requests(filter: $filter, first: $first, order: { by: ID, ordering: DESC }) {
+            edges {
+              node {
+                id method host port path query isTls createdAt
+                response { statusCode length }
+              }
             }
           }
-        }
-      }`,
-      { filter: filter || undefined, first },
-    );
+        }`,
+        { filter: filter ? filterValue : undefined, first },
+      );
+    // Caido 0.56 made the filter an object. Earlier versions take a string and don't know the new type.
+    const data = await load("HTTPQLInput", { code: filter }).catch((error: unknown) => {
+      if (!(error instanceof Error && error.message.includes('Unknown type "HTTPQLInput"'))) throw error;
+      return load("HTTPQL", filter);
+    });
 
     return (data.requests?.edges ?? []).map(({ node }) => ({
       id: node.id,
@@ -146,8 +163,8 @@ export class CaidoClient {
       path: r.path,
       query: r.query,
       isTls: r.isTls,
-      rawRequest: r.raw,
-      rawResponse: r.response?.raw,
+      rawRequest: decodeBlob(r.raw),
+      rawResponse: decodeBlob(r.response?.raw),
       statusCode: r.response?.statusCode,
       length: r.response?.length,
       createdAt: r.createdAt,
@@ -155,10 +172,15 @@ export class CaidoClient {
   }
 }
 
+/** The method and URL come from captured traffic, and the command gets pasted into a shell. */
+function shellQuote(value: string): string {
+  return /^[A-Za-z]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 export function buildCurlFromCaido(req: CaidoRequestSummary): string {
   const scheme = req.isTls ? "https" : "http";
   const portPart = (req.isTls && req.port === 443) || (!req.isTls && req.port === 80) ? "" : `:${req.port}`;
   const qs = req.query ? `?${req.query}` : "";
   const url = `${scheme}://${req.host}${portPart}${req.path}${qs}`;
-  return `curl -i -X ${req.method} '${url.replace(/'/g, "'\\''")}'`;
+  return `curl -i -X ${shellQuote(req.method)} ${shellQuote(url)}`;
 }

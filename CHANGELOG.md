@@ -38,6 +38,13 @@ history, release artifacts and checksums.
 - Mission Control keeps keyboard focus in the top dialog, labels the engagement
   selector and announces transcript updates to screen readers. `Tab`, `Shift+Tab`
   and `Escape` now leave the browser viewport.
+- The Caido integration works with Caido 0.56 and later, which rejected Riftor's
+  request list. Captured requests and responses are saved as text instead of
+  base64, so they are readable and redaction can find the secrets in them.
+- A cURL command made from captured traffic can no longer run part of that
+  traffic in your shell.
+- When an agent can't start, its goal is marked as blocked with the reason. It
+  used to stay in progress.
 - Mission Control removes rejected tokens and hides private views after sign-out
   or a change of identity in another tab. Connection failures no longer retry
   indefinitely after a rejected sign-in.
