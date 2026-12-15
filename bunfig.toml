@@ -1,3 +1,6 @@
 [install]
 # A mirror in someone's own Bun settings would otherwise end up in bun.lock.
 registry = "https://registry.npmjs.org/"
+# Don't pick versions from the last three days. Malicious releases are usually
+# found and removed within that time. Versions already in bun.lock still install.
+minimumReleaseAge = 259200
