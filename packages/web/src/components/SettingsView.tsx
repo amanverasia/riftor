@@ -11,6 +11,8 @@ interface Props {
   findings: Finding[];
   isAdmin: boolean;
   canImport?: boolean;
+  /** Install-wide Caido proxy history requires an unscoped token. */
+  canAccessCaido?: boolean;
   /** Viewer tokens: hide controls that change integration settings or evidence. */
   readOnly?: boolean;
   /** Appearance is owned by App so the sidebar toggle and this view never disagree. */
@@ -48,6 +50,7 @@ export function SettingsView({
   findings,
   isAdmin,
   canImport = false,
+  canAccessCaido = true,
   readOnly = false,
   themeMode,
   onThemeChange,
@@ -734,36 +737,38 @@ export function SettingsView({
       )}
 
       {/* Optional Caido Integration (collapsed/hidden unless configured or toggled) */}
-      <section className="rounded-xl border border-border bg-surface shadow-xs overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setCaidoExpanded((v) => !v)}
-          className="flex w-full items-center justify-between px-5 py-3.5 text-left transition hover:bg-surface-hover"
-        >
-          <div className="flex items-center gap-2.5">
-            <Activity className="h-4 w-4 text-ink-muted" />
-            <div>
-              <div className="text-sm font-bold text-ink">
-                Optional Integration: Caido Interception Proxy
-              </div>
-              <div className="text-xs text-ink-muted">
-                Disabled by default. Enable only if you run a local Caido instance and want proxy capture attached to evidence.
+      {canAccessCaido && (
+        <section className="rounded-xl border border-border bg-surface shadow-xs overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setCaidoExpanded((v) => !v)}
+            className="flex w-full items-center justify-between px-5 py-3.5 text-left transition hover:bg-surface-hover"
+          >
+            <div className="flex items-center gap-2.5">
+              <Activity className="h-4 w-4 text-ink-muted" />
+              <div>
+                <div className="text-sm font-bold text-ink">
+                  Optional Integration: Caido Interception Proxy
+                </div>
+                <div className="text-xs text-ink-muted">
+                  Disabled by default. Enable only if you run a local Caido instance and want proxy capture attached to evidence.
+                </div>
               </div>
             </div>
-          </div>
-          {caidoExpanded ? (
-            <ChevronDown className="h-4 w-4 text-ink-muted" />
-          ) : (
-            <ChevronRight className="h-4 w-4 text-ink-muted" />
-          )}
-        </button>
+            {caidoExpanded ? (
+              <ChevronDown className="h-4 w-4 text-ink-muted" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-ink-muted" />
+            )}
+          </button>
 
-        {caidoExpanded && engagement && (
-          <div className="border-t border-border p-4 bg-canvas">
-            <CaidoView key={engagement.id} engagement={engagement} findings={findings} readOnly={readOnly} />
-          </div>
-        )}
-      </section>
+          {caidoExpanded && engagement && (
+            <div className="border-t border-border p-4 bg-canvas">
+              <CaidoView key={engagement.id} engagement={engagement} findings={findings} readOnly={readOnly} />
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

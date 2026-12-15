@@ -1270,6 +1270,7 @@ export function App() {
               findings={[]}
               isAdmin={isAdmin}
               canImport={canDeleteEngagement}
+              canAccessCaido={canManageInstall}
               readOnly={isReadOnly}
               themeMode={themeMode}
               onThemeChange={changeTheme}
@@ -1562,6 +1563,7 @@ export function App() {
                   findings={snapshot?.findings ?? []}
                   isAdmin={isAdmin}
                   canImport={canDeleteEngagement}
+                  canAccessCaido={canManageInstall}
                   readOnly={isReadOnly}
                   themeMode={themeMode}
                   onThemeChange={changeTheme}
