@@ -27,6 +27,7 @@ import {
   type AttentionItem,
   type NavIntent,
 } from "../lib/attentionQueue.ts";
+import { currentPlan } from "../lib/goals.ts";
 import type { LiveDeltaStore } from "../lib/liveDeltas.ts";
 import { Elapsed } from "./Elapsed.tsx";
 
@@ -123,8 +124,7 @@ export const DashboardView = memo(function DashboardView({
   const medCount = findings.filter((f) => f.severity === "medium").length;
   const lowCount = findings.filter((f) => f.severity === "low" || f.severity === "info").length;
 
-  const activeGoal = exploration.find((n) => n.kind === "goal");
-  const intents = exploration.filter((n) => n.kind === "intent");
+  const { goal, active: goalIsActive, intents } = currentPlan(exploration);
 
   const attentionItems = useMemo(
     () =>
@@ -701,28 +701,31 @@ export const DashboardView = memo(function DashboardView({
               )}
             </div>
 
-            {activeGoal ? (
+            {goal ? (
               <div className="rounded-lg border border-border-soft bg-canvas p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-                    Primary Goal
+                    {goalIsActive ? "Current Goal" : "Latest Goal"}
                   </span>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                      activeGoal.status === "proven"
+                      goal.status === "proven"
                         ? "bg-accent-surface text-accent-ink"
-                        : activeGoal.status === "blocked"
+                        : goal.status === "blocked"
                           ? "bg-danger-surface text-danger"
                           : "bg-info-surface text-info"
                     }`}
                   >
-                    {activeGoal.status}
+                    {goal.status.replaceAll("_", " ")}
                   </span>
                 </div>
-                <div className="mt-1 text-xs font-semibold text-ink">{activeGoal.title}</div>
+                <div className="mt-1 break-words text-xs font-semibold text-ink">{goal.title}</div>
+                {goal.status === "blocked" && goal.detail && (
+                  <p className="mt-1 break-words text-[11px] text-danger">{goal.detail}</p>
+                )}
                 {intents.length > 0 && (
                   <div className="mt-2 space-y-1.5 border-t border-border-soft pt-2">
-                    {intents.slice(0, 4).map((it) => (
+                    {intents.map((it) => (
                       <div key={it.id} className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="truncate text-ink-2">{it.title}</span>
                         <span className="shrink-0 font-mono text-[10px] text-ink-muted">{it.status}</span>
