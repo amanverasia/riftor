@@ -212,10 +212,6 @@ function* discoverHeaders(text: string): Iterable<Match> {
   }
 }
 
-function* discoverPattern(category: Category, text: string, pattern: RegExp): Iterable<Match> {
-  for (const match of text.matchAll(pattern)) yield { category, value: match[0], index: match.index };
-}
-
 /**
  * Find secrets in `text`. A target writes part of this text, so no pattern may take more
  * than linear time: each one must either use up what it scans or only start where a
@@ -272,14 +268,23 @@ function* discover(text: string): Iterable<Match> {
   }
 
   // Complete PEM/PGP blocks, or a truncated block with no END line (redact to the end).
-  yield* discoverPattern("PRIVATE_KEY", text, /-----BEGIN ((?:[A-Z0-9]+ )*(?:PRIVATE KEY(?: BLOCK)?))-----(?:[\s\S]*?-----END \1-----|[\s\S]*)/g);
+  let blockEnd = 0;
+  for (const match of text.matchAll(/-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?)-----/g)) {
+    if (match.index < blockEnd) continue;
+    const footer = `-----END ${match[1]}-----`;
+    const footerStart = text.indexOf(footer, match.index);
+    blockEnd = footerStart < 0 ? text.length : footerStart + footer.length;
+    yield { category: "PRIVATE_KEY", value: text.slice(match.index, blockEnd), index: match.index };
+  }
 
   // JWTs. Each run of token characters is scanned once, from its first `eyJ`.
   for (const match of text.matchAll(/(?<![\w-])(?=([\w-]*?)\b(eyJ[\w-]+))\1(\2\.[\w-]+\.(?:[\w-]+\b|(?=$|[\s"'])))/g)) {
     yield { category: "JWT", value: match[3]!, index: match.index + match[1]!.length };
   }
 
-  yield* discoverPattern("API_KEY", text, /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,}|GOCSPX-[A-Za-z0-9_-]{6,}|whsec_[A-Za-z0-9]{6,}|npm_[A-Za-z0-9]{6,}|glpat[_-][A-Za-z0-9_-]{6,})\b|\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g);
+  for (const match of text.matchAll(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\b(?:gh[pousr]_[A-Za-z0-9_]{6,}|github_pat_[A-Za-z0-9_]{6,}|sk-[A-Za-z0-9_-]{8,}|[spr]k_(?:test|live)_[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{6,}|GOCSPX-[A-Za-z0-9_-]{6,}|whsec_[A-Za-z0-9]{6,}|npm_[A-Za-z0-9]{6,}|glpat[_-][A-Za-z0-9_-]{6,})\b|\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g)) {
+    yield { category: "API_KEY", value: match[0], index: match.index };
+  }
 
   for (const pattern of [
     /\bfile:\/\/[^\s"'<>()[\]{}`]+/gi,
