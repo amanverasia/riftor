@@ -38,7 +38,7 @@ Viewers never receive raw captured credentials, even on read endpoints. For `vie
 - live WebSocket traffic, including the initial connect snapshot and `evidence.created`, `session.message` / `session.delta` and `finding.upserted` events — each viewer socket gets a redacted copy while operators on the same broadcast receive the raw event. Browser runtime status for viewers additionally omits the executable path, as before.
 - the global listings that mirror the WebSocket snapshot (`GET /api/state`, engagements, machines, sessions and approvals), so the same data cannot be read raw over HTTP instead.
 
-Caido request listings and details (`GET /api/caido/requests`, `GET /api/caido/requests/<id>`) are redacted the same way.
+Caido request listings and details (`GET /api/caido/requests`, `GET /api/caido/requests/<id>`) for unscoped `viewer` tokens are redacted the same way (engagement-pinned tokens receive `403`).
 
 This is a read-time projection only: stored evidence, findings and transcripts are never mutated, and the SHA-256 evidence chain is unaffected. `operator` and `admin` tokens — and per-session agent tokens, which need raw tool output to work — continue to receive raw values.
 
@@ -61,6 +61,7 @@ These are not admin-only, but they act on the whole install rather than one enga
 - approving a `browser_install` approval via `POST /api/approvals/<id>/resolve` (an engagement-pinned token can still deny it)
 - `POST /api/machines/<id>/probe` and `POST /api/machines/<id>/readiness`
 - `POST /api/engagements/sample` and `POST /api/engagements/import`
+- `GET /api/caido/requests`, `GET /api/caido/requests/<id>`, and `POST /api/caido/requests/<id>/attach` (install-wide Caido proxy history)
 
 ## Creating and managing access tokens
 

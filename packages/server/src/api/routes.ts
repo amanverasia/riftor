@@ -1739,6 +1739,9 @@ export function createHttpHandler(deps: RouteDeps) {
         return json({ status: await caido.getStatus() });
       }
       if (path === "/api/caido/requests" && method === "GET") {
+        if (!principal || principal.engagementId) {
+          return errJson("Forbidden: Caido proxy history requires an unscoped token", 403);
+        }
         const filter = url.searchParams.get("filter") || "";
         const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 30)));
         const requests = await caido.listRequests(filter, limit);
@@ -1746,6 +1749,9 @@ export function createHttpHandler(deps: RouteDeps) {
       }
       const caidoReqMatch = path.match(/^\/api\/caido\/requests\/([^/]+)(?:\/(.*))?$/);
       if (caidoReqMatch) {
+        if (!principal || principal.engagementId) {
+          return errJson("Forbidden: Caido proxy history requires an unscoped token", 403);
+        }
         const reqId = decodeURIComponent(caidoReqMatch[1]!);
         const sub = caidoReqMatch[2] || "";
         const detail = await caido.getRequest(reqId);
