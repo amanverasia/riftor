@@ -61,7 +61,7 @@ Restarting the control plane works the same way. Sessions on remote nodes are no
 
 ### Token and machine binding
 
-A join token is bound to one machine on its first connection. A later `node.hello` from that token asking for a different machine id is rejected and the socket is closed. A token that is not yet bound cannot claim a machine already bound to another active token, so to re-join an existing machine with a new token, revoke the old token first. Reconnecting with the same token and machine id works as before and replaces the old socket. Session frames from a node are ignored unless the session belongs to that node's machine.
+A join token is bound to one machine on its first connection. A later `node.hello` from that token asking for a different machine id is rejected and the socket is closed. A token that is not yet bound cannot claim a machine already bound to another active token, so to re-join an existing machine with a new token, revoke the old token first. Reconnecting with the same token and machine id works as before and replaces the old socket. If a second daemon connects with the same token, it takes over and the first one stops. Session frames from a node are ignored unless the session belongs to that node's machine.
 
 ### Readiness checks
 

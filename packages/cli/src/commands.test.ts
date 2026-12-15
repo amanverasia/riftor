@@ -106,6 +106,24 @@ test("riftor node token creates a join command, lists and revokes", async () => 
   expect(srv.stores.tokens.verifyNodeToken(token)).toBeNull();
 });
 
+test("riftor node join explains a refused token, and stops when its token is revoked", async () => {
+  const command = ["node", "join", srv.url, "--name", "box", "--workdir", join(dir.path, "node")];
+  expect(await riftor(command, { RIFTOR_NODE_TOKEN: "rfn_wrong" })).toEqual({
+    code: 1, out: "", err: "Error: The control plane refused the join token. It is wrong, expired or revoked\n",
+  });
+
+  const { rawToken, record } = srv.stores.tokens.createNodeToken({ label: "box" });
+  const child = spawn(command, { RIFTOR_NODE_TOKEN: rawToken });
+  const online = () => srv.stores.listMachines().find(({ name, status }) => name === "box" && status === "online");
+  while (!online()) await Bun.sleep(10);
+  const { id } = online()!;
+  await ok("node", "token", "revoke", record.id);
+  expect(await child.exited).toBe(1);
+  expect(await child.stdout.text()).toContain("connected as mch_");
+  expect(await child.stderr.text()).toBe("Error: The control plane refused this node: Node token revoked\n");
+  srv.stores.deleteMachine(id);
+});
+
 describe("riftor engagements", () => {
   test("creates with the given scope and lists it", async () => {
     const created = await ok(

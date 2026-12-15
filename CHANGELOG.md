@@ -36,6 +36,14 @@ history, release artifacts and checksums.
 - Reports work again for findings that were saved with text in place of a list.
 - A session no longer starts or resumes on the local machine when its own machine was
   removed. It now says that the machine wasn't found.
+- If an agent can't start on a remote node, the reason appears immediately. It used
+  to take 20 seconds, and then the node looked offline.
+- `riftor node join` says why it can't connect, for example because of a refused
+  token or an unreachable address. It also reports lost connections, and stops when
+  its token is revoked.
+- Two nodes with the same join token no longer take the connection from each other
+  every second: the newer one keeps it. A node that reconnects is no longer shown as
+  offline until its next heartbeat.
 - Failures such as an agent that isn't installed, a node that is offline or a session
   that isn't running no longer count as server errors. They have the HTTP status `502`,
   `503` or `409` instead of `500`.
