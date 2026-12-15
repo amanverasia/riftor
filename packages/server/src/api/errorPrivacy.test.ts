@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { createHttpHandler, type RouteDeps } from "./routes.ts";
+import { createHttpHandler } from "./routes.ts";
+import type { RouteDeps } from "./routes/context.ts";
 
 const master = "synthetic-operator-fixture";
 const sensitive = "fixture-private-text";
