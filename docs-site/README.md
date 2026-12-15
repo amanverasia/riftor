@@ -29,8 +29,10 @@ Do not name test files `*.test.ts` or `*.test.js` here, because the root `bun te
 - `src/styles/custom.css` loads Latin WOFF2 subsets of JetBrains Mono and Silkscreen from
   Fontsource. Astro fingerprints them under `/_astro/`. Keep `font-src 'self'` and the
   notices in `public/font-licenses.txt` when updating the fonts.
-- The header and mobile menu share a theme preference. Light and Dark use Starlight's
-  `starlight-theme` key; Auto clears it and follows changes to the system theme.
+- The header and mobile menu share a theme preference. On mobile pages without a
+  menu, including the homepage and 404, the switcher appears below the header.
+  Light and Dark use Starlight's `starlight-theme` key; Auto clears it and follows
+  changes to the system theme.
 - `astro.config.mjs` enables viewport prefetching and points social previews to
   `public/social-card.png` (1200 × 630). `public/robots.txt` references the generated `/sitemap-index.xml`.
 

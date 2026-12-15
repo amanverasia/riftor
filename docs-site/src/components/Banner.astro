@@ -1,0 +1,19 @@
+---
+import Banner from '@astrojs/starlight/components/Banner.astro';
+import ThemeToggle from './ThemeToggle.astro';
+---
+
+<Banner />
+{/* Splash and 404 pages have no mobile menu. Keep the switcher below the fixed header. */}
+{!Astro.locals.starlightRoute.hasSidebar && (
+  <div class="mobile-theme md:sl-hidden print:hidden" data-pagefind-ignore>
+    <ThemeToggle />
+  </div>
+)}
+
+<style>
+  .mobile-theme {
+    padding: 0.75rem var(--sl-content-pad-x) 0;
+    text-align: end;
+  }
+</style>

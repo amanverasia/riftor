@@ -290,6 +290,11 @@ $ riftor share create client --role viewer --expires-hours 48</pre></div>
 <script>
   const menu = document.querySelector<HTMLDetailsElement>('.menu');
   if (menu) {
+    menu.addEventListener('focusout', (event) => {
+      if (menu.open && event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget)) {
+        menu.open = false;
+      }
+    });
     document.addEventListener('click', (event) => {
       if (menu.open && event.target instanceof Element &&
           (!menu.contains(event.target) || event.target.closest('a'))) {

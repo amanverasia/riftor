@@ -3,7 +3,13 @@ title: Mission Control tour
 description: The sections of the Mission Control web UI and what each one is for.
 ---
 
-Mission Control is the web UI served by the control plane. Open the URL that `riftor start` prints. On a terminal the URL carries your token; when the output is piped or detached, paste the token from `~/.riftor/config.json` on the sign-in screen instead. It has two themes, **Paper Light** (the default) and **Warm Ink Dark**, plus a System mode that follows your OS.
+Mission Control is the web UI served by the control plane. Open the URL that `riftor start` prints. On a terminal the URL carries your token; when the output is piped or detached, paste the token from `~/.riftor/config.json` on the sign-in screen instead.
+
+In **Settings → Appearance**, choose **Paper Light** (the default), **Warm Ink Dark**
+or **Follow System**. The pressed button identifies your saved preference. With
+**Follow System** selected, the colors change with your OS. The sidebar theme
+button switches to the opposite colors and saves that choice. Select **Follow
+System** again to resume automatic switching.
 
 The sidebar groups the app into engagement views and infrastructure views.
 
