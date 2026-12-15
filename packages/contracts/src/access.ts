@@ -1,4 +1,5 @@
-export type AccessRole = "admin" | "operator" | "viewer";
+export const ACCESS_ROLES = ["admin", "operator", "viewer"] as const;
+export type AccessRole = (typeof ACCESS_ROLES)[number];
 
 export type BindMode = "loopback" | "tailscale" | "all";
 

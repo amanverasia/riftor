@@ -1,4 +1,4 @@
-import type { AccessRole, ScopeMode } from "@riftor/contracts";
+import { ACCESS_ROLES, type AccessRole, type ScopeMode } from "@riftor/contracts";
 
 export interface ParsedFlags {
   positional: string[];
@@ -109,8 +109,6 @@ export function parseTimeoutMs(raw: string | boolean | undefined, flag = "timeou
   }
   return Math.round(seconds * 1000);
 }
-
-const ACCESS_ROLES: readonly AccessRole[] = ["admin", "operator", "viewer"];
 
 export function parseRole(raw: string | boolean | undefined): AccessRole {
   if (raw === undefined) return "operator";

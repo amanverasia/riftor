@@ -1,13 +1,16 @@
-export type ProviderKind = "omp" | "pi" | "acp";
-export type AgentRole =
-  | "orchestrator"
-  | "red_teamer"
-  | "report_maker"
-  | "planner"
-  | "operator"
-  | "recon"
-  | "tester"
-  | "analyst";
+export const PROVIDER_KINDS = ["omp", "pi", "acp"] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+export const AGENT_ROLES = [
+  "orchestrator",
+  "red_teamer",
+  "report_maker",
+  "planner",
+  "operator",
+  "recon",
+  "tester",
+  "analyst",
+] as const;
+export type AgentRole = (typeof AGENT_ROLES)[number];
 
 export const ORCHESTRATOR_ROLES: ReadonlySet<AgentRole> = new Set([
   "orchestrator",

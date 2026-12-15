@@ -56,6 +56,7 @@ bun run riftor start  # Start built control plane locally
 4. **RBAC, secrets, and trust boundaries:**
    - **`viewer` role:** Strictly read-only (`GET` requests + `POST /api/engagements/:id/scope/check`). Viewers must receive HTTP `403` on mutations and on unredacted report requests (`?redacted=false`). In the web UI, **hide** mutating controls for `viewer` tokens and display a clear `Viewer · read-only` indicator.
    - **Session tokens (`sessionCtx`):** Scoped strictly to their engagement, cannot access global `/mcp`, and **must not** be allowed to self-approve findings (agent-created findings always default to `reviewState: "needs_review"` server-side).
+   - **Request bodies:** Read them with `readBody` (`packages/server/src/api/requestBody.ts`) and list every field. Never call `req.json()` in a route, because an unchecked value can reach a safety decision.
    - **No real secrets in code or tests:** Never hardcode real credentials or expose `~/.riftor/secrets.json` / `config.json` values over REST. Synthetic fixtures and sample engagements must use obviously fake, non-live placeholders.
    - **Nonce framing:** Target output returned to agents via `riftor_http` / `riftor_recon` must remain wrapped in untrusted nonce delimiters.
    - **Auth bootstrap:** Preserve `#token=` / `?token=` extraction in `bootstrapTokenFromUrl()` (`packages/web/src/api.ts`). If persisting navigation query params, strip only `token` rather than discarding unrelated query parameters.

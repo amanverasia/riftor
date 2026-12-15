@@ -39,9 +39,21 @@ import {
   type SessionMessageRole,
   type SessionStatus,
 } from "@riftor/contracts";
-import { parseJson } from "./util.ts";
+import { parseJson, parseList, stringList } from "./util.ts";
 
 // Each function turns a database row into the record that the rest of the server uses.
+
+function parseScope(raw: unknown): Scope {
+  const scope = parseJson<Partial<Scope> | null>(String(raw), null) ?? {};
+  return {
+    ...scope,
+    target: String(scope.target ?? ""),
+    inScope: stringList(scope.inScope),
+    outOfScope: stringList(scope.outOfScope),
+    // Anything else comes from a typo. Reading that as flexible would let more hosts through.
+    mode: scope.mode === "flexible" ? "flexible" : "strict",
+  };
+}
 
 export function mapEngagement(r: Record<string, unknown>): Engagement {
   return omitUndefined<Engagement>({
@@ -49,12 +61,7 @@ export function mapEngagement(r: Record<string, unknown>): Engagement {
     name: String(r.name),
     slug: String(r.slug),
     workdir: String(r.workdir),
-    scope: parseJson<Scope>(String(r.scope_json), {
-      target: "",
-      inScope: [],
-      outOfScope: [],
-      mode: "strict",
-    }),
+    scope: parseScope(r.scope_json),
     noiseProfile: String(r.noise_profile) as NoiseProfile,
     budgetUsd: r.budget_usd !== null && r.budget_usd !== undefined ? Number(r.budget_usd) : undefined,
     status: String(r.status) as Engagement["status"],
@@ -72,7 +79,7 @@ export function mapAsset(r: Record<string, unknown>): Asset {
     normalizedValue: String(r.normalized_value),
     parentAssetId: r.parent_asset_id ? String(r.parent_asset_id) : undefined,
     coverageStatus: String(r.coverage_status) as AssetCoverageStatus,
-    tags: parseJson<string[]>(String(r.tags_json), []),
+    tags: parseList(r.tags_json),
     metadata: parseJson<Record<string, unknown>>(String(r.metadata_json), {}),
     discoveredBySessionId: r.discovered_by_session_id ? String(r.discovered_by_session_id) : undefined,
     machineId: r.machine_id ? String(r.machine_id) : undefined,
@@ -91,7 +98,7 @@ export function mapExploration(r: Record<string, unknown>): ExplorationNode {
     status: String(r.status) as ExplorationNodeStatus,
     parentId: r.parent_id ? String(r.parent_id) : undefined,
     assignedSessionId: r.assigned_session_id ? String(r.assigned_session_id) : undefined,
-    anchorAssetIds: parseJson<string[]>(String(r.anchor_asset_ids_json), []),
+    anchorAssetIds: parseList(r.anchor_asset_ids_json),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
   });
@@ -108,15 +115,15 @@ export function mapFinding(r: Record<string, unknown>): Finding {
     status: String(r.status) as FindingStatus,
     description: String(r.description),
     endpoint: r.endpoint ? String(r.endpoint) : undefined,
-    steps: parseJson<string[]>(String(r.steps_json), []),
+    steps: parseList(r.steps_json),
     impact: String(r.impact),
     remediation: r.remediation ? String(r.remediation) : undefined,
     cvss: r.cvss ? String(r.cvss) : undefined,
     cwe: r.cwe ? String(r.cwe) : undefined,
-    references: parseJson<string[]>(String(r.references_json), []),
-    tags: parseJson<string[]>(String(r.tags_json), []),
-    assetIds: parseJson<string[]>(String(r.asset_ids_json), []),
-    evidenceIds: parseJson<string[]>(String(r.evidence_ids_json), []),
+    references: parseList(r.references_json),
+    tags: parseList(r.tags_json),
+    assetIds: parseList(r.asset_ids_json),
+    evidenceIds: parseList(r.evidence_ids_json),
     reviewState: String(r.review_state ?? "needs_review") as FindingReviewState,
     reviewRationale: r.review_rationale ? String(r.review_rationale) : undefined,
     reviewedBy: r.reviewed_by ? String(r.reviewed_by) : undefined,
@@ -248,7 +255,7 @@ export function mapApproval(r: Record<string, unknown>): ApprovalRequest {
     title: String(r.title),
     message: String(r.message),
     details: parseJson<Record<string, unknown>>(String(r.details_json), {}),
-    options: r.options_json ? parseJson<string[]>(String(r.options_json), []) : undefined,
+    options: r.options_json ? parseList(r.options_json) : undefined,
     rpcRequestId: r.rpc_request_id ? String(r.rpc_request_id) : undefined,
     status: String(r.status) as ApprovalStatus,
     decisionNote: r.decision_note ? String(r.decision_note) : undefined,

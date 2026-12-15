@@ -1,6 +1,8 @@
-export type NoiseProfile = "quiet" | "balanced" | "aggressive";
+export const NOISE_PROFILES = ["quiet", "balanced", "aggressive"] as const;
+export type NoiseProfile = (typeof NOISE_PROFILES)[number];
 
-export type ScopeMode = "strict" | "flexible";
+export const SCOPE_MODES = ["strict", "flexible"] as const;
+export type ScopeMode = (typeof SCOPE_MODES)[number];
 
 export interface Scope {
   target: string;
@@ -12,7 +14,8 @@ export interface Scope {
   notes?: string;
 }
 
-export type EngagementStatus = "active" | "paused" | "archived";
+export const ENGAGEMENT_STATUSES = ["active", "paused", "archived"] as const;
+export type EngagementStatus = (typeof ENGAGEMENT_STATUSES)[number];
 
 export interface Engagement {
   id: string;
@@ -27,21 +30,20 @@ export interface Engagement {
   updatedAt: string;
 }
 
-export type AssetKind =
-  | "root_domain"
-  | "subdomain"
-  | "ip"
-  | "cidr"
-  | "service"
-  | "app"
-  | "endpoint"
-  | "parameter";
+export const ASSET_KINDS = [
+  "root_domain",
+  "subdomain",
+  "ip",
+  "cidr",
+  "service",
+  "app",
+  "endpoint",
+  "parameter",
+] as const;
+export type AssetKind = (typeof ASSET_KINDS)[number];
 
-export type AssetCoverageStatus =
-  | "untested"
-  | "in_progress"
-  | "tested"
-  | "out_of_scope";
+export const ASSET_COVERAGE_STATUSES = ["untested", "in_progress", "tested", "out_of_scope"] as const;
+export type AssetCoverageStatus = (typeof ASSET_COVERAGE_STATUSES)[number];
 
 export interface Asset {
   id: string;
@@ -59,19 +61,11 @@ export interface Asset {
   updatedAt: string;
 }
 
-export type ExplorationNodeKind =
-  | "goal"
-  | "intent"
-  | "fact"
-  | "finding"
-  | "hint";
+export const EXPLORATION_NODE_KINDS = ["goal", "intent", "fact", "finding", "hint"] as const;
+export type ExplorationNodeKind = (typeof EXPLORATION_NODE_KINDS)[number];
 
-export type ExplorationNodeStatus =
-  | "open"
-  | "in_progress"
-  | "completed"
-  | "proven"
-  | "blocked";
+export const EXPLORATION_NODE_STATUSES = ["open", "in_progress", "completed", "proven", "blocked"] as const;
+export type ExplorationNodeStatus = (typeof EXPLORATION_NODE_STATUSES)[number];
 
 export interface ExplorationNode {
   id: string;
@@ -87,16 +81,14 @@ export interface ExplorationNode {
   updatedAt: string;
 }
 
-export type FindingSeverity = "critical" | "high" | "medium" | "low" | "info";
-export type FindingConfidence = "high" | "medium" | "low";
-export type FindingStatus =
-  | "open"
-  | "confirmed"
-  | "duplicate"
-  | "wontfix"
-  | "fixed"
-  | "accepted";
-export type FindingReviewState = "needs_review" | "approved" | "rejected" | "needs_more_evidence";
+export const FINDING_SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
+export const FINDING_CONFIDENCES = ["high", "medium", "low"] as const;
+export type FindingConfidence = (typeof FINDING_CONFIDENCES)[number];
+export const FINDING_STATUSES = ["open", "confirmed", "duplicate", "wontfix", "fixed", "accepted"] as const;
+export type FindingStatus = (typeof FINDING_STATUSES)[number];
+export const FINDING_REVIEW_STATES = ["needs_review", "approved", "rejected", "needs_more_evidence"] as const;
+export type FindingReviewState = (typeof FINDING_REVIEW_STATES)[number];
 
 export interface Finding {
   id: string;
@@ -126,15 +118,18 @@ export interface Finding {
   updatedAt: string;
 }
 
-export type EvidenceKind =
-  | "http_exchange"
-  | "caido_request"
-  | "poc_script"
-  | "command_output"
-  | "screenshot"
-  | "file";
+export const EVIDENCE_KINDS = [
+  "http_exchange",
+  "caido_request",
+  "poc_script",
+  "command_output",
+  "screenshot",
+  "file",
+] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
 
-export type EvidenceSource = "caido" | "http" | "agent" | "manual";
+export const EVIDENCE_SOURCES = ["caido", "http", "agent", "manual"] as const;
+export type EvidenceSource = (typeof EVIDENCE_SOURCES)[number];
 
 export interface Evidence {
   id: string;

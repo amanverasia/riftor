@@ -1,8 +1,9 @@
-import type { AgentRole, ProviderKind } from "@riftor/contracts";
+import { AGENT_ROLES, PROVIDER_KINDS } from "@riftor/contracts";
 import { resolveScopedWorkdir } from "../../security/scopedWorkdir.ts";
 import { sessionSubtreeIds } from "../../security/sessionAuthority.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
-import { errJson, json, parseMessagePage, readJsonBody } from "../http.ts";
+import { errJson, json, parseMessagePage } from "../http.ts";
+import { flag, number, oneOf, readBody, requiredText, text } from "../requestBody.ts";
 import type { RouteContext } from "./context.ts";
 
 /** Tools that agents call with their session token. */
@@ -17,26 +18,22 @@ export async function agentRoutes(ctx: RouteContext): Promise<Response | null> {
       return errJson("Forbidden: active session token required", 403);
     }
     if (!browserHub) return errJson("Browser harness unavailable", 500);
-    const body = await readJsonBody<{
-      action?: string;
-      engagementId?: string;
-      url?: string;
-      selector?: string;
-      x?: number;
-      y?: number;
-      text?: string;
-      clear?: boolean;
-      submit?: boolean;
-      profileName?: string;
-      title?: string;
-      findingId?: string;
-      format?: "jpeg" | "png";
-    }>(req);
-    if (
-      typeof body.engagementId === "string" &&
-      body.engagementId.trim() &&
-      body.engagementId.trim() !== sessionCtx.engagementId
-    ) {
+    const body = await readBody(req, {
+      action: text,
+      engagementId: text,
+      url: text,
+      selector: text,
+      x: number,
+      y: number,
+      text,
+      clear: flag,
+      submit: flag,
+      profileName: text,
+      title: text,
+      findingId: text,
+      format: oneOf(["jpeg", "png"]),
+    });
+    if (body.engagementId?.trim() && body.engagementId.trim() !== sessionCtx.engagementId) {
       return errJson("Forbidden: token restricted to another engagement", 403);
     }
     return json(await browserHub.handleAgentAction(sessionCtx, body));
@@ -75,8 +72,7 @@ export async function agentRoutes(ctx: RouteContext): Promise<Response | null> {
       return json(redactForViewer(principal, stores.pageSessionMessages(sId, page)));
     }
     if (action === "prompt" && method === "POST") {
-      const body = await readJsonBody<{ message?: string; steer?: boolean }>(req);
-      if (!body.message) return errJson("message is required");
+      const body = await readBody(req, { message: requiredText, steer: flag });
       await sessionManager.guideSession(sId, body.message, {
         steer: Boolean(body.steer),
         fromSessionId: sessionCtx?.sessionId,
@@ -84,7 +80,7 @@ export async function agentRoutes(ctx: RouteContext): Promise<Response | null> {
       return json({ ok: true });
     }
     if (action === "settle" && method === "POST") {
-      const body = await readJsonBody<{ summary?: string }>(req).catch(() => ({} as { summary?: string }));
+      const body = await readBody(req, { summary: text });
       const updated = sessionManager.settleSession(sId, {
         summary: body.summary,
         actorSessionId: sessionCtx?.sessionId,
@@ -92,7 +88,7 @@ export async function agentRoutes(ctx: RouteContext): Promise<Response | null> {
       return json({ session: updated });
     }
     if (action === "archive" && method === "POST") {
-      const body = await readJsonBody<{ reason?: string }>(req).catch(() => ({} as { reason?: string }));
+      const body = await readBody(req, { reason: text });
       const updated = sessionManager.archiveSession(sId, {
         reason: body.reason,
         actorSessionId: sessionCtx?.sessionId,
@@ -102,17 +98,17 @@ export async function agentRoutes(ctx: RouteContext): Promise<Response | null> {
   }
 
   if (path === "/api/agent/delegate" && method === "POST") {
-    const body = await readJsonBody<{
-      engagementId?: string;
-      parentSessionId?: string;
-      role?: AgentRole;
-      machineId?: string;
-      provider?: ProviderKind;
-      title?: string;
-      task?: string;
-    }>(req);
+    const body = await readBody(req, {
+      engagementId: text,
+      parentSessionId: text,
+      role: oneOf(AGENT_ROLES),
+      machineId: text,
+      provider: oneOf(PROVIDER_KINDS),
+      title: text,
+      task: requiredText,
+    });
     const engagementId = sessionCtx?.engagementId || body.engagementId;
-    if (!engagementId || !body.task) return errJson("engagementId and task are required");
+    if (!engagementId) return errJson("engagementId is required");
     if (principal?.engagementId && engagementId !== principal.engagementId) {
       return errJson("Forbidden: token restricted to another engagement", 403);
     }

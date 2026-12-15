@@ -81,6 +81,22 @@ describe("Expanded /mcp JSON-RPC server", () => {
     expect(listedFindings.some((f) => f.id === added.id)).toBe(true);
   });
 
+  test("names an argument it can't use instead of saving it", async () => {
+    async function refusal(name: string, args: Record<string, unknown>) {
+      const { result } = await rpc("tools/call", { name, arguments: { engagementId, ...args } });
+      const { isError, content } = result as { isError?: boolean; content: Array<{ text: string }> };
+      expect(isError).toBe(true);
+      return content[0]!.text;
+    }
+    const before = [srv.stores.listFindings(engagementId).length, srv.stores.listAssets(engagementId).length];
+    expect(await refusal("riftor_finding_add", { title: "XSS", severity: "High" }))
+      .toBe("severity must be one of: critical, high, medium, low, info");
+    expect(await refusal("riftor_asset_bulk_add", { items: [{ kind: "host", value: "a.test" }] }))
+      .toStartWith("items[0].kind must be one of: root_domain,");
+    expect(await refusal("riftor_delegate", { role: "recon" })).toBe("task is required");
+    expect([srv.stores.listFindings(engagementId).length, srv.stores.listAssets(engagementId).length]).toEqual(before);
+  });
+
   test("adds and lists evidence with SHA-256 chain intact, reads sessions, and exports redacted reports", async () => {
     const addedEv = (await callTool("riftor_evidence_add", {
       engagementId,

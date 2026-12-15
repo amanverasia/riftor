@@ -64,7 +64,7 @@ import {
   mapSessionMessage,
 } from "./rows.ts";
 import { TokenStore } from "./tokenStore.ts";
-import { nowIso, parseJson, slugify } from "./util.ts";
+import { nowIso, parseList, slugify } from "./util.ts";
 import { scaffoldEngagementWorkdir } from "./workdir.ts";
 
 /** Everything `EvidenceSummary` has. Leaves out the captured request, response and cURL command. */
@@ -743,7 +743,7 @@ export class RiftorStores {
           evidence_ids_json: string;
         } | null;
         if (fRow) {
-          const list = parseJson<string[]>(fRow.evidence_ids_json, []);
+          const list = parseList(fRow.evidence_ids_json);
           if (!list.includes(id)) {
             list.push(id);
             this.db
