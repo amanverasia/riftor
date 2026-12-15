@@ -1,6 +1,6 @@
 {
   // Riftor telemetry ingest Worker (issue #59). Deploy: see README.md in this directory.
-  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "riftor-telemetry",
   "main": "src/worker.ts",
   "compatibility_date": "2026-12-01",
