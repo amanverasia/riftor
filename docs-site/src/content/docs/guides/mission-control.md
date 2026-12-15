@@ -58,11 +58,22 @@ The UI follows your token. A `viewer` token sees a `Viewer · read-only` indicat
 
 ## Connection status
 
-A status label in the header reads `Live`, `Connecting...`, `Reconnecting...` or `Disconnected`, so you can tell when the live stream drops.
+A status label at the bottom of the sidebar reads `Live`, `Connecting...`, `Reconnecting...` or `Disconnected`, so you can tell when the live stream drops. Hover over it to see when data last arrived.
+
+The control plane sends a heartbeat every 15 seconds, even when nothing happens.
+If Mission Control hears nothing for 40 seconds, for example after your laptop
+wakes up, it opens a new connection and reloads the workspace. While the
+connection is down, a banner says so and warns when what you see may be out of date.
 
 After five unsuccessful automatic retries, the status changes to **Disconnected**.
-**Reconnect now** starts another attempt. A network error does not remove the
-saved sign-in.
+**Reconnect now** starts another attempt, and so does your browser coming back
+online. A network error does not remove the saved sign-in.
+
+## When an action fails
+
+If a change can't be saved, the reason appears next to the control you used, and
+what you typed stays in place so you can try again. Buttons are disabled while
+their request is running, so clicking twice doesn't repeat it.
 
 When the server rejects the current token, Mission Control closes the private
 views, removes that token from the browser and shows an empty sign-in form.
