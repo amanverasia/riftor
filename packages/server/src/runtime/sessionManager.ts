@@ -1,5 +1,5 @@
 import { buildAgentBaseEnv } from "./sessionEnv.ts";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -19,6 +19,7 @@ import {
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import { loadSecrets } from "../config.ts";
+import { newId } from "../db/ids.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { recordSessionTokenUsage } from "../telemetry/rollup.ts";
 import { AcpClient, type AcpServerRequest } from "./acpClient.ts";
@@ -529,7 +530,7 @@ export class SessionManager {
       input.workdir ||
       (isRemote ? machine.remoteWorkdir || `/tmp/riftor/${engagement.slug}` : engagement.workdir);
 
-    const sessionId = `ses_${randomUUID().slice(0, 8)}`;
+    const sessionId = newId("ses");
     const sessionDir = isRemote
       ? `~/.riftor/sessions/${sessionId}`
       : join(this.config.dataDir, "sessions", sessionId);

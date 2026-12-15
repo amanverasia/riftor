@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
   ActivityEvent,
@@ -15,6 +14,7 @@ import type {
   OrchestrationEventKind,
   SessionMessage,
 } from "@riftor/contracts";
+import { newId } from "./ids.ts";
 import { computeEvidenceSha256, scaffoldEngagementWorkdir, type RiftorStores } from "./stores.ts";
 
 export interface EngagementArchive {
@@ -38,10 +38,6 @@ export interface EngagementArchive {
 function slugify(value: string): string {
   const words = value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
   return words.join("-").slice(0, 48) || "engagement";
-}
-
-function newId(prefix: string): string {
-  return `${prefix}_${randomUUID().slice(0, 8)}`;
 }
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -617,7 +613,7 @@ export function importEngagementArchive(
         }
       }
       insertAct.run(
-        remapped ? `act_${randomUUID().replace(/-/g, "").slice(0, 12)}` : act.id,
+        remapped ? newId("act") : act.id,
         targetEngId,
         act.type,
         act.actor,

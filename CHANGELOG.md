@@ -30,6 +30,8 @@ history, release artifacts and checksums.
   tool. `GET /api/sessions/<id>/messages` returns one page and a `nextBefore`
   cursor. See the new [REST API reference](https://docs.riftor.dev/reference/rest-api/).
 - A pending approval no longer drops out of Mission Control after 100 newer ones.
+- Saving evidence or a large batch of assets no longer fails now and then in big
+  databases. Two ids could be the same, so new ones are four digits longer.
 - Mission Control no longer misses updates after its connection stalled, for
   example on a phone in the background. It reconnects and loads the current
   state. Live updates and the extension sent to nodes are compressed.

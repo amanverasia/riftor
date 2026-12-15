@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -53,6 +53,7 @@ import {
   type SessionMessageRole,
   type SessionStatus,
 } from "@riftor/contracts";
+import { newId } from "./ids.ts";
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -274,7 +275,7 @@ export class RiftorStores {
   ): Engagement {
     const eng = this.db
       .transaction(() => {
-        const id = `eng_${randomUUID().slice(0, 8)}`;
+        const id = newId("eng");
         const baseSlug = slugify(input.name);
         let slug = baseSlug;
         let suffix = 2;
@@ -345,7 +346,7 @@ export class RiftorStores {
       const placeholders = chunk.map(() => "(?, ?, ?, ?, 0, '', ?)").join(", ");
       const params: string[] = [];
       for (const item of chunk) {
-        params.push(`meth_${randomUUID().slice(0, 8)}`, engagementId, item.category, item.name, ts);
+        params.push(newId("meth"), engagementId, item.category, item.name, ts);
       }
       this.db
         .query(
@@ -493,7 +494,7 @@ export class RiftorStores {
             }
           }
 
-          const id = `ast_${randomUUID().slice(0, 8)}`;
+          const id = newId("ast");
           const inserted = insertAssetStmt.get(
             id,
             engagementId,
@@ -581,7 +582,7 @@ export class RiftorStores {
       anchorAssetIds?: string[];
     },
   ): ExplorationNode {
-    const id = `exp_${randomUUID().slice(0, 8)}`;
+    const id = newId("exp");
     const ts = nowIso();
     this.db
       .query(
@@ -706,7 +707,7 @@ export class RiftorStores {
                   (Boolean(epNorm) && f.endpoint?.trim().toLowerCase() === epNorm && f.title.toLowerCase().includes(firstWord)),
               );
 
-            const id = `fnd_${randomUUID().slice(0, 8)}`;
+            const id = newId("fnd");
             const ts = nowIso();
 
             const insertedRow = this.db
@@ -915,7 +916,7 @@ export class RiftorStores {
     ) {
       throw new Error(`Asset not found in engagement: ${input.assetId}`);
     }
-    const id = `ev_${randomUUID().slice(0, 8)}`;
+    const id = newId("ev");
     const createdAt = nowIso();
     const rawResponse = input.rawResponse ?? input.content;
 
@@ -1346,7 +1347,7 @@ export class RiftorStores {
   }
 
   addNote(engagementId: string, text: string, author = "operator", authorSessionId?: string): EngagementNote {
-    const id = `note_${randomUUID().slice(0, 8)}`;
+    const id = newId("note");
     const ts = nowIso();
     this.db
       .query("INSERT INTO notes (id, engagement_id, text, author, created_at, author_session_id) VALUES (?, ?, ?, ?, ?, ?)")
@@ -1407,7 +1408,7 @@ export class RiftorStores {
     remoteWorkdir?: string;
     daemonUrl?: string;
   }): Machine {
-    const id = `mch_${randomUUID().slice(0, 8)}`;
+    const id = newId("mch");
     const ts = nowIso();
     const emptyCaps: MachineCapabilities = {
       hostname: input.sshTarget || input.name,
@@ -1479,7 +1480,7 @@ export class RiftorStores {
       }
     }
 
-    const id = `mch_${randomUUID().slice(0, 8)}`;
+    const id = newId("mch");
     this.db
       .query(
         `INSERT INTO machines (id, name, kind, daemon_url, status, capabilities_json, last_probed_at, created_at, updated_at)
@@ -1581,7 +1582,7 @@ export class RiftorStores {
     parentSessionId?: string;
     intentNodeId?: string;
   }): AgentSession {
-    const id = input.id || `ses_${randomUUID().slice(0, 8)}`;
+    const id = input.id || newId("ses");
     const ts = nowIso();
     this.db
       .query(
@@ -1752,7 +1753,7 @@ export class RiftorStores {
       try {
         return this.db
           .transaction(() => {
-            const id = `msg_${randomUUID().slice(0, 8)}`;
+            const id = newId("msg");
             const ts = nowIso();
             const row = this.db
               .query(
@@ -1798,7 +1799,7 @@ export class RiftorStores {
   // ─── Activity timeline (append-only) ──────────────────────────────────────
 
   appendActivity(input: Omit<ActivityEvent, "id" | "createdAt"> & { createdAt?: string }): ActivityEvent {
-    const id = `act_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const id = newId("act");
     const createdAt = input.createdAt ?? nowIso();
     this.db
       .query(
@@ -1918,7 +1919,7 @@ export class RiftorStores {
     label: string;
     detail?: string;
   }): OrchestrationEvent {
-    const id = `oev_${randomUUID().slice(0, 8)}`;
+    const id = newId("oev");
     const ts = nowIso();
     this.db
       .query(
@@ -2035,7 +2036,7 @@ export class RiftorStores {
     options?: string[];
     rpcRequestId?: string;
   }): ApprovalRequest {
-    const id = `apr_${randomUUID().slice(0, 8)}`;
+    const id = newId("apr");
     const ts = nowIso();
     this.db
       .query(
@@ -2117,7 +2118,7 @@ export class RiftorStores {
     engagementId?: string;
     expiresInHours?: number;
   }): { record: AccessTokenRecord; rawToken: string } {
-    const id = `tok_${randomUUID().slice(0, 8)}`;
+    const id = newId("tok");
     const rawToken = `rft_${randomBytes(24).toString("hex")}`;
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
     const tokenPrefix = rawToken.slice(0, 12);
@@ -2235,7 +2236,7 @@ export class RiftorStores {
     record: NodeJoinTokenRecord;
     rawToken: string;
   } {
-    const id = `ntk_${randomUUID().slice(0, 8)}`;
+    const id = newId("ntk");
     const rawToken = `rfn_${randomBytes(24).toString("hex")}`;
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
     const tokenPrefix = rawToken.slice(0, 12);
