@@ -89,7 +89,7 @@ interface ExtensionApi {
   exec(
     cmd: string,
     args: string[],
-    opts?: { signal?: AbortSignal; timeout?: number },
+    opts?: { signal?: AbortSignal | undefined; timeout?: number },
   ): Promise<ExtensionExecResult>;
 }
 
@@ -167,8 +167,8 @@ export interface ScopedHttpRequest {
   url: string;
   method: string;
   headers: string[];
-  body?: string;
-  cookie?: string;
+  body?: string | undefined;
+  cookie?: string | undefined;
 }
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
@@ -1117,7 +1117,7 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
               discoveredSubs.map((sub) => ({
                 kind: sub === baseHost ? "root_domain" : "subdomain",
                 value: sub,
-                parentValue: sub === baseHost ? undefined : baseHost,
+                ...(sub === baseHost ? {} : { parentValue: baseHost }),
               })),
             );
           } catch {
@@ -1379,7 +1379,7 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
       const baselineObs = { status: baseline.status, bodyLength: baseline.body.length, elapsedMs: baseline.elapsedMs, body: baseline.body };
       const controlObs = asObservation(control);
 
-      const results: Array<{ payload: string; verdict: string; reason: string; signal?: string; status: number; length: number; elapsedMs: number; body: string }> = [];
+      const results: Array<{ payload: string; verdict: string; reason: string; signal?: string | undefined; status: number; length: number; elapsedMs: number; body: string }> = [];
       for (const payload of chosenPayloads) {
         if (delayMs > 0 && results.length > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
         let res = await run(payload, probeClass === "crlf");
@@ -1391,7 +1391,7 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
           res = await run(payload, false);
           obs = asObservation(res);
           if (classify().verdict !== "confirmed") {
-            verdict = { verdict: "likely", reason: `${verdict.reason} It did not reproduce on retry.`, signal: verdict.signal, basis: "timing" };
+            verdict = { ...verdict, verdict: "likely", reason: `${verdict.reason} It did not reproduce on retry.` };
           }
         }
         results.push({

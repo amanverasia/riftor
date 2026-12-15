@@ -24,6 +24,8 @@ suite's aggregate LCOV totals (85% lines, 80% functions). A partial coverage
 run can fall below these thresholds. `bun run test:e2e` rebuilds before running Playwright;
 install its Chromium browser first with `bunx playwright install chromium`.
 Use a dedicated `*.test.ts` file for a new behavior.
+CI also fails on dependencies with a known high-severity vulnerability
+(`bun audit --audit-level=high`) and runs CodeQL.
 Fixtures must be synthetic. Close databases and remove temporary files even on
 failed assertions. Do not publish local data, real credentials or raw test traces.
 
@@ -55,5 +57,6 @@ Keep `*.test.ts` and `*.test.js` out of `docs-site/` to avoid root test discover
 When preparing a release, move the relevant Unreleased entries under a dated
 version heading linked to the GitHub release. Note compatibility changes and
 any required action first. Keep an empty Unreleased section for the next PR.
-The tag workflow generates the full list of changes on GitHub. Coordinate
+The tag workflow builds the archives, checksums and Homebrew formula, and
+generates the full list of changes on GitHub. Coordinate
 security notes with the private advisory before publishing them.

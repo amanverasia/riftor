@@ -17,7 +17,6 @@ import { resolveBundledAssetPaths } from "../config.ts";
 import { parseSha256Sums, renderHomebrewFormula } from "../../../../scripts/generate-homebrew-formula.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../../..");
-const FORMULA_PATH = join(REPO_ROOT, "Formula/riftor.rb");
 const INSTALL_SH_PATH = join(REPO_ROOT, "install.sh");
 const INSTALL_MJS_PATH = join(REPO_ROOT, "scripts/riftor-install.mjs");
 
@@ -152,22 +151,26 @@ ${V1110_CHECKSUMS["riftor-linux-x64.tar.gz"]}  riftor-linux-x64.tar.gz
   ).toThrow();
 });
 
-test("renderHomebrewFormula validates targets/hashes and matches committed Formula/riftor.rb", () => {
+test("renderHomebrewFormula points every platform at its verified release archive", () => {
   const rendered = renderHomebrewFormula({
     version: "v1.11.0",
     repo: "amanverasia/riftor",
     checksums: { ...V1110_CHECKSUMS },
   });
 
-  const committed = readFileSync(FORMULA_PATH, "utf8");
-  expect(rendered).toBe(committed);
+  for (const [archive, sha256] of Object.entries(V1110_CHECKSUMS)) {
+    expect(rendered).toContain(
+      `url "https://github.com/amanverasia/riftor/releases/download/v1.11.0/${archive}"\n      sha256 "${sha256}"`,
+    );
+  }
+  expect(rendered).toContain('version "1.11.0"');
   expect(
     renderHomebrewFormula({
       version: "1.11.0",
       repo: "amanverasia/riftor",
       checksums: { ...V1110_CHECKSUMS },
     }),
-  ).toBe(committed);
+  ).toBe(rendered);
   expect(rendered).toContain('libexec.install "riftor", "riftor-extension.mjs", "web-dist"');
   expect(rendered).toContain('bin.write_env_script libexec/"riftor"');
   expect(rendered).toContain('RIFTOR_EXTENSION_PATH: libexec/"riftor-extension.mjs"');
@@ -202,7 +205,7 @@ test("renderHomebrewFormula validates targets/hashes and matches committed Formu
 
   const rubyBin = Bun.which("ruby");
   if (rubyBin) {
-    const check = Bun.spawnSync([rubyBin, "-c", FORMULA_PATH], { stdout: "pipe", stderr: "pipe" });
+    const check = Bun.spawnSync([rubyBin, "-c", "-"], { stdin: Buffer.from(rendered), stdout: "pipe", stderr: "pipe" });
     expect(check.exitCode).toBe(0);
   }
 });
