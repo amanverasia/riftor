@@ -19,7 +19,6 @@ import type {
 import {
   CheckSquare,
   Crosshair,
-  Edit3,
   FlaskConical,
   Globe,
   History,
@@ -27,7 +26,6 @@ import {
   Menu,
   Monitor,
   Moon,
-  MoreHorizontal,
   Plus,
   RefreshCw,
   Server,
@@ -36,7 +34,6 @@ import {
   ShieldAlert,
   Sun,
   Terminal,
-  Trash2,
   WandSparkles,
   WifiOff,
   X,
@@ -45,9 +42,10 @@ import { apiFetch, buildWsUrl, getStoredToken, rejectAuthToken } from "./api.ts"
 import { AuthBoundary } from "./components/AuthBoundary.tsx";
 import { ApprovalDrawer } from "./components/ApprovalDrawer.tsx";
 import { DashboardView } from "./components/DashboardView.tsx";
+import { EngagementMenu } from "./components/EngagementMenu.tsx";
+import { Modal } from "./components/Modal.tsx";
 import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts";
 import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
-import { useModalFocus } from "./lib/useModalFocus.ts";
 import { applyTheme, getSavedTheme, resolveEffectiveAppearance, type ThemeMode } from "./theme.ts";
 import { TelemetryNoticeBanner } from "./components/TelemetrySettings.tsx";
 
@@ -148,7 +146,6 @@ function Workspace() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [highlightApprovalId, setHighlightApprovalId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [engMenuOpen, setEngMenuOpen] = useState(false);
 
   // Deep-link navigation filters
   const [scopeAssetFilter, setScopeAssetFilter] = useState<"all" | AssetCoverageStatus>(initialUrl.assetFilter ?? "all");
@@ -205,10 +202,6 @@ function Workspace() {
 
   // Delete confirmation modal
   const [showDeleteEng, setShowDeleteEng] = useState(false);
-  const createEngRef = useRef<HTMLFormElement>(null);
-  const editEngRef = useRef<HTMLFormElement>(null);
-  const deleteEngRef = useRef<HTMLDivElement>(null);
-  const mobileNavRef = useRef<HTMLElement>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Single source of truth for appearance: the sidebar toggle and Settings both go through here.
@@ -589,19 +582,16 @@ function Workspace() {
   }, [wsState]);
 
   useEffect(() => {
-    if (!showCreateEng && !showEditEng && !showDeleteEng && !engMenuOpen && !mobileMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShowCreateEng(false);
-        setShowEditEng(false);
-        setShowDeleteEng(false);
-        setEngMenuOpen(false);
-        setMobileMenuOpen(false);
-      }
+    if (!mobileMenuOpen) return;
+    // At the lg breakpoint navigation becomes a permanent, non-modal sidebar.
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const closeOnDesktop = () => {
+      if (desktop.matches) setMobileMenuOpen(false);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showCreateEng, showEditEng, showDeleteEng, engMenuOpen, mobileMenuOpen]);
+    closeOnDesktop();
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (!activeEngagementId) {
@@ -760,7 +750,6 @@ function Workspace() {
     setEditEngStatus(eng.status);
     setEditEngInScope(eng.scope.inScope.join("\n"));
     setEditEngOutScope(eng.scope.outOfScope.join("\n"));
-    setEngMenuOpen(false);
     setShowEditEng(true);
   }
 
@@ -804,14 +793,8 @@ function Workspace() {
     }
   }
 
-  // Declared before the token gate so the modal/drawer hooks below always run in the same order.
   const activeEngagement =
     snapshot?.engagement ?? engagements.find((e) => e.id === activeEngagementId) ?? null;
-
-  useModalFocus(showCreateEng, createEngRef);
-  useModalFocus(showEditEng && Boolean(activeEngagement), editEngRef);
-  useModalFocus(showDeleteEng && Boolean(activeEngagement), deleteEngRef);
-  useModalFocus(mobileMenuOpen, mobileNavRef, () => setMobileMenuOpen(false));
 
   const activePendingApprovals = approvals.filter(
     (a) => a.status === "pending" && (!activeEngagementId || a.engagementId === activeEngagementId),
@@ -912,6 +895,7 @@ function Workspace() {
       <button
         key={item.id}
         type="button"
+        aria-current={active ? "page" : undefined}
         onClick={() => handleNavigate({ tab: item.id })}
         className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
           active
@@ -949,23 +933,13 @@ function Workspace() {
   );
   const tailscaleView = <AccessTailscaleView engagements={engagements} principal={principal} />;
 
-  return (
-    <div className="flex h-dvh w-full flex-col overflow-hidden bg-canvas text-ink lg:flex-row">
-      {/* Mobile nav scrim: click-away closes the drawer; Escape is handled by useModalFocus. */}
-      {mobileMenuOpen && (
-        <div
-          aria-hidden="true"
-          onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-black/45 backdrop-blur-xs lg:hidden"
-        />
-      )}
-      {/* Sidebar */}
+  function renderSidebar() {
+    return (
       <aside
-        ref={mobileNavRef}
         aria-label="Primary navigation"
         className={`${
-          mobileMenuOpen ? "fixed inset-y-0 left-0 z-50 flex shadow-2xl" : "hidden"
-        } w-64 max-w-[85vw] shrink-0 flex-col border-r border-border bg-sidebar lg:static lg:flex lg:max-w-none lg:shadow-none`}
+          mobileMenuOpen ? "flex shadow-2xl" : "hidden lg:flex"
+        } w-64 max-w-[85vw] shrink-0 flex-col border-r border-border bg-sidebar lg:max-w-none`}
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -991,9 +965,9 @@ function Workspace() {
         <div className="relative border-b border-border p-3">
           <div className="rounded-xl border border-border bg-surface p-2.5 shadow-xs space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
+              <label htmlFor="engagement-switcher" className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">
                 Engagement
-              </span>
+              </label>
               {!isReadOnly && (
                 <div className="flex items-center gap-1">
                   <button
@@ -1007,30 +981,26 @@ function Workspace() {
                     <Plus className="h-3 w-3" /> New
                   </button>
                   {activeEngagement && (
-                    <button
-                      type="button"
-                      aria-label="Edit or delete engagement"
-                      onClick={() => setEngMenuOpen((v) => !v)}
-                      title="Edit or delete engagement"
-                      className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
-                    >
-                      <MoreHorizontal className="h-3.5 w-3.5" />
-                    </button>
+                    <EngagementMenu
+                      key={activeEngagement.id}
+                      onEdit={() => openEditModal(activeEngagement)}
+                      onDelete={canDeleteEngagement ? () => setShowDeleteEng(true) : undefined}
+                    />
                   )}
                 </div>
               )}
             </div>
 
             <select
+              id="engagement-switcher"
               value={activeEngagementId ?? ""}
               onChange={(e) => {
                 setActiveEngagementId(e.target.value);
-                setEngMenuOpen(false);
                 setActiveSessionId(null);
                 setFindingsInitialId(null);
                 setFindingsView({ findingId: null });
               }}
-              className="w-full rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs font-semibold text-ink outline-none"
+              className="w-full rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs font-semibold text-ink"
             >
               {engagements.length === 0 && <option value="">No engagements</option>}
               {engagements.map((eng) => (
@@ -1051,33 +1021,6 @@ function Workspace() {
               </div>
             )}
           </div>
-
-          {engMenuOpen && activeEngagement && (
-            <div className="absolute right-3 top-12 z-30 w-44 rounded-xl border border-border bg-surface-raised p-1 shadow-lg">
-              <button
-                onClick={() => openEditModal(activeEngagement)}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-surface-hover"
-              >
-                <Edit3 className="h-3.5 w-3.5 text-ink-muted" />
-                Edit Engagement
-              </button>
-              {canDeleteEngagement && (
-                <>
-                  <div className="my-1 border-t border-border-soft" />
-                  <button
-                    onClick={() => {
-                      setEngMenuOpen(false);
-                      setShowDeleteEng(true);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-danger hover:bg-danger-surface"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Delete Engagement
-                  </button>
-                </>
-              )}
-            </div>
-          )}
         </div>
 
         {/* Navigation Groups */}
@@ -1147,6 +1090,16 @@ function Workspace() {
           </div>
         </div>
       </aside>
+    );
+  }
+
+  return (
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-canvas text-ink lg:flex-row">
+      {mobileMenuOpen ? (
+        <Modal aria-label="Navigation" placement="left" dismissOnBackdrop onDismiss={() => setMobileMenuOpen(false)}>
+          {renderSidebar()}
+        </Modal>
+      ) : renderSidebar()}
 
       {/* Main Content */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -1155,6 +1108,7 @@ function Workspace() {
           <button
             type="button"
             aria-label="Open navigation menu"
+            aria-haspopup="dialog"
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen(true)}
             className="text-ink-2"
@@ -1603,12 +1557,8 @@ function Workspace() {
 
       {/* Create Engagement Modal */}
       {showCreateEng && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+        <Modal aria-labelledby="create-eng-title" onDismiss={() => setShowCreateEng(false)}>
           <form
-            ref={createEngRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="create-eng-title"
             onSubmit={createEngagement}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
@@ -1658,17 +1608,13 @@ function Workspace() {
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
 
       {/* Edit Engagement Modal */}
       {showEditEng && activeEngagement && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+        <Modal aria-labelledby="edit-eng-title" onDismiss={() => setShowEditEng(false)}>
           <form
-            ref={editEngRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="edit-eng-title"
             onSubmit={saveEngagementEdits}
             className="w-full max-w-lg space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
@@ -1782,22 +1728,21 @@ function Workspace() {
               </div>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
 
       {/* Delete Engagement Confirmation Modal */}
       {showDeleteEng && activeEngagement && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
-          <div
-            ref={deleteEngRef}
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="delete-eng-title"
-            className="w-full max-w-sm space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl"
-          >
+        <Modal
+          role="alertdialog"
+          aria-labelledby="delete-eng-title"
+          aria-describedby="delete-eng-description"
+          onDismiss={() => setShowDeleteEng(false)}
+        >
+          <div className="w-full max-w-sm space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl">
             <div>
               <h3 id="delete-eng-title" className="text-sm font-bold text-ink">Delete "{activeEngagement.name}"?</h3>
-              <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+              <p id="delete-eng-description" className="mt-1 text-xs leading-relaxed text-ink-muted">
                 This will stop running sessions in this engagement and remove all associated assets,
                 exploration nodes, findings, evidence records, and approval history from SQLite.
               </p>
@@ -1820,7 +1765,7 @@ function Workspace() {
               </button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

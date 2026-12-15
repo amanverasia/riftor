@@ -16,7 +16,6 @@ interface OrchestrationNodeCardProps {
   liveDelta?: { text: string; thinking: string };
   kidsCount: number;
   onToggleSelect: (sessionId: string) => void;
-  onSelect: (sessionId: string) => void;
   onOpenSession: (sessionId: string) => void;
 }
 
@@ -35,7 +34,6 @@ export function OrchestrationNodeCard({
   liveDelta,
   kidsCount,
   onToggleSelect,
-  onSelect,
   onOpenSession,
 }: OrchestrationNodeCardProps) {
   const meta = ROLE_META[s.role] ?? ROLE_META.operator;
@@ -51,17 +49,7 @@ export function OrchestrationNodeCard({
   return (
     <div
       data-node-id={s.id}
-      role="button"
-      tabIndex={0}
-      onClick={() => onToggleSelect(s.id)}
-      onDoubleClick={() => onOpenSession(s.id)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect(s.id);
-        }
-      }}
-      className={`group relative flex min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-surface text-left transition-all ${
+      className={`group relative flex min-w-0 flex-col overflow-hidden rounded-xl border bg-surface text-left transition-all ${
         isRoot ? "w-64 sm:w-72" : "w-56 sm:w-60"
       } ${
         selected
@@ -96,9 +84,17 @@ export function OrchestrationNodeCard({
 
         {/* Title + Host */}
         <div className="min-w-0">
-          <div className="truncate text-xs font-bold text-ink" title={s.title}>
+          {/* Stretch the title's hit area over the card, keeping Transcript a separate tab stop. */}
+          <button
+            type="button"
+            title={s.title}
+            aria-pressed={selected}
+            onClick={() => onToggleSelect(s.id)}
+            onDoubleClick={() => onOpenSession(s.id)}
+            className="block w-full cursor-pointer truncate text-left text-xs font-bold text-ink after:absolute after:inset-0 after:rounded-xl focus-visible:after:inset-ring-2 focus-visible:after:inset-ring-accent"
+          >
             {s.title}
-          </div>
+          </button>
           <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-ink-muted">
             <span className="truncate">
               {machineName} · {s.provider}
@@ -133,11 +129,9 @@ export function OrchestrationNodeCard({
         <span className="font-mono">{s.id}</span>
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenSession(s.id);
-          }}
-          className="inline-flex items-center gap-1 font-semibold text-accent hover:underline"
+          aria-label={`Transcript for ${s.title}`}
+          onClick={() => onOpenSession(s.id)}
+          className="relative inline-flex items-center gap-1 font-semibold text-accent hover:underline"
         >
           Transcript <ExternalLink className="h-2.5 w-2.5" />
         </button>

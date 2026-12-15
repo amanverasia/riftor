@@ -204,6 +204,13 @@ export function OpsTranscriptPane({
 
   const isLive = isLiveSession(activeSession);
   const canResume = canResumeSession(activeSession);
+  const transcriptStatus = messagesError
+    ? ""
+    : messagesLoading
+      ? "Loading transcript."
+      : activeDelta?.thinking || visibleDeltaText
+        ? "Transcript updating."
+        : `Transcript: ${totalTranscriptItems} ${totalTranscriptItems === 1 ? "entry" : "entries"}.`;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xs">
@@ -459,10 +466,18 @@ export function OpsTranscriptPane({
           )}
 
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas/55">
+            {/* Announce changes of state, not every token or the contents of private messages. */}
+            <div role="status" aria-label="Transcript updates" aria-live="polite" aria-atomic="true" className="sr-only">
+              {transcriptStatus}
+            </div>
             <div
               ref={feedContainerRef}
+              role="region"
+              aria-label="Session transcript"
+              aria-busy={messagesLoading}
+              tabIndex={0}
               onScroll={handleFeedScroll}
-              className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-4"
+              className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-4 focus-visible:inset-ring-2 focus-visible:inset-ring-accent"
             >
               {messagesLoading ? (
                 <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-surface/60 p-6 text-xs text-ink-muted">
