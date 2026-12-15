@@ -149,13 +149,7 @@ Options:
   -h, --help            Show this help message`);
 }
 
-function parseCliArgs(argv: string[]): {
-  help: boolean;
-  version?: string;
-  checksums?: string;
-  out?: string;
-  repo?: string;
-} {
+function parseCliArgs(argv: string[]) {
   let help = false;
   let version: string | undefined;
   let checksums: string | undefined;
@@ -217,7 +211,7 @@ function runCli(argv: string[]): void {
   const checksums = parseSha256Sums(checksumsText);
   const formula = renderHomebrewFormula({
     version: parsed.version,
-    repo: parsed.repo,
+    ...(parsed.repo !== undefined ? { repo: parsed.repo } : {}),
     checksums,
   });
 

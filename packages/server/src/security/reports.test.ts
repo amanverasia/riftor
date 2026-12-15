@@ -1,19 +1,18 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { openDatabase } from "../db/database.ts";
 import { seedSampleEngagement } from "../db/sampleEngagement.ts";
 import { RiftorStores } from "../db/stores.ts";
+import { tempDirectory } from "../test/tempDirectory.ts";
 import { generateReport, MARKDOWN_EXCERPT_LIMIT, type ReportContext, type ReportFormat } from "./reports.ts";
 
+let directory: ReturnType<typeof tempDirectory>;
 let stores: RiftorStores;
 let context: ReportContext;
 const formats: ReportFormat[] = ["markdown", "hackerone", "json", "sarif"];
 
 beforeAll(() => {
-  const directory = mkdtempSync(join(tmpdir(), "riftor-report-context-"));
-  stores = new RiftorStores(openDatabase(":memory:"), directory);
+  directory = tempDirectory("report-context");
+  stores = new RiftorStores(openDatabase(":memory:"), directory.path);
   const sample = seedSampleEngagement(stores);
   context = {
     ...sample,
@@ -23,7 +22,13 @@ beforeAll(() => {
   };
 });
 
-afterAll(() => stores.db.close());
+afterAll(() => {
+  try {
+    stores?.db.close();
+  } finally {
+    directory?.remove();
+  }
+});
 
 test("uses the same review decisions and receipt citations across the four formats", () => {
   const approved = context.findings.find((finding) => finding.reviewState === "approved")!;

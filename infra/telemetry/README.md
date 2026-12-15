@@ -77,13 +77,19 @@ private and treat them as approximate. To protect the rest of the account:
 A flood spread across many IPs can still use up the account's Worker request
 quota for the day. Only a separate Cloudflare account fully isolates that.
 
+## Tooling
+
+The Worker has its own Bun lockfile so the root workspace does not need to
+install Wrangler. Install the workspace dependencies from the repository root
+first for TypeScript and the shared test fixtures. Then, in `infra/telemetry`,
+run `bun install --frozen-lockfile`. `bun run build` does a local dry run.
+
 ## Deploy
 
 ```bash
-cd infra/telemetry
-bunx wrangler@4 d1 migrations apply riftor-telemetry --remote   # schema (idempotent)
-bunx wrangler@4 deploy
-bunx wrangler@4 secret put STATS_TOKEN                           # >= 24 chars, e.g. openssl rand -hex 32
+bun run migrate:remote       # schema (idempotent)
+bun run deploy
+bun run wrangler secret put STATS_TOKEN   # >= 24 chars, e.g. openssl rand -hex 32
 ```
 
 ## Read stats
@@ -101,14 +107,14 @@ The Worker requires the authenticated Access audience to match
 `DASHBOARD_ACCESS_AUD`. If you recreate the Access application, update the audience
 in both `vars` and `access.dev` in `wrangler.jsonc`.
 
-For local preview, apply migrations with
-`bunx wrangler@4 d1 migrations apply riftor-telemetry --local`, then run
-`bunx wrangler@4 dev --test-scheduled` on loopback. Wrangler simulates the
+For local preview, apply migrations with `bun run migrate:local`, then run
+`bun run dev` on loopback. Wrangler simulates the
 dashboard's Access audience in local development. Visit `/__scheduled` to
 generate the first snapshot.
 
 ## Tests
 
-`src/worker.test.ts` runs in the root `bun test`, using a bun:sqlite stand-in for
+`bun run test` here runs `src/worker.test.ts` in isolation. It also runs as
+part of the root `bun run test`, using a bun:sqlite stand-in for
 D1 and the real control-plane `TelemetrySender` end to end. `tsc -p infra/telemetry`
 is part of the root `bun run typecheck`.

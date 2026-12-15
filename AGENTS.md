@@ -20,6 +20,7 @@ Read these alongside this file before making architectural changes:
 | `@riftor/server` | `packages/server/` | `Bun.serve` Control Plane, SQLite WAL persistence & SHA-256 evidence chain (`db/`), `PiRpcClient`, `AcpClient`, `NodeHub`/`NodeDaemon`, SSH fallback, `SessionManager`, `EngagementOrchestrator`, report & redaction engine (`security/`), Caido client, and `/mcp` JSON-RPC 2.0 server. |
 | `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `tailscale`, `share`, `node`, `engagements`, `machines`, `attach`, `approvals`). |
 | `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA (`src/App.tsx`, `src/components/`, `src/lib/`). |
+| `@riftor/telemetry` | `infra/telemetry/` | Cloudflare Worker and D1 migrations for the opt-out usage collector. It has a separate Bun lockfile for Wrangler. The root checks include its types and tests. |
 
 ## Verification Commands
 
@@ -27,7 +28,7 @@ Run these before committing or opening a PR:
 
 ```bash
 bun install
-bun test
+bun run test          # bun test --isolate
 bun run typecheck
 bun run build
 ```

@@ -14,6 +14,7 @@ export default defineConfig({
     starlight({
       plugins: [starlightLinksValidator()],
       title: 'Riftor Docs',
+      lastUpdated: true,
       description: 'Documentation for Riftor, the multi-machine red-team agent harness and Mission Control.',
       logo: { src: './src/assets/logo.svg', alt: 'Riftor' },
       favicon: '/favicon.svg',
@@ -53,6 +54,7 @@ export default defineConfig({
             { label: 'Archives', slug: 'guides/archives' },
             { label: 'Webhooks and notifications', slug: 'guides/webhooks' },
             { label: 'Budgets', slug: 'guides/budgets' },
+            { label: 'Access and privacy troubleshooting', slug: 'guides/access-troubleshooting' },
           ],
         },
         {
@@ -63,13 +65,23 @@ export default defineConfig({
             { label: 'MCP server', slug: 'reference/mcp' },
             { label: 'Configuration files', slug: 'reference/configuration' },
             { label: 'Telemetry and opt-out', slug: 'reference/telemetry' },
+            { label: 'Privacy settings API', slug: 'reference/privacy-api' },
           ],
         },
         {
           label: 'Concepts',
           items: [
             { label: 'Architecture', slug: 'concepts/architecture' },
+            { label: 'Security model', slug: 'concepts/security-model' },
             { label: 'Evidence chain', slug: 'concepts/evidence-chain' },
+          ],
+        },
+        {
+          label: 'Project',
+          items: [
+            { label: 'Changelog', link: 'https://github.com/amanverasia/riftor/blob/main/CHANGELOG.md' },
+            { label: 'Releases', link: 'https://github.com/amanverasia/riftor/releases' },
+            { label: 'Report a security issue', link: 'https://github.com/amanverasia/riftor/security/advisories/new' },
           ],
         },
       ],

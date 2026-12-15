@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    // Transitional projects that still pass explicit undefined to optional properties.
+    // New projects should extend tsconfig.base.json directly.
+    "exactOptionalPropertyTypes": false
+  }
+}

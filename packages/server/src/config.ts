@@ -228,7 +228,8 @@ export function loadConfig(
           `Riftor cannot read ${configPath}: ${reason}.\n` +
             `The file was preserved at ${backupPath} and NO new auth token was generated.\n` +
             `Fix the JSON in ${configPath} to restore access, or deliberately delete it to mint a new token ` +
-            `(existing Mission Control links and access tokens will stop working).`,
+            `(links using the old master token will stop working). ` +
+            `Separately issued access tokens remain valid until they expire or are revoked.`,
         );
       }
     }

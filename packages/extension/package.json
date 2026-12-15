@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "bun run build.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun ../../scripts/run-tests.ts"
   }
 }

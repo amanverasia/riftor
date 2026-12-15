@@ -22,7 +22,7 @@ function obs(body: string, extra: Partial<{ status: number; bodyLength: number; 
     body,
     bodyLength: extra.bodyLength ?? body.length,
     elapsedMs: extra.elapsedMs ?? 45,
-    headers: extra.headers,
+    ...(extra.headers !== undefined ? { headers: extra.headers } : {}),
   };
 }
 

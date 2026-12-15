@@ -27,7 +27,7 @@ Targets, hostnames, IPs, scope, finding text, evidence, severities, reports, pro
 
 Run `riftor telemetry status` to see the saved preference, whether sending is active and why. `riftor telemetry preview` shows the next heartbeat and daily summary locally, without sending anything or starting the control plane. Both commands accept `--json`. See the [CLI reference](/reference/cli/#riftor-telemetry) for directory and connection options.
 
-In **Settings → Usage data**, choose **Show exactly what's sent** to view the next payload. The same data is available from `GET /api/settings/telemetry/preview`.
+In **Settings → Usage data**, choose **Show exactly what's sent** to view the next payload. The [privacy settings API](/reference/privacy-api/) describes the equivalent preview and how to distinguish a saved preference from actual sending.
 
 ## Private usage dashboard
 
