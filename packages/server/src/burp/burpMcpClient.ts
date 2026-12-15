@@ -1,4 +1,4 @@
-import { isAmbiguousIpLiteral, isIp, isIpv6, isPlausibleHost, normalizeHost } from "@riftor/contracts";
+import { isAmbiguousIpLiteral, isIp, isIpv6, isPlausibleHost, normalizeHost, trimEndMatching } from "@riftor/contracts";
 import { RIFTOR_VERSION } from "../version.ts";
 
 /**
@@ -59,7 +59,7 @@ export class BurpMcpClient {
 
   constructor(config: BurpMcpConfig) {
     this.config = {
-      url: config.url.replace(/\/+$/, ""),
+      url: trimEndMatching(config.url, /\//),
       token: config.token,
       sseTimeoutMs: config.sseTimeoutMs,
     };
@@ -82,7 +82,7 @@ export class BurpMcpClient {
   setConfig(config: BurpMcpConfig): void {
     this.close();
     this.config = {
-      url: config.url.replace(/\/+$/, ""),
+      url: trimEndMatching(config.url, /\//),
       token: config.token,
       sseTimeoutMs: config.sseTimeoutMs,
     };
@@ -92,7 +92,7 @@ export class BurpMcpClient {
   }
 
   private baseUrl(): string {
-    return this.config.url.replace(/\/+$/, "").replace(/\/(?:mcp|sse)$/i, "");
+    return trimEndMatching(this.config.url, /\//).replace(/\/(?:mcp|sse)$/i, "");
   }
 
   private mcpUrl(): string {
@@ -430,7 +430,7 @@ export function inspectBurpCallArguments(args: Record<string, unknown>): {
         }
       }
       for (const match of value.matchAll(/\bhttps?:\/\/(?:(?!https?:\/\/)[^\s"'<>])+/gi)) {
-        const cleaned = match[0].replace(/[,;)]+$/, "");
+        const cleaned = trimEndMatching(match[0], /[,;)]/);
         if (cleaned) out.push(cleaned);
       }
       // Raw HTTP requests carry destinations in Host headers, and SSRF payloads

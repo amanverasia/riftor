@@ -1,4 +1,5 @@
 import type { Scope } from "./engagement.ts";
+import { trimEndMatching } from "./text.ts";
 
 export type ScopeVerdict = "in_scope" | "out_of_scope" | "unlisted";
 
@@ -394,7 +395,7 @@ export function normalizeHost(input: string): string {
     s = s.split(":")[0] ?? "";
   }
 
-  s = s.replace(/\.+$/, "");
+  s = trimEndMatching(s, /\./);
   if (!s) return "";
 
   if (s.includes(":")) {
@@ -406,7 +407,7 @@ export function normalizeHost(input: string): string {
   s = s.replace(/[\u3002\uff0e\uff61]/g, ".");
   if (!s || /[$%{}]/.test(s)) return "";
   if (/[\u0000-\u0020\u007f]/.test(s) || /[/@?#\\]/.test(s)) return "";
-  return toAsciiHost(s).replace(/\.+$/, "");
+  return trimEndMatching(toAsciiHost(s), /\./);
 }
 
 /**
@@ -436,7 +437,7 @@ export function matchesWildcard(host: string, pattern: string): boolean {
  * pasted scope entry ("10.10.99.0/24,").
  */
 function cleanScopeEntry(entry: string): string {
-  return (entry || "").trim().replace(/[\s,;]+$/, "").replace(/^[\s,;]+/, "").trim();
+  return trimEndMatching(entry || "", /[\s,;]/).replace(/^[\s,;]+/, "");
 }
 
 /**
