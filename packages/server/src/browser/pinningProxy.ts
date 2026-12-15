@@ -53,9 +53,9 @@ export interface PinningProxyOptions {
   /** Scope getter so engagement scope updates apply to new connections immediately. */
   getScope: () => Scope;
   /** DNS resolver returning all A/AAAA records. Defaults to system DNS. */
-  resolver?: HostAddressResolver;
+  resolver?: HostAddressResolver | undefined;
   /** Bound on a single resolution; timeouts fail closed. Default 3000ms. */
-  resolveTimeoutMs?: number;
+  resolveTimeoutMs?: number | undefined;
   /** Bound on dialing a vetted upstream address. Default 10000ms. */
   connectTimeoutMs?: number;
   /** Bound on receiving a complete request head. Default 30000ms. */

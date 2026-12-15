@@ -12,6 +12,7 @@ import type {
   NodeToControlFrame,
   ProviderKind,
 } from "@riftor/contracts";
+import { type Loose, omitUndefined } from "@riftor/contracts";
 import type { ServerWebSocket } from "bun";
 import type { ServerWsData, WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
@@ -62,10 +63,10 @@ interface PendingRpc {
 }
 
 interface ParsedHello {
-  machineId?: string;
-  name?: string;
+  machineId?: string | undefined;
+  name?: string | undefined;
   capabilities: MachineCapabilities;
-  activeSessionIds?: string[];
+  activeSessionIds?: string[] | undefined;
 }
 
 function parseHelloPayload(payload: unknown): ParsedHello | null {
@@ -212,7 +213,7 @@ export class NodeHub {
 
   private requestToNode<T>(
     machineId: string,
-    buildFrame: (requestId: string) => ControlToNodeFrame,
+    buildFrame: (requestId: string) => Loose<ControlToNodeFrame>,
     timeoutMs = 15_000,
   ): Promise<T> {
     const ws = this.sockets.get(machineId);
@@ -337,7 +338,7 @@ export class NodeHub {
         type: "ctrl.welcome",
         machineId: machine.id,
         machineName: machine.name,
-        ...(extensionBundleSource ? { extensionBundleSource, extensionHash } : {}),
+        ...(extensionBundleSource && extensionHash ? { extensionBundleSource, extensionHash } : {}),
       };
       ws.send(JSON.stringify(welcome), true);
       this.wsHub.broadcast({ type: "machine.updated", machine });
@@ -547,11 +548,11 @@ export class NodeHub {
 
   async startRemoteSession(
     machineId: string,
-    spec: NodeSessionStartSpec,
+    spec: Loose<NodeSessionStartSpec>,
   ): Promise<{ model?: string; thinkingLevel?: string }> {
     return await this.requestToNode<{ model?: string; thinkingLevel?: string }>(
       machineId,
-      (requestId) => ({ type: "ctrl.session.start", requestId, spec }),
+      (requestId) => ({ type: "ctrl.session.start", requestId, spec: omitUndefined<NodeSessionStartSpec>(spec) }),
       20_000,
     );
   }
@@ -650,7 +651,7 @@ export class NodeHub {
     );
   }
 
-  async probeRemoteNode(machineId: string): Promise<{ online: boolean; machine?: Machine; error?: string }> {
+  async probeRemoteNode(machineId: string): Promise<Loose<{ online: boolean; machine?: Machine; error?: string }>> {
     if (!this.sockets.has(machineId)) {
       return { online: false, machine: this.stores.getMachine(machineId) ?? undefined, error: "Node daemon is offline" };
     }

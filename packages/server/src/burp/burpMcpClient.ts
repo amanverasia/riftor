@@ -14,8 +14,8 @@ import { RIFTOR_VERSION } from "../version.ts";
  */
 export interface BurpMcpConfig {
   url: string;
-  token?: string;
-  sseTimeoutMs?: number;
+  token?: string | undefined;
+  sseTimeoutMs?: number | undefined;
 }
 
 export interface BurpToolDescriptor {
@@ -402,7 +402,7 @@ export function inspectBurpCallArguments(args: Record<string, unknown>): {
   const seen = new WeakSet<object>();
   let hasDestination = false;
   let hasMalformedDestination = false;
-  const pending: Array<{ value: unknown; key?: string }> = [{ value: args }];
+  const pending: Array<{ value: unknown; key?: string | undefined }> = [{ value: args }];
 
   const recordDestination = (value: string) => {
     const host = parseBurpDestination(value);

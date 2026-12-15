@@ -6,7 +6,7 @@ interface ModalProps extends Pick<AriaAttributes, "aria-label" | "aria-labelledb
   placement?: "center" | "left" | "right";
   dismissOnBackdrop?: boolean;
   /** Omit while the dialog cannot be dismissed, e.g. during a destructive request. */
-  onDismiss?: () => void;
+  onDismiss?: (() => void) | undefined;
 }
 
 const layout = {

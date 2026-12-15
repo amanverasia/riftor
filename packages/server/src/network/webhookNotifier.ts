@@ -23,7 +23,7 @@ export interface WebhookAlert {
   title: string;
   message: string;
   engagementId?: string;
-  engagementName?: string;
+  engagementName?: string | undefined;
   timestamp: string;
   details?: Record<string, unknown>;
 }
@@ -109,14 +109,14 @@ export function formatWebhookPayload(
 }
 
 export interface WebhookNotifierConfig {
-  url?: string;
-  events?: string[];
-  cooldownSec?: number;
-  engagementWebhooks?: Record<string, EngagementWebhookOverride>;
+  url?: string | undefined;
+  events?: string[] | undefined;
+  cooldownSec?: number | undefined;
+  engagementWebhooks?: Record<string, EngagementWebhookOverride> | undefined;
 }
 
 export interface ResolvedWebhookConfig {
-  url?: string;
+  url: string | undefined;
   events: string[];
   cooldownSec: number;
 }

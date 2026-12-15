@@ -9,7 +9,7 @@ import type {
   NodeSessionStartSpec,
   NodeToControlFrame,
 } from "@riftor/contracts";
-import { trimEndMatching } from "@riftor/contracts";
+import { trimEndMatching, omitUndefined, type NodeExtensionStatus } from "@riftor/contracts";
 import { BrowserManager, type BrowserManagerOptions } from "../browser/browserManager.ts";
 import { PiRpcClient } from "./piRpcClient.ts";
 import { buildAgentBaseEnv } from "./sessionEnv.ts";
@@ -19,9 +19,9 @@ import { RIFTOR_VERSION } from "../version.ts";
 export interface NodeDaemonOptions {
   controlPlaneUrl: string;
   token: string;
-  name?: string;
-  workdir?: string;
-  machineId?: string;
+  name?: string | undefined;
+  workdir?: string | undefined;
+  machineId?: string | undefined;
   heartbeatMs?: number;
   /** Cap on frames buffered for replay while the control plane socket is down. */
   maxQueuedFrames?: number;
@@ -323,14 +323,14 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
             writeFileSync(extPath, frame.extensionBundleSource, "utf8");
             sendNodeFrame({
               type: "node.extension.status",
-              status: { ok: true, expectedHash, actualHash, written: true },
+              status: omitUndefined<NodeExtensionStatus>({ ok: true, expectedHash, actualHash, written: true }),
             });
           } catch (err) {
             const detail = `Could not write ${extPath}: ${err instanceof Error ? err.message : String(err)}`;
             console.error(`[riftor-node] ${detail}`);
             sendNodeFrame({
               type: "node.extension.status",
-              status: { ok: false, expectedHash, actualHash, written: false, detail },
+              status: omitUndefined<NodeExtensionStatus>({ ok: false, expectedHash, actualHash, written: false, detail }),
             });
           }
         }
@@ -378,12 +378,12 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         const models: AvailableModel[] = [];
         for (const m of raw) {
           if (typeof m.provider === "string" && typeof m.id === "string") {
-            models.push({
+            models.push(omitUndefined<AvailableModel>({
               provider: m.provider,
               id: m.id,
               name: typeof m.name === "string" ? m.name : undefined,
               reasoning: typeof m.reasoning === "boolean" ? m.reasoning : undefined,
-            });
+            }));
           }
         }
         sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true, data: { models } });
@@ -678,8 +678,8 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         requestId,
         sessionId: spec.sessionId,
         ok: true,
-        model: modelName,
-        thinkingLevel,
+        ...(modelName ? { model: modelName } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
       });
     } catch (err) {
       record.stopped = true;
@@ -718,7 +718,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         sendNodeFrame({
           type: "node.hello",
           payload: {
-            machineId: machineId ?? undefined,
+            ...(machineId ? { machineId } : {}),
             name: nodeName,
             capabilities,
             activeSessionIds: [...liveSessions.keys()],

@@ -43,7 +43,7 @@ export interface PiRpcHandlers {
 export interface PiRpcSpawnOptions {
   command: string;
   args: string[];
-  cwd?: string;
+  cwd?: string | undefined;
   env?: Record<string, string | undefined>;
   handlers?: PiRpcHandlers;
 }
@@ -72,7 +72,7 @@ export class PiRpcClient {
   start(): void {
     if (this.proc) return;
     const proc = Bun.spawn([this.opts.command, ...this.opts.args], {
-      cwd: this.opts.cwd,
+      ...(this.opts.cwd ? { cwd: this.opts.cwd } : {}),
       env: this.opts.env ?? process.env,
       stdin: "pipe",
       stdout: "pipe",

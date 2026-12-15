@@ -11,6 +11,7 @@ import type {
   ReadinessIssue,
   SessionProviderBinary,
 } from "@riftor/contracts";
+import { omitUndefined } from "@riftor/contracts";
 import { classifySessionError } from "./errorClassifier.ts";
 
 export const SESSION_PROVIDERS: readonly SessionProviderBinary[] = ["omp", "pi"];
@@ -164,7 +165,7 @@ export interface ReadinessInput {
   /** Whether the probe reached the machine just now. */
   online: boolean;
   /** Probe / connectivity error, if any. */
-  probeError?: string;
+  probeError?: string | undefined;
   /** Auth checks per installed provider. Providers absent here are reported as `not_checked`. */
   authChecks?: Partial<Record<SessionProviderBinary, ProviderModelCheck>>;
   now?: () => string;
@@ -184,7 +185,7 @@ function sshCommandFor(machine: Machine): string {
 
 function offlineIssue(machine: Machine, probeError?: string): ReadinessIssue {
   if (machine.kind === "ssh") {
-    return {
+    return omitUndefined<ReadinessIssue>({
       code: "ssh_unreachable",
       severity: "blocker",
       title: `Cannot reach ${machine.name} over SSH`,
@@ -195,9 +196,9 @@ function offlineIssue(machine: Machine, probeError?: string): ReadinessIssue {
         "Riftor never prompts for SSH passwords; install your key with `ssh-copy-id` or set an identity file on this machine.",
         `Re-run the check: \`riftor machines probe ${machine.id}\``,
       ],
-    };
+    });
   }
-  return {
+  return omitUndefined<ReadinessIssue>({
     code: "node_offline",
     severity: "blocker",
     title: `Node ${machine.name} is offline`,
@@ -207,7 +208,7 @@ function offlineIssue(machine: Machine, probeError?: string): ReadinessIssue {
       "Check the node can reach the control plane (`tailscale status`, `tailscale ping <control-plane-host>`).",
       `If the join token was revoked or expired, mint a new one: \`riftor node token create ${machine.name}\``,
     ],
-  };
+  });
 }
 
 function brokenToolIssue(machine: Machine, tool: BrokenToolInfo): ReadinessIssue {
@@ -313,7 +314,7 @@ export function assessMachineReadiness(input: ReadinessInput): MachineReadiness 
         });
       } else if (p.auth === "expired") {
         const isRecentOnly = authChecks[p.provider]?.expiredSource === "recent_session";
-        issues.push({
+        issues.push(omitUndefined<ReadinessIssue>({
           code: "provider_auth_expired",
           severity: !isRecentOnly && allDefinitivelyUnusable ? "blocker" : "warning",
           title: isRecentOnly
@@ -325,9 +326,9 @@ export function assessMachineReadiness(input: ReadinessInput): MachineReadiness 
             `Re-run the check: \`riftor machines probe ${machine.id} --refresh\``,
           ],
           provider: p.provider,
-        });
+        }));
       } else if (p.auth === "unknown") {
-        issues.push({
+        issues.push(omitUndefined<ReadinessIssue>({
           code: "provider_auth_unknown",
           severity: "warning",
           title: `Could not verify ${p.provider} credentials`,
@@ -337,7 +338,7 @@ export function assessMachineReadiness(input: ReadinessInput): MachineReadiness 
             `Re-run the check: \`riftor machines probe ${machine.id}\``,
           ],
           provider: p.provider,
-        });
+        }));
       }
     }
   }

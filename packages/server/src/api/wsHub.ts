@@ -3,8 +3,8 @@ import type { ServerWebSocket } from "bun";
 import { redactWsEventForViewer } from "../security/viewerRedaction.ts";
 
 export type ServerWsData =
-  | { kind: "ui"; principal: AuthPrincipal; tokenKind: "master" | "access"; tokenId?: string; expiresAt?: number }
-  | { kind: "node"; tokenId: string; label: string; machineId?: string };
+  | { kind: "ui"; principal: AuthPrincipal; tokenKind: "master" | "access"; tokenId?: string | undefined; expiresAt?: number | undefined }
+  | { kind: "node"; tokenId: string; label: string; machineId?: string | undefined };
 
 export type WsClientData = ServerWsData;
 
@@ -87,7 +87,7 @@ export class WsHub {
     this.sessionEngagementCache.set(sessionId, engagementId);
   }
 
-  private engagementFor(event: ServerWsEvent): { engagementId?: string; sessionScoped: boolean } {
+  private engagementFor(event: ServerWsEvent): { engagementId?: string | undefined; sessionScoped: boolean } {
     const direct = eventEngagementId(event);
     if (direct) return { engagementId: direct, sessionScoped: false };
     const sessionId = eventSessionId(event);

@@ -30,10 +30,10 @@ Fixtures must be synthetic. Close databases and remove temporary files even on
 failed assertions. Do not publish local data, real credentials or raw test traces.
 
 `bun run typecheck:tools` covers repository scripts, the Playwright config and
-E2E tests. New TypeScript projects should extend `tsconfig.base.json`. The
-shared contracts, scripts and both sites check exact optional properties.
-Projects on `tsconfig.compat.json` still have explicit `undefined` assignments;
-switch them to the base config as those are removed.
+E2E tests. All TypeScript projects extend `tsconfig.base.json`, and both sites
+check exact optional properties too: an optional property is either set or missing,
+not `undefined`. Build records with `omitUndefined`, and use `Loose` for inputs
+that may contain `undefined`. Both are in `@riftor/contracts`.
 
 The [public site](site/README.md) and [docs site](docs-site/README.md) have
 independent npm lockfiles. Use `npm ci`, `npm run check` and `npm run build`

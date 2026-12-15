@@ -12,7 +12,7 @@ const LOAD_TIMEOUT_MS = 30_000;
 export interface TranscriptWindow {
   messages: SessionMessage[];
   /** Loads the messages before these. Undefined when these start at the beginning. */
-  nextBefore?: number;
+  nextBefore?: number | undefined;
 }
 
 /** Add a live message, unless a page already brought it. */

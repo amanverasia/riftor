@@ -1,5 +1,5 @@
 import { hostname as osHostname } from "node:os";
-import { isTailscaleOrLoopbackIp, WS_HEARTBEAT_INTERVAL_MS, type BindMode } from "@riftor/contracts";
+import { isTailscaleOrLoopbackIp, WS_HEARTBEAT_INTERVAL_MS, type BindMode, type Loose } from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler } from "./api/routes.ts";
 import { extractWsToken, tokensEqual } from "./security/tokenAuth.ts";
@@ -71,7 +71,7 @@ export interface RiftorServerHandle {
 }
 
 export async function startRiftorServer(
-  overrides: Partial<{
+  overrides: Loose<Partial<{
     dataDir: string;
     host: string;
     port: number;
@@ -83,7 +83,7 @@ export async function startRiftorServer(
     browserManagerOptions: Partial<BrowserManagerOptions>;
     /** Telemetry sender overrides (tests inject fetch/release). `false` disables it entirely. */
     telemetry: Partial<Omit<TelemetrySenderOptions, "dataDir" | "stores">> | false;
-  }> = {},
+  }>> = {},
 ): Promise<RiftorServerHandle> {
   const config = loadConfig(overrides);
   const db = openDatabase(config.dbPath);

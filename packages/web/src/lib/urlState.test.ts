@@ -92,7 +92,8 @@ describe("activity timeline helpers", () => {
       approvalId: "apr_1",
     });
     expect(linkForActivity({ ...ev, targetKind: "evidence" })).toBeNull();
-    expect(linkForActivity({ ...ev, targetId: undefined })).toBeNull();
+    const { targetId: _, ...withoutTarget } = ev;
+    expect(linkForActivity(withoutTarget)).toBeNull();
   });
 
   test("labels days relative to now", () => {

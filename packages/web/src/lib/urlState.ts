@@ -20,20 +20,20 @@ type OpsFilter = (typeof OPS_FILTERS)[number];
 
 /** Navigation state mirrored into the URL query string so refreshes and shared links land in the same place. */
 export interface NavUrlState {
-  engagementId?: string;
-  tab?: NavTab;
-  sessionId?: string;
-  findingId?: string;
-  findingReview?: string;
+  engagementId?: string | undefined;
+  tab?: NavTab | undefined;
+  sessionId?: string | undefined;
+  findingId?: string | undefined;
+  findingReview?: string | undefined;
   /** Raw FindingsView severity filter value (e.g. "high" or "high_risk"). */
-  findingSeverity?: string;
-  findingStatus?: string;
-  findingQuery?: string;
-  assetFilter?: "all" | AssetCoverageStatus;
-  opsFilter?: OpsFilter;
-  onlyRemaining?: boolean;
-  activityQuery?: string;
-  activityType?: string;
+  findingSeverity?: string | undefined;
+  findingStatus?: string | undefined;
+  findingQuery?: string | undefined;
+  assetFilter?: "all" | AssetCoverageStatus | undefined;
+  opsFilter?: OpsFilter | undefined;
+  onlyRemaining?: boolean | undefined;
+  activityQuery?: string | undefined;
+  activityType?: string | undefined;
 }
 
 /** Query keys this module owns; anything else in the URL is left untouched. */

@@ -192,7 +192,8 @@ describe("private telemetry dashboard", () => {
       expect(response.headers.get("cache-control")).toBe("no-store");
     }
     expect((await worker.fetch(request(), env, { waitUntil, access: { aud: "different-app" } })).status).toBe(403);
-    expect((await worker.fetch(request(), { ...env, DASHBOARD_ACCESS_AUD: undefined }, { waitUntil, access })).status).toBe(403);
+    const { DASHBOARD_ACCESS_AUD: _, ...withoutAudience } = env;
+    expect((await worker.fetch(request(), withoutAudience, { waitUntil, access })).status).toBe(403);
     expect((await worker.fetch(getStats(), env, { waitUntil, access })).status).toBe(401);
   });
 

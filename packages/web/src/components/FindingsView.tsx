@@ -17,7 +17,7 @@ interface Props {
   chainValid: boolean | null;
   readOnly?: boolean;
   initialFindingId?: string | null;
-  initialFilter?: FindingsFilter;
+  initialFilter?: FindingsFilter | undefined;
   /** Reports selection and filter changes so the parent can persist them (URL, tab switches). */
   onViewStateChange?: (state: { findingId: string | null } & Required<Omit<FindingsFilter, "exactSeverity">>) => void;
   sessions?: AgentSession[];

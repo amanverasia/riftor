@@ -13,6 +13,7 @@ import type {
   EvidenceSummary,
   Machine,
   Scope,
+  Loose,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
@@ -43,8 +44,8 @@ export interface BrowserHubOptions {
   stores: RiftorStores;
   wsHub: WsHub;
   config: RiftorConfig;
-  nodeHub?: NodeHub;
-  browserManagerOptions?: Partial<BrowserManagerOptions>;
+  nodeHub?: NodeHub | undefined;
+  browserManagerOptions?: Partial<BrowserManagerOptions> | undefined;
 }
 
 const VALID_INPUT_TYPES = new Set([
@@ -78,7 +79,7 @@ export class BrowserHub {
   private readonly stores: RiftorStores;
   private readonly wsHub: WsHub;
   private readonly config: RiftorConfig;
-  private readonly nodeHub?: NodeHub;
+  private readonly nodeHub: NodeHub | undefined;
 
   constructor(opts: BrowserHubOptions) {
     this.stores = opts.stores;
@@ -250,7 +251,7 @@ export class BrowserHub {
     return ctx;
   }
 
-  async getStatus(machineId: string, opts: { viewer?: boolean } = {}): Promise<BrowserRuntimeStatus> {
+  async getStatus(machineId: string, opts: { viewer?: boolean | undefined } = {}): Promise<BrowserRuntimeStatus> {
     const machine = this.stores.getMachine(machineId);
     if (!machine) throw new BrowserHttpError(404, `Machine not found: ${machineId}`);
 
@@ -300,7 +301,7 @@ export class BrowserHub {
     return opts.viewer ? stripViewerStatusFields(raw) : raw;
   }
 
-  async getStatuses(opts: { machineId?: string; viewer?: boolean } = {}): Promise<BrowserRuntimeStatus[]> {
+  async getStatuses(opts: Loose<{ machineId?: string; viewer?: boolean }> = {}): Promise<BrowserRuntimeStatus[]> {
     if (opts.machineId) {
       return [await this.getStatus(opts.machineId, { viewer: opts.viewer })];
     }
@@ -333,13 +334,13 @@ export class BrowserHub {
       .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
   }
 
-  async openInteractiveContext(input: {
+  async openInteractiveContext(input: Loose<{
     engagementId: string;
     machineId?: string;
     url?: string;
     profileName?: string;
     label?: string;
-  }): Promise<BrowserContextSummary> {
+  }>): Promise<BrowserContextSummary> {
     const eng = this.stores.getEngagement(input.engagementId);
     if (!eng) throw new BrowserHttpError(404, "Engagement not found");
 
@@ -482,7 +483,7 @@ export class BrowserHub {
     }
   }
 
-  async captureScreenshotEvidence(input: {
+  async captureScreenshotEvidence(input: Loose<{
     engagementId: string;
     contextId: string;
     title?: string;
@@ -490,7 +491,7 @@ export class BrowserHub {
     format?: "jpeg" | "png";
     source: "manual" | "agent";
     createdBySessionId?: string;
-  }): Promise<EvidenceSummary> {
+  }>): Promise<EvidenceSummary> {
     const ctx = this.requireContextForEngagement(input.engagementId, input.contextId);
     const checkFinding = () => {
       if (!input.findingId) return;

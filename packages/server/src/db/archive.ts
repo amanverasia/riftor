@@ -14,6 +14,7 @@ import type {
   OrchestrationEventKind,
   SessionMessage,
 } from "@riftor/contracts";
+import { omitUndefined } from "@riftor/contracts";
 import { newId } from "./ids.ts";
 import { computeEvidenceSha256, scaffoldEngagementWorkdir, type RiftorStores } from "./stores.ts";
 
@@ -133,7 +134,7 @@ export function exportEngagementArchive(stores: RiftorStores, engagementId: stri
     const orchRows = stores.db
       .query("SELECT * FROM orchestration_events WHERE engagement_id = ? ORDER BY created_at ASC, rowid ASC")
       .all(engagementId) as Array<Record<string, unknown>>;
-    const orchestrationEvents: OrchestrationEvent[] = orchRows.map((r) => ({
+    const orchestrationEvents: OrchestrationEvent[] = orchRows.map((r) => omitUndefined<OrchestrationEvent>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       kind: String(r.kind) as OrchestrationEventKind,
@@ -156,7 +157,7 @@ export function exportEngagementArchive(stores: RiftorStores, engagementId: stri
       ...(r.session_id ? { sessionId: String(r.session_id) } : {}),
       ...(r.machine_id ? { machineId: String(r.machine_id) } : {}),
       ...(r.target_id ? { targetId: String(r.target_id) } : {}),
-      ...(r.target_kind ? { targetKind: String(r.target_kind) as ActivityEvent["targetKind"] } : {}),
+      ...(r.target_kind ? { targetKind: String(r.target_kind) as NonNullable<ActivityEvent["targetKind"]> } : {}),
       summary: String(r.summary),
       ...(r.detail_json ? { detail: parseJson<Record<string, unknown>>(String(r.detail_json), {}) } : {}),
       createdAt: String(r.created_at),

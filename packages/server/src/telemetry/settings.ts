@@ -7,6 +7,7 @@ import {
   TELEMETRY_NOTICE_VERSION,
   type TelemetryInstallMethod,
   type TelemetryStatus,
+  type Loose,
 } from "@riftor/contracts";
 
 /** Install ids are replaced after this long so installs can be counted but not followed for long. */
@@ -56,7 +57,7 @@ function writeSettings(dataDir: string, settings: TelemetrySettingsFile): void {
 export function loadTelemetrySettings(
   dataDir: string,
   now: Date = new Date(),
-  opts: { readOnly?: boolean } = {},
+  opts: { readOnly?: boolean | undefined } = {},
 ): LoadedTelemetrySettings {
   const path = telemetrySettingsPath(dataDir);
   if (!existsSync(path)) {
@@ -180,13 +181,13 @@ export function resolveTelemetryEndpoint(env: Env): string {
   return DEFAULT_TELEMETRY_ENDPOINT;
 }
 
-export function resolveTelemetryStatus(opts: {
+export function resolveTelemetryStatus(opts: Loose<{
   dataDir: string;
   env?: Env;
   release?: boolean;
   now?: Date;
   readOnly?: boolean;
-}): { status: TelemetryStatus; settings?: TelemetrySettingsFile } {
+}>): { status: TelemetryStatus; settings?: TelemetrySettingsFile } {
   const env = opts.env ?? process.env;
   const release = opts.release ?? isReleaseBuild(env);
   const endpoint = resolveTelemetryEndpoint(env);

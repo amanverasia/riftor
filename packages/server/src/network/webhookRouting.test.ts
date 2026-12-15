@@ -277,7 +277,7 @@ describe("WebhookNotifier per-engagement routing and cooldown windows", () => {
   });
 
   test("enforces per-(engagementId, event) cooldown windows and expiry with mocked nowMs", async () => {
-    const dispatched: Array<{ url: string; event: string; title: string; engagementId?: string }> = [];
+    const dispatched: Array<{ url: string; event: string; title: string; engagementId?: string | undefined }> = [];
     const mockFetch: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const body = JSON.parse(String(init?.body ?? "{}")) as {

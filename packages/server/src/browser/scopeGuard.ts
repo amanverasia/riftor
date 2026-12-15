@@ -151,7 +151,7 @@ export async function evaluateBrowserRequestScopeAsync(
   scope: Scope,
   urlStr: string,
   resourceType: string,
-  opts?: { resolver?: HostAddressResolver; timeoutMs?: number },
+  opts?: { resolver?: HostAddressResolver | undefined; timeoutMs?: number | undefined },
 ): Promise<BrowserScopeDecision> {
   const syncDecision = evaluateBrowserRequestScope(scope, urlStr, resourceType);
   if (!syncDecision.allowed || !syncDecision.host) return syncDecision;
