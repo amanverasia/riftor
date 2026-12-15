@@ -8,8 +8,11 @@ Mission Control is the web UI served by the control plane. Open the URL that `ri
 In **Settings → Appearance**, choose **Paper Light** (the default), **Warm Ink Dark**
 or **Follow System**. The pressed button identifies your saved preference. With
 **Follow System** selected, the colors change with your OS. The sidebar theme
-button switches to the opposite colors and saves that choice. Select **Follow
-System** again to resume automatic switching.
+button switches to the opposite colors and saves that choice. Select
+**Follow System** again to resume automatic switching.
+
+Mission Control, riftor.dev and docs.riftor.dev each remember their own theme.
+Changing the theme on riftor.dev updates other open tabs of that site.
 
 The sidebar groups the app into engagement views and infrastructure views.
 

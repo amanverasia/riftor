@@ -17,6 +17,7 @@
     "dev": "astro dev",
     "check": "astro check",
     "build": "astro build",
+    "test:browser": "playwright test --config ../scripts/astro.playwright.mjs",
     "preview": "npm run build && npx wrangler@4 dev",
     "deploy": "npm run build && npx wrangler@4 deploy"
   },
@@ -29,6 +30,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
+    "@playwright/test": "1.65.2",
     "typescript": "5.9.3"
   }
 }

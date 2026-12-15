@@ -16,6 +16,8 @@ npm ci
 npm run dev      # http://localhost:4321
 npm run check    # Astro and TypeScript diagnostics, including component frontmatter
 npm run build    # writes dist/ and fails on broken internal links
+npx playwright install --only-shell chromium  # once per Playwright version
+npm run test:browser  # keyboard and theme checks against dist/ on port 4323
 ```
 
 Pages are Markdown in `src/content/docs/`. The sidebar is defined in `astro.config.mjs`.

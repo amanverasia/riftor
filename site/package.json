@@ -22,7 +22,8 @@
     "deploy": "npm run build && npx wrangler@4 deploy",
     "postinstall": "node scripts/patch-http-cache-semantics.mjs",
     "test": "node --test test/http-cache-semantics-patch.mjs",
-    "test:build": "node --test test/site-build.mjs"
+    "test:build": "node --test test/site-build.mjs",
+    "test:browser": "playwright test --config ../scripts/astro.playwright.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "3.7.8",
@@ -33,6 +34,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
+    "@playwright/test": "1.65.2",
     "typescript": "5.9.3"
   }
 }
