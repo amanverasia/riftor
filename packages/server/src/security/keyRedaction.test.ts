@@ -1,11 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { AuthPrincipal, ServerWsEvent } from "@riftor/contracts";
 import { openDatabase } from "../db/database.ts";
 import { seedSampleEngagement } from "../db/sampleEngagement.ts";
 import { RiftorStores } from "../db/stores.ts";
+import { tempDirectory } from "../test/tempDirectory.ts";
 import { ReportRedactor, sensitiveKeyCategory } from "./redact.ts";
 import { generateReport, type ReportContext } from "./reports.ts";
 import { redactForViewer, redactWsEventForViewer } from "./viewerRedaction.ts";
@@ -217,11 +215,13 @@ describe("key-aware redaction reaches viewer projections and report exports", ()
   });
 
   describe("reports", () => {
+    let directory: ReturnType<typeof tempDirectory>;
     let stores: RiftorStores;
     let context: ReportContext;
 
     beforeAll(() => {
-      stores = new RiftorStores(openDatabase(":memory:"), mkdtempSync(join(tmpdir(), "riftor-key-redaction-")));
+      directory = tempDirectory("key-redaction");
+      stores = new RiftorStores(openDatabase(":memory:"), directory.path);
       const sample = seedSampleEngagement(stores);
       context = {
         ...sample,
@@ -234,7 +234,13 @@ describe("key-aware redaction reaches viewer projections and report exports", ()
       };
     });
 
-    afterAll(() => stores.db.close());
+    afterAll(() => {
+      try {
+        stores?.db.close();
+      } finally {
+        directory?.remove();
+      }
+    });
 
     test("JSON export redacts asset metadata by key without touching the input", () => {
       const before = JSON.stringify(context.assets);

@@ -104,8 +104,8 @@ describe("scopeMatcher", () => {
     expect(() => assertSafeTarget("$(whoami).example.com")).toThrow();
   });
 
-  test("includes 67 methodology checklist items", () => {
-    expect(DEFAULT_METHODOLOGY_ITEMS.length).toBeGreaterThanOrEqual(66);
+  test("matches the published methodology checklist size", () => {
+    expect(DEFAULT_METHODOLOGY_ITEMS).toHaveLength(140);
   });
 
   test("strips wildcard prefixes for CLI recon tools", () => {

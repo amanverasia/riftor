@@ -3,5 +3,5 @@
   "compilerOptions": {
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["scripts/**/*.ts", "e2e/**/*.ts", "playwright.config.ts"]
+  "include": ["scripts/**/*.ts", "playwright.config.ts"]
 }
