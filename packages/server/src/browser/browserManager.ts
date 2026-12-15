@@ -18,6 +18,7 @@ import type {
   HostAddressResolver,
   Scope,
 } from "@riftor/contracts";
+import { type Loose, omitUndefined } from "@riftor/contracts";
 import { CdpClient } from "./cdpClient.ts";
 import {
   discoverBrowserRuntime,
@@ -280,9 +281,9 @@ interface InternalContext {
   contextId: string;
   engagementId: string;
   kind: BrowserContextKind;
-  sessionId?: string;
+  sessionId?: string | undefined;
   label: string;
-  profileName?: string;
+  profileName?: string | undefined;
   scope: Scope;
   browserContextId: string;
   targetId: string;
@@ -293,16 +294,16 @@ interface InternalContext {
   createdAt: string;
   lastActivityAt: string;
   blockedCount: number;
-  lastBlockedUrl?: string;
+  lastBlockedUrl?: string | undefined;
   hasFrame: boolean;
   seq: number;
   consoleLog: BrowserConsoleEntry[];
   networkLog: BrowserNetworkEntry[];
   networkByRequestId: Map<string, BrowserNetworkEntry>;
-  initScriptId?: string;
+  initScriptId?: string | undefined;
   appliedOrigins: BrowserStorageOrigin[];
   streamLeaseUntil: number;
-  streamTimer?: ReturnType<typeof setInterval>;
+  streamTimer?: ReturnType<typeof setInterval> | undefined;
   captureInFlight: boolean;
   unsubscribers: Array<() => void>;
   /** Dial-time pinning proxy Chromium uses for every connection in this context. */
@@ -387,7 +388,7 @@ export class BrowserManager {
     const discovered = this.discoverRuntimeFn(this.runtimeDir);
     const warmRunning = Boolean(this.cdp?.isOpen() && this.proc);
     if (this.installPromise) {
-      return {
+      return omitUndefined<BrowserRuntimeStatus>({
         machineId: this.machineId,
         state: "installing",
         source: discovered.source,
@@ -396,10 +397,10 @@ export class BrowserManager {
         installProgress: this.installProgress,
         warmProcessRunning: warmRunning,
         activeContextCount: this.contexts.size,
-      };
+      });
     }
     if (discovered.found) {
-      return {
+      return omitUndefined<BrowserRuntimeStatus>({
         machineId: this.machineId,
         state: "available",
         source: discovered.source,
@@ -407,7 +408,7 @@ export class BrowserManager {
         canInstall: discovered.canInstall,
         warmProcessRunning: warmRunning,
         activeContextCount: this.contexts.size,
-      };
+      });
     }
     if (this.installError) {
       return {
@@ -822,14 +823,14 @@ export class BrowserManager {
           ctx.blockedCount += 1;
           ctx.lastBlockedUrl = safeUrl;
           ctx.lastActivityAt = new Date().toISOString();
-          pushNetwork({
+          pushNetwork(omitUndefined<BrowserNetworkEntry>({
             method,
             url: safeUrl,
             resourceType,
             timestamp: ctx.lastActivityAt,
             blocked: true,
             blockReason: decision.reason,
-          });
+          }));
           this.opts.onContextUpdated?.(this.toSummary(ctx));
           return;
         }
@@ -896,12 +897,12 @@ export class BrowserManager {
     ctx.unsubscribers.push(
       cdp.onSession(ctx.cdpSessionId, "Log.entryAdded", (params) => {
         const entry = (params.entry ?? {}) as Record<string, unknown>;
-        pushConsole({
+        pushConsole(omitUndefined<BrowserConsoleEntry>({
           level: String(entry.level ?? "info"),
           text: String(entry.text ?? "").slice(0, 600),
           url: typeof entry.url === "string" ? scrubUrlCredentials(entry.url) : undefined,
           timestamp: new Date().toISOString(),
-        });
+        }));
       }),
     );
 
@@ -1093,7 +1094,7 @@ export class BrowserManager {
 
   async click(
     contextId: string,
-    target: { selector?: string; x?: number; y?: number; button?: "left" | "middle" | "right"; clickCount?: number },
+    target: Loose<{ selector?: string; x?: number; y?: number; button?: "left" | "middle" | "right"; clickCount?: number }>,
   ): Promise<BrowserContextSummary> {
     const { ctx, cdp } = this.requireContext(contextId);
     let x = target.x;
@@ -1309,7 +1310,7 @@ export class BrowserManager {
 
   async screenshot(
     contextId: string,
-    opts: { format?: "jpeg" | "png"; quality?: number } = {},
+    opts: Loose<{ format?: "jpeg" | "png"; quality?: number }> = {},
   ): Promise<{
     mimeType: "image/jpeg" | "image/png";
     base64: string;

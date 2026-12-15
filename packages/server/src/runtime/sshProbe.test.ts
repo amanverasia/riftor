@@ -68,7 +68,7 @@ describe("SSH remote probe script", () => {
       '{"hostname":"kali","os":"linux/x86_64","isKali":true,"providers":{"omp":"/usr/bin/omp","pi":"","claude":"","codex":""},"tools":" nmap","broken":" httpx|python_httpx||/usr/bin/httpx"}',
       "fb",
     );
-    expect(withBroken.providers).toEqual({ omp: "/usr/bin/omp", pi: undefined, claude: undefined, codex: undefined });
+    expect(withBroken.providers).toEqual({ omp: "/usr/bin/omp" });
     expect(withBroken.brokenTools).toEqual([
       { name: "httpx", path: "/usr/bin/httpx", reason: "Python httpx CLI found instead of ProjectDiscovery httpx" },
     ]);

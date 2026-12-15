@@ -24,7 +24,7 @@ export interface OrchestrationMapProps {
   sessions: AgentSession[];
   orchestrationEvents: OrchestrationEvent[];
   liveDeltas: LiveDeltaStore;
-  readOnly?: boolean;
+  readOnly?: boolean | undefined;
   onOpenSession: (sessionId: string) => void;
   onSessionCreated: (s: AgentSession) => void;
   onSessionUpdated: (s: AgentSession) => void;
@@ -34,12 +34,12 @@ export type OrchestratorLeadRole = "orchestrator" | "red_teamer" | "report_maker
 
 export interface LaunchOrchestratorParams {
   role: OrchestratorLeadRole;
-  title?: string;
-  goal?: string;
-  parentSessionId?: string;
-  machineId?: string;
-  provider?: ProviderKind;
-  model?: string;
+  title?: string | undefined;
+  goal?: string | undefined;
+  parentSessionId?: string | undefined;
+  machineId?: string | undefined;
+  provider?: ProviderKind | undefined;
+  model?: string | undefined;
 }
 
 export interface MeasuredEdge {

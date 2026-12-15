@@ -9,9 +9,9 @@ export type TranscriptFilter = "all" | "tools" | "errors" | "assistant";
 
 export interface PairedToolCall {
   id: string;
-  toolCallId?: string;
+  toolCallId?: string | undefined;
   toolName: string;
-  toolInput?: Record<string, unknown>;
+  toolInput?: Record<string, unknown> | undefined;
   callContent?: string;
   resultContent?: string;
   isError: boolean;

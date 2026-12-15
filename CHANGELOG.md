@@ -77,7 +77,8 @@ history, release artifacts and checksums.
 - Security and privacy issues can be [reported privately](SECURITY.md).
 - The configuration error message now explains that replacing the master token
   does not revoke separately issued access tokens.
-- The workspace typecheck includes repository scripts and Playwright tests.
+- The workspace typecheck includes repository scripts and Playwright tests, and
+  every project checks exact optional properties.
   The site workflows check Astro pages before building.
 - `bun run test` isolates test files and cleans up temporary files after the run.
   CI now runs the suite on macOS as well as Linux.

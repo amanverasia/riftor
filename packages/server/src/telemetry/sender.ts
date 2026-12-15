@@ -2,6 +2,7 @@ import {
   isValidTelemetryHeartbeat,
   isValidTelemetryRollup,
   type TelemetryPreview,
+  type Loose,
 } from "@riftor/contracts";
 import type { RiftorStores } from "../db/stores.ts";
 import { buildHeartbeat } from "./heartbeat.ts";
@@ -46,7 +47,7 @@ const PLACEHOLDER_INSTALL_ID = "0".repeat(32);
 
 /** Builds exactly what the sender would send next, through the same builders. */
 export function buildTelemetryPreview(
-  opts: Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release" | "now"> & { readOnly?: boolean },
+  opts: Loose<Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release" | "now"> & { readOnly?: boolean }>,
 ): TelemetryPreview {
   const env = opts.env ?? process.env;
   const release = opts.release ?? isReleaseBuild(env);

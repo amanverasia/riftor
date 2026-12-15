@@ -3,7 +3,7 @@ import { Edit3, MoreHorizontal, Trash2 } from "lucide-react";
 
 interface EngagementMenuProps {
   onEdit: () => void;
-  onDelete?: () => void;
+  onDelete?: (() => void) | undefined;
 }
 
 export function EngagementMenu({ onEdit, onDelete }: EngagementMenuProps) {

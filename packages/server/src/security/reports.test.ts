@@ -94,8 +94,9 @@ test("produces SARIF 2.1.0 runs with unique rules, locations, and result metadat
 test("leaves out unlinked receipts that only excluded findings cite", () => {
   const rejected = context.findings.find((finding) => finding.reviewState === "rejected")!;
   const receipt = context.evidence[0]!;
-  const orphan = { ...receipt, id: "rejected-only-orphan-receipt", findingId: undefined };
-  const unlinked = { ...receipt, id: "unlinked-receipt", findingId: undefined };
+  const { findingId: _, ...unlinkedReceipt } = receipt;
+  const orphan = { ...unlinkedReceipt, id: "rejected-only-orphan-receipt" };
+  const unlinked = { ...unlinkedReceipt, id: "unlinked-receipt" };
   const reportContext = {
     ...context,
     findings: context.findings.map((finding) => finding.id === rejected.id

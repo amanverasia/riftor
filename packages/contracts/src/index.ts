@@ -11,5 +11,6 @@ export * from "./methodologyDefault.ts";
 export * from "./probeRules.ts";
 export * from "./activity.ts";
 export * from "./browser.ts";
+export * from "./optional.ts";
 export * from "./telemetry.ts";
 export * from "./text.ts";

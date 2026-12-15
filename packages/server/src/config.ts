@@ -12,6 +12,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { BindMode } from "@riftor/contracts";
+import { type Loose, omitUndefined } from "@riftor/contracts";
 
 export interface EngagementWebhookOverride {
   url?: string;
@@ -197,7 +198,7 @@ export function resolveBundledAssetPaths(
 }
 
 export function loadConfig(
-  overrides: Partial<{
+  overrides: Loose<Partial<{
     dataDir: string;
     host: string;
     port: number;
@@ -206,7 +207,7 @@ export function loadConfig(
     tailscale: boolean;
     bindMode: BindMode;
     logRequests: boolean;
-  }> = {},
+  }>> = {},
 ): RiftorConfig {
   const dataDir = resolve(overrides.dataDir || process.env.RIFTOR_DATA_DIR || join(homedir(), ".riftor"));
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -313,7 +314,7 @@ export function loadSecrets(dataDir: string): RiftorSecrets {
     fromFile.webhookCooldownSec >= 0
       ? fromFile.webhookCooldownSec
       : undefined;
-  return {
+  return omitUndefined<RiftorSecrets>({
     caidoUrl: process.env.CAIDO_URL || fromFile.caidoUrl || "http://127.0.0.1:8080",
     caidoToken: process.env.CAIDO_TOKEN || fromFile.caidoToken,
     burpMcpUrl: process.env.BURP_MCP_URL || fromFile.burpMcpUrl,
@@ -324,10 +325,10 @@ export function loadSecrets(dataDir: string): RiftorSecrets {
     webhookEvents: fromFile.webhookEvents,
     webhookCooldownSec,
     engagementWebhooks: sanitizeEngagementWebhooks(fromFile.engagementWebhooks),
-  };
+  });
 }
 
-export function saveSecrets(dataDir: string, update: Partial<RiftorSecrets>): RiftorSecrets {
+export function saveSecrets(dataDir: string, update: Loose<RiftorSecrets>): RiftorSecrets {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const path = join(dataDir, "secrets.json");
   let existing: RiftorSecrets = {};

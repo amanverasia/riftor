@@ -15,6 +15,8 @@ import {
   type Machine,
   type OrchestrationEvent,
   type ProviderKind,
+  type Loose,
+  omitUndefined,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
@@ -36,11 +38,11 @@ import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } 
 export class ApprovalDeliveryError extends Error {
   readonly statusCode: 409 | 503;
   readonly retryable: boolean;
-  readonly approval?: ApprovalRequest;
+  readonly approval: ApprovalRequest | undefined;
 
   constructor(
     message: string,
-    opts: { statusCode: 409 | 503; retryable: boolean; approval?: ApprovalRequest },
+    opts: { statusCode: 409 | 503; retryable: boolean; approval?: ApprovalRequest | undefined },
   ) {
     super(message);
     this.name = "ApprovalDeliveryError";
@@ -64,7 +66,7 @@ export interface SessionTokenContext {
   machineId: string;
 }
 
-export interface CreateSessionInput {
+export type CreateSessionInput = Loose<{
   engagementId: string;
   machineId?: string;
   provider?: ProviderKind;
@@ -77,7 +79,7 @@ export interface CreateSessionInput {
   parentSessionId?: string;
   intentNodeId?: string;
   customCommand?: { command: string; args: string[] };
-}
+}>;
 
 export interface SessionTurnResult {
   ok: boolean;
@@ -102,7 +104,7 @@ interface LiveRuntime {
   /** ACP only: prompts received while a turn was in flight. */
   acpQueuedPrompts?: string[];
   /** Sequence watermark at `agent_start` so `agent_end` only checks this turn. */
-  turnStartSeq?: number;
+  turnStartSeq?: number | undefined;
 }
 
 function extractTextFromAgentMessage(msg: unknown): { text: string; thinking: string; role: string } {
@@ -168,7 +170,7 @@ function isTerminalSessionStatus(status: AgentSession["status"]): boolean {
 function buildSessionBaseEnv(
   source: Record<string, string | undefined>,
   role: AgentRole,
-  reconKeys: { shodanApiKey?: string; githubToken?: string },
+  reconKeys: Loose<{ shodanApiKey?: string; githubToken?: string }>,
 ): Record<string, string> {
   const env = buildAgentBaseEnv(source);
   // OSINT credentials are only needed by the recon path. Injecting them into
@@ -618,11 +620,11 @@ export class SessionManager {
     engagement: Engagement,
     machine: Machine,
     binary: string,
-    opts: {
+    opts: Loose<{
       continueSession: boolean;
       initialPrompt?: string;
       customCommand?: { command: string; args: string[] };
-    },
+    }>,
   ): Promise<AgentSession> {
     const sessionToken = randomBytes(24).toString("hex");
     this.sessionTokens.set(sessionToken, {
@@ -1447,13 +1449,13 @@ export class SessionManager {
 
   resolveApproval(
     approvalId: string,
-    decision: {
+    decision: Loose<{
       approved: boolean;
       value?: string;
       note?: string;
       allowHostForEngagement?: boolean;
       resolvedBy?: string;
-    },
+    }>,
   ): ApprovalRequest {
     const existing = this.stores.getApproval(approvalId);
     if (!existing) throw new Error(`Approval not found: ${approvalId}`);
@@ -1586,7 +1588,7 @@ export class SessionManager {
   private dispatchApprovalToRuntime(
     approval: ApprovalRequest,
     rpcRequestId: string,
-    decision: { approved: boolean; value?: string },
+    decision: { approved: boolean; value?: string | undefined },
     rt: LiveRuntime | undefined,
   ): void {
     if (!rt || rt.stopped) {
@@ -1803,7 +1805,7 @@ export class SessionManager {
     totalSpend: number,
     pendingPrompt: string,
     steer: boolean,
-    opts?: { alreadyLoggedUserMessage?: boolean },
+    opts?: { alreadyLoggedUserMessage?: boolean | undefined },
   ): ApprovalRequest {
     for (const prior of this.stores.listApprovals("pending")) {
       if (prior.sessionId === session.id && prior.kind === "budget_limit") {
@@ -2219,7 +2221,7 @@ export class SessionManager {
   async guideSession(
     targetSessionId: string,
     message: string,
-    opts?: { steer?: boolean; fromSessionId?: string },
+    opts?: Loose<{ steer?: boolean; fromSessionId?: string }>,
   ): Promise<void> {
     const target = this.stores.getSession(targetSessionId);
     if (!target) throw new Error(`Session not found: ${targetSessionId}`);
@@ -2281,7 +2283,7 @@ export class SessionManager {
 
   settleSession(
     sessionId: string,
-    opts?: { summary?: string; actorSessionId?: string },
+    opts?: Loose<{ summary?: string; actorSessionId?: string }>,
   ): AgentSession {
     const existing = this.stores.getSession(sessionId);
     if (!existing) throw new Error(`Session not found: ${sessionId}`);
@@ -2324,7 +2326,7 @@ export class SessionManager {
 
   archiveSession(
     sessionId: string,
-    opts?: { reason?: string; actorSessionId?: string },
+    opts?: Loose<{ reason?: string; actorSessionId?: string }>,
   ): AgentSession {
     const existing = this.stores.getSession(sessionId);
     if (!existing) throw new Error(`Session not found: ${sessionId}`);
@@ -2461,12 +2463,12 @@ function normalizeAvailableModels(raw: Array<Record<string, unknown>>): Availabl
     const provider = typeof m.provider === "string" ? m.provider : "";
     const id = typeof m.id === "string" ? m.id : "";
     if (!provider || !id) continue;
-    out.push({
+    out.push(omitUndefined<AvailableModel>({
       provider,
       id,
       name: typeof m.name === "string" ? m.name : undefined,
       reasoning: typeof m.reasoning === "boolean" ? m.reasoning : undefined,
-    });
+    }));
   }
   return out;
 }

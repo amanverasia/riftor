@@ -13,7 +13,7 @@ interface ConfirmDialogProps {
   /** Disable the buttons while the destructive request is in flight. */
   busy?: boolean;
   /** Failure from the last attempt; the dialog stays open so the operator can retry. */
-  error?: string | null;
+  error?: string | null | undefined;
   onConfirm: () => void;
   onCancel: () => void;
 }

@@ -7,10 +7,11 @@ import type {
   Finding,
   OrchestrationEvent,
   ServerWsEvent,
+  Loose,
 } from "@riftor/contracts";
 import type { RiftorStores } from "../db/stores.ts";
 
-type ActivityInput = Omit<ActivityEvent, "id" | "createdAt">;
+type ActivityInput = Loose<Omit<ActivityEvent, "id" | "createdAt">>;
 
 /** Session statuses worth a timeline entry; working/idle churn and settle/archive (covered by orchestration events) are skipped. */
 /** A session first seen within this window of its creation counts as newly started. */

@@ -22,7 +22,7 @@ const CAPS: MachineCapabilities = {
 
 function mockSocket(tokenId: string, machineId?: string) {
   const sent: string[] = [];
-  const closed: Array<{ code?: number; reason?: string }> = [];
+  const closed: Array<{ code: number | undefined; reason: string | undefined }> = [];
   const ws = {
     data: { kind: "node", tokenId, label: "n", machineId } as ServerWsData,
     send: (m: string) => void sent.push(m),

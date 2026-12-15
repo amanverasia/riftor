@@ -24,7 +24,7 @@ export interface McpCallContext {
    * Set when the caller is engagement-scoped: every tool is bound to this
    * engagement and a foreign `engagementId` argument is rejected.
    */
-  engagementId?: string;
+  engagementId?: string | undefined;
 }
 
 function requestedEngagementId(args: Record<string, unknown>): string {

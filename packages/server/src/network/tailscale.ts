@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { BindMode, TailscalePeer, TailscaleStatus } from "@riftor/contracts";
+import { omitUndefined } from "@riftor/contracts";
 import { runProcessWithTimeout } from "../runtime/sshTransport.ts";
 
 const TAILSCALE_PATHS = [
@@ -72,7 +73,7 @@ export function parseTailscaleStatusOutput(
     }))
     .sort((a, b) => Number(b.online) - Number(a.online) || a.hostName.localeCompare(b.hostName));
 
-  return {
+  return omitUndefined<TailscaleStatus>({
     installed: true,
     running,
     backendState,
@@ -94,7 +95,7 @@ export function parseTailscaleStatusOutput(
       ...(bindMode !== "loopback" && selfDns ? { tailscaleDns: `http://${selfDns}:${port}` } : {}),
       ...(serveUrl ? { serve: serveUrl } : {}),
     },
-  };
+  });
 }
 
 async function detectServeUrl(bin: string, port: number): Promise<string | undefined> {

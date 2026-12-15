@@ -53,6 +53,9 @@ export interface CaidoRequestSummary {
 /** How often the control plane sends `heartbeat` to every `/ws` client. */
 export const WS_HEARTBEAT_INTERVAL_MS = 15_000;
 
+/** What the activity timeline shows of a finding after its row is gone. */
+export type DeletedFinding = Pick<Finding, "number" | "title" | "severity" | "reviewState" | "createdBySessionId">;
+
 export type ServerWsEvent =
   /** Proves a quiet connection is still alive. Browsers hide protocol-level pings. */
   | { type: "heartbeat" }
@@ -82,7 +85,7 @@ export type ServerWsEvent =
       engagementId: string;
       findingId: string;
       /** Snapshot taken before the row is deleted, for the activity timeline. */
-      finding?: Pick<Finding, "number" | "title" | "severity" | "reviewState" | "createdBySessionId">;
+      finding?: DeletedFinding;
       actor?: string;
       actorKind?: ActivityActorKind;
       sessionId?: string;

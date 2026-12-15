@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { homedir, hostname as osHostname } from "node:os";
 import { join } from "node:path";
 import type { BrokenToolInfo, Machine, MachineCapabilities, MachineProviders } from "@riftor/contracts";
+import { omitUndefined } from "@riftor/contracts";
 import { checkLocalPiCredentialExpiry } from "./readiness.ts";
 
 function shq(value: string): string {
@@ -272,12 +273,12 @@ export async function probeLocalMachine(): Promise<MachineCapabilities> {
     existsSync("/usr/share/kali-defaults") ||
     osRelease.includes("kali");
 
-  const providers: MachineProviders = {
+  const providers = omitUndefined<MachineProviders>({
     omp: resolveBinary("omp"),
     pi: resolveBinary("pi"),
     claude: resolveBinary("claude"),
     codex: resolveBinary("codex"),
-  };
+  });
 
   const candidates = SECURITY_TOOLS.map((name) => ({ name, path: resolveBinary(name) })).filter(
     (c): c is { name: string; path: string } => Boolean(c.path),
@@ -414,12 +415,12 @@ export function parseRemoteProbeOutput(stdout: string, fallbackHostname: string)
     tools?: string;
     broken?: string;
   };
-  const providers: MachineProviders = {
+  const providers = omitUndefined<MachineProviders>({
     omp: parsed.providers?.omp || undefined,
     pi: parsed.providers?.pi || undefined,
     claude: parsed.providers?.claude || undefined,
     codex: parsed.providers?.codex || undefined,
-  };
+  });
   const brokenTools = parseBrokenTokens(parsed.broken || "");
   return {
     hostname: parsed.hostname || fallbackHostname,

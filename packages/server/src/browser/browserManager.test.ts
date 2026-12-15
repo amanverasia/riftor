@@ -243,11 +243,11 @@ describe("runtimeProvisioner", () => {
 });
 
 function createMockCdpServer() {
-  const pausedDecisions: Array<{ method: string; requestId: string; errorReason?: string }> = [];
+  const pausedDecisions: Array<{ method: string; requestId: string; errorReason?: string | undefined }> = [];
   const createdContexts: string[] = [];
   const disposedContexts: string[] = [];
   const setCookiesCalls: Array<Record<string, unknown>> = [];
-  const storageOps: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+  const storageOps: Array<{ method: string; params?: Record<string, unknown> | undefined; sessionId?: string | undefined }> = [];
   const createContextParams: Array<Record<string, unknown>> = [];
   const failNext = { createBrowserContext: false };
   let ctxCounter = 0;

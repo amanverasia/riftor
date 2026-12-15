@@ -1,8 +1,8 @@
-import { type CaidoRequestSummary, type CaidoStatus, trimEndMatching } from "@riftor/contracts";
+import { type CaidoRequestSummary, type CaidoStatus, omitUndefined, trimEndMatching } from "@riftor/contracts";
 
 export interface CaidoConfig {
   url: string;
-  token?: string;
+  token?: string | undefined;
 }
 
 /** Caido sends the bytes of a request or response as base64. */
@@ -77,13 +77,13 @@ export class CaidoClient {
       const data = await this.graphql<{
         currentProject?: { project?: { id: string; name: string } };
       }>(`query { currentProject { project { id name } } }`);
-      return {
+      return omitUndefined<CaidoStatus>({
         configured: Boolean(this.config.token),
         connected: true,
         url: this.config.url,
         activeProjectId: data.currentProject?.project?.id,
         activeProjectName: data.currentProject?.project?.name,
-      };
+      });
     } catch (err) {
       return {
         configured: Boolean(this.config.token),
@@ -115,7 +115,7 @@ export class CaidoClient {
       return load("HTTPQL", filter);
     });
 
-    return (data.requests?.edges ?? []).map(({ node }) => ({
+    return (data.requests?.edges ?? []).map(({ node }) => omitUndefined<CaidoRequestSummary>({
       id: node.id,
       method: node.method,
       host: node.host,
@@ -155,7 +155,7 @@ export class CaidoClient {
 
     const r = data.request;
     if (!r) return null;
-    return {
+    return omitUndefined<CaidoRequestSummary>({
       id: r.id,
       method: r.method,
       host: r.host,
@@ -168,7 +168,7 @@ export class CaidoClient {
       statusCode: r.response?.statusCode,
       length: r.response?.length,
       createdAt: r.createdAt,
-    };
+    });
   }
 }
 

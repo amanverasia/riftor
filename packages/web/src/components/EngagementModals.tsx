@@ -96,7 +96,7 @@ export function EditEngagementModal({ engagement, onSaved, onDelete, onClose }: 
   engagement: Engagement;
   onSaved: (engagement: Engagement) => void;
   /** Omit for tokens that may not delete engagements. */
-  onDelete?: () => void;
+  onDelete?: (() => void) | undefined;
   onClose: () => void;
 }) {
   const [name, setName] = useState(engagement.name);

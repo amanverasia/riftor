@@ -51,7 +51,7 @@ async function defaultRun(cmd: string[], cwd: string, signal?: AbortSignal): Pro
     stdin: signal ? "ignore" : "inherit",
     stdout: "pipe",
     stderr: "pipe",
-    signal,
+    ...(signal ? { signal } : {}),
     env: signal ? { ...process.env, GIT_TERMINAL_PROMPT: "0" } : process.env,
   });
   const [code, stdout, stderr] = await Promise.all([

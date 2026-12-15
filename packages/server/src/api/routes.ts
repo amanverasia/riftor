@@ -28,6 +28,9 @@ import {
   type ProviderKind,
   type Scope,
   type SessionProviderBinary,
+  type Loose,
+  omitUndefined,
+  type DeletedFinding,
 } from "@riftor/contracts";
 import { buildCurlFromCaido, type CaidoClient } from "../caido/caidoClient.ts";
 import { type BurpMcpClient, burpToolRequiresDestination, inspectBurpCallArguments } from "../burp/burpMcpClient.ts";
@@ -116,7 +119,7 @@ function isFindingReviewState(value: unknown): value is FindingReviewState {
 function parseMessagePage(
   params: URLSearchParams,
   { defaultLimit, maxLimit }: { defaultLimit: number; maxLimit: number },
-): { limit: number; before?: number } | null {
+): Loose<{ limit: number; before?: number }> | null {
   const limit = Math.trunc(Number(params.get("limit")));
   const before = params.get("before");
   if (before !== null && !/^\d{1,15}$/.test(before)) return null;
@@ -505,7 +508,7 @@ export function createHttpHandler(deps: RouteDeps) {
           budgetUsd?: number;
         }>(req);
         if (!body.name) return errJson("name is required");
-        const scope: Scope = {
+        const scope = omitUndefined<Scope>({
           target: body.scope?.target || body.name,
           platform: body.scope?.platform,
           bountyRange: body.scope?.bountyRange,
@@ -513,7 +516,7 @@ export function createHttpHandler(deps: RouteDeps) {
           outOfScope: body.scope?.outOfScope ?? [],
           mode: body.scope?.mode ?? "strict",
           notes: body.scope?.notes,
-        };
+        });
         const scopeWarnings = validateScopeEntries(scope);
         if (scopeWarnings.length) {
           return errJson(`Invalid scope: ${scopeWarnings.map((w) => w.message).join("; ")}`, 400);
@@ -852,18 +855,18 @@ export function createHttpHandler(deps: RouteDeps) {
               type: "finding.deleted",
               engagementId: engId,
               findingId: fId,
-              finding: {
+              finding: omitUndefined<DeletedFinding>({
                 number: current.number,
                 title: current.title,
                 severity: current.severity,
                 reviewState: current.reviewState,
                 createdBySessionId: current.createdBySessionId,
-              },
+              }),
               actor: sessionCtx
                 ? (stores.getSession(sessionCtx.sessionId)?.title ?? `Session ${sessionCtx.sessionId}`)
                 : (principal?.label ?? "Operator"),
               actorKind: sessionCtx ? "session" : "operator",
-              sessionId: sessionCtx?.sessionId,
+              ...(sessionCtx ? { sessionId: sessionCtx.sessionId } : {}),
             });
             return json({ ok: true });
           }
@@ -1444,7 +1447,7 @@ export function createHttpHandler(deps: RouteDeps) {
           return json({ ok: true });
         }
 
-        const runProbe = async (): Promise<{ machine: Machine; online: boolean; error?: string }> => {
+        const runProbe = async (): Promise<Loose<{ machine: Machine; online: boolean; error?: string }>> => {
           if (machine.kind === "local") {
             const caps = await probeLocalMachine();
             const updated = stores.updateMachineProbe(mId, "online", caps)!;

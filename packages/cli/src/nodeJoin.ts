@@ -24,7 +24,7 @@ export async function readNodeTokenFromStdin(
 
 export interface ResolveNodeJoinTokenOptions {
   /** `--token <value>` flag value, if given. */
-  flagToken?: string;
+  flagToken?: string | undefined;
   /** `--token-stdin` was passed. */
   tokenStdin?: boolean;
   env?: Record<string, string | undefined>;
