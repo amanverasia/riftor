@@ -36,6 +36,10 @@ history, release artifacts and checksums.
 - Reports work again for findings that were saved with text in place of a list.
 - A session no longer starts or resumes on the local machine when its own machine was
   removed. It now says that the machine wasn't found.
+- An approval can't hide a part of its command anymore. Control characters could erase
+  it in a terminal, and others could reverse the order in which it is shown. Both now
+  appear as codes such as `\u001b`. The same protects everything else the CLI prints,
+  so a response from a target can no longer fill your clipboard.
 - If an agent can't start on a remote node, the reason appears immediately. It used
   to take 20 seconds, and then the node looked offline.
 - `riftor node join` says why it can't connect, for example because of a refused
