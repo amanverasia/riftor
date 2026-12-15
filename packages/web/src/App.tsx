@@ -23,7 +23,6 @@ import {
   FlaskConical,
   Globe,
   History,
-  KeyRound,
   LayoutDashboard,
   Menu,
   Monitor,
@@ -42,7 +41,8 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
-import { apiFetch, bootstrapTokenFromUrl, buildWsUrl, clearAuthToken, saveAuthToken } from "./api.ts";
+import { apiFetch, buildWsUrl, getStoredToken, rejectAuthToken } from "./api.ts";
+import { AuthBoundary } from "./components/AuthBoundary.tsx";
 import { ApprovalDrawer } from "./components/ApprovalDrawer.tsx";
 import { DashboardView } from "./components/DashboardView.tsx";
 import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts";
@@ -91,17 +91,23 @@ function TabFallback() {
 }
 
 type WsConnectionState = "connecting" | "live" | "reconnecting" | "disconnected";
+const MAX_AUTOMATIC_RETRIES = 5;
 
 export function App() {
-  const [tokenReady, setTokenReady] = useState<boolean>(() => Boolean(bootstrapTokenFromUrl()));
+  return (
+    <AuthBoundary>
+      <Workspace />
+    </AuthBoundary>
+  );
+}
+
+function Workspace() {
   // Read after the token bootstrap, which strips only `token` and keeps navigation params.
   const [initialUrl] = useState<NavUrlState>(() =>
     typeof window === "undefined" ? {} : parseNavParams(window.location.search),
   );
   const pendingUrlSessionRef = useRef<string | null>(initialUrl.sessionId ?? null);
   const [initialStateLoaded, setInitialStateLoaded] = useState(false);
-  const [tokenInput, setTokenInput] = useState("");
-  const [authError, setAuthError] = useState<string | null>(null);
   const [principal, setPrincipal] = useState<AuthPrincipal | null>(null);
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedTheme());
@@ -306,24 +312,17 @@ export function App() {
       }
       setInitialStateLoaded(true);
       setLastSyncedAt(new Date().toISOString());
-      setAuthError(null);
     } catch (err) {
-      if (err instanceof Error && err.message === "UNAUTHORIZED") {
-        clearAuthToken();
-        setTokenReady(false);
-        setAuthError("Invalid or expired operator token.");
-      } else {
-        setInitialLoadError(err instanceof Error ? err.message : String(err));
-      }
+      setInitialLoadError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
   useEffect(() => {
-    if (!tokenReady) return;
     void loadInitialState();
 
-    const wsUrl = buildWsUrl();
-    if (!wsUrl) {
+    const token = getStoredToken();
+    const wsUrl = buildWsUrl(token);
+    if (!wsUrl || !token) {
       setWsState("disconnected");
       return;
     }
@@ -332,13 +331,17 @@ export function App() {
     let hasConnectedOnce = false;
     let attempt = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let authCheck: AbortController | null = null;
 
     const connect = () => {
-      if (closed) return;
+      if (closed || getStoredToken() !== token) return;
       setWsState(hasConnectedOnce ? "reconnecting" : "connecting");
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => {
-        if (closed) return;
+      const socket = new WebSocket(wsUrl);
+      ws = socket;
+      let opened = false;
+      socket.onopen = () => {
+        if (closed || socket !== ws) return;
+        opened = true;
         const wasReconnect = hasConnectedOnce;
         hasConnectedOnce = true;
         attempt = 0;
@@ -352,7 +355,8 @@ export function App() {
           }
         }
       };
-      ws.onmessage = (ev) => {
+      socket.onmessage = (ev) => {
+        if (closed || socket !== ws) return;
         setLastSyncedAt(new Date().toISOString());
         const event = JSON.parse(String(ev.data)) as ServerWsEvent;
         if (event.type === "snapshot") {
@@ -514,8 +518,34 @@ export function App() {
           });
         }
       };
-      ws.onclose = () => {
-        if (closed) return;
+      socket.onclose = async ({ code }) => {
+        if (closed || socket !== ws || getStoredToken() !== token) return;
+        // The server explicitly closes expired or revoked connections with 4001.
+        if (code === 4001) {
+          rejectAuthToken(token);
+          return;
+        }
+        // Browsers hide a failed upgrade's HTTP status. Only an actual 401
+        // from the identity endpoint should discard a saved credential.
+        if (!opened || code === 1006) {
+          setWsState("disconnected");
+          const check = new AbortController();
+          authCheck = check;
+          const timeout = setTimeout(() => check.abort(), 5000);
+          try {
+            await apiFetch("/api/auth/me", { cache: "no-store", signal: check.signal });
+          } catch {
+            // apiFetch handles rejection. A network error isn't a sign-out.
+          } finally {
+            clearTimeout(timeout);
+            if (authCheck === check) authCheck = null;
+          }
+          if (closed || socket !== ws || getStoredToken() !== token) return;
+        }
+        if (attempt >= MAX_AUTOMATIC_RETRIES) {
+          setWsState("disconnected");
+          return;
+        }
         attempt += 1;
         setReconnectAttempt(attempt);
         setWsState("reconnecting");
@@ -526,12 +556,16 @@ export function App() {
 
     wsReconnectRef.current = () => {
       if (closed) return;
+      authCheck?.abort();
+      attempt = 0;
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
+      const previous = ws;
+      ws = null;
       try {
-        ws?.close();
+        previous?.close();
       } catch {
         // ignore close error on reconnect
       }
@@ -542,10 +576,11 @@ export function App() {
     return () => {
       closed = true;
       wsReconnectRef.current = null;
+      authCheck?.abort();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [tokenReady, loadInitialState, refreshEngagementSnapshot]);
+  }, [loadInitialState, refreshEngagementSnapshot]);
 
   useEffect(() => {
     if (wsState === "live") return;
@@ -569,7 +604,7 @@ export function App() {
   }, [showCreateEng, showEditEng, showDeleteEng, engMenuOpen, mobileMenuOpen]);
 
   useEffect(() => {
-    if (!tokenReady || !activeEngagementId) {
+    if (!activeEngagementId) {
       setSnapshot(null);
       setSnapshotLoading(false);
       setSnapshotError(null);
@@ -591,7 +626,7 @@ export function App() {
     const firstSes = sessions.find((s) => s.engagementId === activeEngagementId);
     if (firstSes) setActiveSessionId(firstSes.id);
     else setActiveSessionId(null);
-  }, [tokenReady, activeEngagementId, refreshEngagementSnapshot]);
+  }, [activeEngagementId, refreshEngagementSnapshot]);
 
   // Restore the session named in the URL once sessions arrive; otherwise default to the engagement's first session.
   useEffect(() => {
@@ -613,7 +648,7 @@ export function App() {
 
   // Mirror navigation state into the URL (replaceState: no history spam), preserving unrelated params.
   useEffect(() => {
-    if (!tokenReady || !initialStateLoaded || typeof window === "undefined") return;
+    if (!initialStateLoaded || typeof window === "undefined") return;
     const onFindings = activeTab === "findings";
     const nextSearch = applyNavParams(window.location.search, {
       engagementId: activeEngagementId ?? undefined,
@@ -638,7 +673,6 @@ export function App() {
       );
     }
   }, [
-    tokenReady,
     initialStateLoaded,
     activeEngagementId,
     activeTab,
@@ -651,7 +685,7 @@ export function App() {
   ]);
 
   useEffect(() => {
-    if (!tokenReady || !activeSessionId) {
+    if (!activeSessionId) {
       setSessionMessages([]);
       setSessionMessagesError(null);
       setSessionMessagesLoading(false);
@@ -675,7 +709,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [tokenReady, activeSessionId, sessionMessagesReload]);
+  }, [activeSessionId, sessionMessagesReload]);
 
   async function createEngagement(e: React.FormEvent) {
     e.preventDefault();
@@ -779,56 +813,6 @@ export function App() {
   useModalFocus(showDeleteEng && Boolean(activeEngagement), deleteEngRef);
   useModalFocus(mobileMenuOpen, mobileNavRef, () => setMobileMenuOpen(false));
 
-  if (!tokenReady) {
-    return (
-      <div className="flex min-h-dvh items-center justify-center bg-canvas p-4">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!tokenInput.trim()) return;
-            saveAuthToken(tokenInput);
-            setTokenReady(true);
-          }}
-          className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-surface p-6 shadow-xl"
-        >
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent text-accent-fg font-mono text-sm font-bold">
-              R/
-            </div>
-            <div>
-              <h1 className="text-base font-bold text-ink">Riftor</h1>
-              <p className="text-xs text-ink-muted">Red-Team Mission Control</p>
-            </div>
-          </div>
-          {authError && (
-            <div className="rounded-lg border border-danger/30 bg-danger-surface p-2.5 text-xs text-danger">
-              {authError}
-            </div>
-          )}
-          <label className="block text-xs font-medium text-ink-2">
-            Operator or Pairing Token
-            <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-border bg-canvas px-3 py-2">
-              <KeyRound className="h-4 w-4 text-ink-muted" />
-              <input
-                type="password"
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                placeholder="Paste token from riftor start"
-                className="w-full bg-transparent font-mono text-xs text-ink outline-none"
-              />
-            </div>
-          </label>
-          <button
-            type="submit"
-            className="w-full rounded-lg bg-accent py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
-          >
-            Connect to Control Plane
-          </button>
-        </form>
-      </div>
-    );
-  }
-
   const activePendingApprovals = approvals.filter(
     (a) => a.status === "pending" && (!activeEngagementId || a.engagementId === activeEngagementId),
   );
@@ -836,12 +820,13 @@ export function App() {
     (a) => a.status === "pending" && Boolean(activeEngagementId) && a.engagementId !== activeEngagementId,
   ).length;
 
-  const isReadOnly = principal?.role === "viewer";
+  // Never show write controls before this sign-in's role has been confirmed.
+  const isReadOnly = !principal || principal.role === "viewer";
   const isAdmin = principal?.role === "admin";
   const canDeleteEngagement = !principal?.engagementId && !isReadOnly;
   // Install-wide actions (machine probe, browser runtime install, sample seeding)
   // need an unscoped token (#133, #195).
-  const canManageInstall = !principal?.engagementId;
+  const canManageInstall = Boolean(principal && !principal.engagementId);
   const isStale =
     wsState !== "live" &&
     lastSyncedAt !== null &&

@@ -10,6 +10,16 @@ Cancelling keeps the previous identity. In either case the UI removes the token
 from the URL while retaining other navigation parameters. For access errors,
 see [Access and privacy troubleshooting](/guides/access-troubleshooting/).
 
+Mission Control signs out on HTTP `401` or when the server closes the live
+connection because the token expired or was revoked. When a browser hides a
+failed connection's status, the UI checks the current identity before discarding
+the token. HTTP `403` is a permission decision and does not sign you out.
+
+The UI sends no referring URL with subresource requests. Pages with a `token`
+query parameter, API JSON and report downloads use `Cache-Control: no-store`.
+This does not erase a URL already recorded by a proxy or remove a file you
+deliberately downloaded.
+
 ## Token types
 
 | Token | Created by | Power |
