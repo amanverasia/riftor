@@ -212,22 +212,12 @@ function startUpdateAvailabilityCheck(sourceRoot: string): () => void {
   };
 }
 
-/** Whether this program keeps running after its terminal was closed, as with `nohup`. */
-function outlivesTerminal(): boolean {
-  try {
-    const { stdout } = Bun.spawnSync(["ps", "-o", "ignored=", "-p", String(process.pid)], { stderr: "ignore" });
-    // A bit mask in hexadecimal. SIGHUP is the lowest bit.
-    return Number.parseInt(stdout.toString().trim().slice(-1), 16) % 2 === 1;
-  } catch {
-    return true;
-  }
-}
-
 /** Calls `stop` when someone ends this program, for example with Ctrl+C or by closing its terminal. */
 function onShutdown(stop: (signal: NodeJS.Signals) => void): void {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
-  if (!outlivesTerminal()) process.on("SIGHUP", stop);
+  // Not with `nohup`, which redirects both. Adding a listener would undo that SIGHUP is ignored.
+  if (process.stdout.isTTY || process.stderr.isTTY) process.on("SIGHUP", stop);
 }
 
 async function cmdStart(flags: Record<string, string | boolean>) {

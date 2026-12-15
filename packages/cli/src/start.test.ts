@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { installFakeAgent } from "../../server/src/test/fakeAgent.ts";
 import { tempDirectory } from "../../server/src/test/tempDirectory.ts";
 
-// Runs the real `riftor start` in its own process group, like a terminal does, with an agent
-// that runs two commands.
+// Runs the real `riftor start` in a real terminal, with an agent that runs two commands.
 describe("riftor start", () => {
   const home = tempDirectory("start");
   const agents = join(home.path, ".bun", "bin"); // Where Riftor looks first.
@@ -18,11 +17,16 @@ describe("riftor start", () => {
   afterAll(() => home.remove());
 
   async function until(condition: () => unknown): Promise<void> {
-    while (!condition()) await Bun.sleep(10);
+    while (!(await condition())) await Bun.sleep(10);
   }
 
-  async function start(...prefix: string[]) {
-    const riftor = Bun.spawn([...prefix, process.execPath, join(import.meta.dir, "index.ts"), "start", "--no-open", "--no-auto-update"], {
+  const hasEnded = (sessionId: string) => !agent.isRunning(sessionId) && agent.runningCommands(sessionId) === 0;
+
+  async function start({ nohup = false } = {}) {
+    let output = "";
+    const decoder = new TextDecoder();
+    const command = [process.execPath, join(import.meta.dir, "index.ts"), "start", "--no-open", "--no-auto-update"];
+    const riftor = Bun.spawn(nohup ? ["nohup", ...command] : command, {
       cwd: home.path,
       env: {
         ...process.env,
@@ -33,20 +37,16 @@ describe("riftor start", () => {
         RIFTOR_PORT: "0",
         DO_NOT_TRACK: "1",
       },
-      detached: true,
-      stdout: "pipe",
-      stderr: "inherit",
+      terminal: { data: (_terminal, bytes) => void (output += decoder.decode(bytes)) },
     });
     started.push(riftor);
-    let output = "";
-    void (async () => {
-      const decoder = new TextDecoder();
-      for await (const chunk of riftor.stdout) output += decoder.decode(chunk);
-    })();
-    await until(() => output.includes("Local Host:"));
-    const url = /http:\/\/127\.0\.0\.1:\d+/.exec(output)![0];
+    await until(async () => {
+      if (nohup) output = await Bun.file(join(home.path, "nohup.out")).text().catch(() => "");
+      return output.includes("Local Host:");
+    });
+
     const api = async (path: string, body?: unknown) => {
-      const response = await fetch(`${url}/api/${path}`, {
+      const response = await fetch(`${/http:\/\/127\.0\.0\.1:\d+/.exec(output)![0]}/api/${path}`, {
         headers: { Authorization: "Bearer example-token" },
         ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
       });
@@ -54,30 +54,34 @@ describe("riftor start", () => {
       return (await response.json()) as Record<string, { id: string }>;
     };
     // Riftor looks for agents in the background. Before it's done, it starts any `omp` in the PATH.
-    while (!JSON.stringify(await api("machines")).includes(agent.path)) await Bun.sleep(10);
+    await until(async () => JSON.stringify(await api("machines")).includes(agent.path));
     const { engagement } = await api("engagements", { name: "Acme", scope: { target: "acme.test", inScope: ["acme.test"] } });
     const { session } = await api("sessions", { engagementId: engagement!.id, machineId: "mch_local", provider: "omp" });
     expect(agent.runningCommands(session!.id)).toBe(2);
-    return { riftor, sessionId: session!.id };
+    return { riftor, terminal: riftor.terminal!, sessionId: session!.id };
   }
 
-  test.each([
-    ["Ctrl+C", "SIGINT"],
-    ["closing the terminal", "SIGHUP"],
-  ] as const)("%s ends the agents with their commands", async (_how, signal) => {
-    const { riftor, sessionId } = await start();
-    process.kill(-riftor.pid, signal); // A terminal sends it to the whole group.
+  test("Ctrl+C ends the agents with their commands", async () => {
+    const { riftor, terminal, sessionId } = await start();
+    terminal.write("\x03");
     expect(await riftor.exited).toBe(0);
-    await until(() => !agent.isRunning(sessionId) && agent.runningCommands(sessionId) === 0);
+    await until(() => hasEnded(sessionId));
+  });
+
+  test("closing the terminal ends the agents with their commands", async () => {
+    const { riftor, terminal, sessionId } = await start();
+    terminal.close();
+    expect(await riftor.exited).toBe(0);
+    await until(() => hasEnded(sessionId));
   });
 
   test("closing the terminal doesn't end it when it was started with nohup", async () => {
-    const { riftor, sessionId } = await start("nohup");
-    process.kill(-riftor.pid, "SIGHUP");
+    const { riftor, terminal, sessionId } = await start({ nohup: true });
+    terminal.close();
     await Bun.sleep(300);
     expect([riftor.exitCode, agent.isRunning(sessionId), agent.runningCommands(sessionId)]).toEqual([null, true, 2]);
     riftor.kill();
     expect(await riftor.exited).toBe(0);
-    await until(() => !agent.isRunning(sessionId) && agent.runningCommands(sessionId) === 0);
+    await until(() => hasEnded(sessionId));
   });
 });
