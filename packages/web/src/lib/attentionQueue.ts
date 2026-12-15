@@ -21,12 +21,12 @@ export type NavTab =
   | "activity";
 
 export interface FindingsFilter {
-  reviewState?: string;
-  severity?: string;
-  status?: string;
-  q?: string;
+  reviewState?: string | undefined;
+  severity?: string | undefined;
+  status?: string | undefined;
+  q?: string | undefined;
   /** Use `severity` verbatim (URL restore) instead of widening "high" to critical+high. */
-  exactSeverity?: boolean;
+  exactSeverity?: boolean | undefined;
 }
 
 export type NavIntent =
@@ -34,7 +34,7 @@ export type NavIntent =
   | { tab: "ops"; sessionId?: string; filter?: "all" | "attention" | "working" }
   | { tab: "browser"; contextId?: string }
   | { tab: "scope"; assetFilter?: "all" | AssetCoverageStatus }
-  | { tab: "findings"; findingId?: string; filter?: FindingsFilter }
+  | { tab: "findings"; findingId?: string; filter?: FindingsFilter | undefined }
   | { tab: "activity"; query?: string; type?: string }
   | { tab: "methodology"; onlyRemaining?: boolean }
   | { tab: "machines"; highlightMachineId?: string }
@@ -60,7 +60,7 @@ export interface AttentionItem {
   badgeLabel: string;
   title: string;
   reason: string;
-  timestamp?: string;
+  timestamp?: string | undefined;
   actionLabel: string;
   target:
     | { kind: "approval"; approvalId: string }
@@ -75,9 +75,9 @@ export interface BuildAttentionQueueInput {
   findings: Finding[];
   /** null while the evidence-chain check is pending or unavailable. */
   chainValid: boolean | null;
-  brokenAtId?: string | null;
-  readOnly?: boolean;
-  budgetUsd?: number;
+  brokenAtId?: string | null | undefined;
+  readOnly?: boolean | undefined;
+  budgetUsd?: number | undefined;
 }
 
 const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {

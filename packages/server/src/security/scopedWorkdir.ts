@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, sep } from "node:path";
-import type { Engagement, Machine } from "@riftor/contracts";
+import type { Engagement, Machine, Loose } from "@riftor/contracts";
 
 function isWithinDir(candidate: string, root: string, separator: string): boolean {
   return candidate === root || candidate.startsWith(root.endsWith(separator) ? root : root + separator);
@@ -23,12 +23,12 @@ function expandLocalHome(path: string): string {
   return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
 }
 
-export function resolveScopedWorkdir(input: {
+export function resolveScopedWorkdir(input: Loose<{
   workdir?: string;
   engagement: Pick<Engagement, "slug" | "workdir">;
   machine: Pick<Machine, "kind" | "remoteWorkdir">;
   dataDir: string;
-}): { workdir: string } | { error: string } {
+}>): { workdir: string } | { error: string } {
   const requested = input.workdir;
   if (requested !== undefined && (typeof requested !== "string" || !requested.trim() ||
     requested.includes("\0") || /^[A-Za-z]:/.test(requested) || requested.includes("\\"))) {

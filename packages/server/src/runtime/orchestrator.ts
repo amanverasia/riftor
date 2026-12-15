@@ -5,6 +5,7 @@ import {
   type AgentSession,
   type ProviderKind,
   type Scope,
+  type Loose,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorStores } from "../db/stores.ts";
@@ -83,7 +84,7 @@ export class EngagementOrchestrator {
     throw new Error("No machines available");
   }
 
-  async startScanPipeline(input: {
+  async startScanPipeline(input: Loose<{
     engagementId: string;
     target: string;
     scanType: "quick" | "baseline" | "full";
@@ -91,7 +92,7 @@ export class EngagementOrchestrator {
     provider?: ProviderKind;
     model?: string;
     customInstructions?: string;
-  }): Promise<{ goalId: string; reconSession: AgentSession }> {
+  }>): Promise<{ goalId: string; reconSession: AgentSession }> {
     const engagement = this.stores.getEngagement(input.engagementId);
     if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
 
@@ -232,14 +233,14 @@ export class EngagementOrchestrator {
     }
   }
 
-  async startAutonomousGoal(input: {
+  async startAutonomousGoal(input: Loose<{
     engagementId: string;
     goal: string;
     target?: string;
     machineId?: string;
     provider?: ProviderKind;
     model?: string;
-  }): Promise<{ goalId: string; plannerSession: AgentSession }> {
+  }>): Promise<{ goalId: string; plannerSession: AgentSession }> {
     const engagement = this.stores.getEngagement(input.engagementId);
     if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
 
@@ -278,7 +279,7 @@ export class EngagementOrchestrator {
     return { goalId: goalNode.id, plannerSession };
   }
 
-  async startOrchestratorTeam(input: {
+  async startOrchestratorTeam(input: Loose<{
     engagementId: string;
     role: "orchestrator" | "red_teamer" | "report_maker" | "planner";
     target?: string;
@@ -288,7 +289,7 @@ export class EngagementOrchestrator {
     machineId?: string;
     provider?: ProviderKind;
     model?: string;
-  }): Promise<{ goalId: string; session: AgentSession }> {
+  }>): Promise<{ goalId: string; session: AgentSession }> {
     const engagement = this.stores.getEngagement(input.engagementId);
     if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
 

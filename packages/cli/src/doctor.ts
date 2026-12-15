@@ -141,7 +141,7 @@ export async function probeRiftorHealth(
   host: string,
   port: number,
   timeoutMs = 1500,
-): Promise<{ ok: boolean; version?: string } | null> {
+): Promise<{ ok: boolean; version?: string | undefined } | null> {
   const urlHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   try {
     const res = await fetch(`http://${urlHost}:${port}/api/health`, {

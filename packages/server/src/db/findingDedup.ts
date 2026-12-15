@@ -1,4 +1,4 @@
-import { severityRank, type Finding } from "@riftor/contracts";
+import { severityRank, type Finding, omitUndefined } from "@riftor/contracts";
 import type { RiftorStores } from "./stores.ts";
 
 export interface DuplicateCandidate {
@@ -387,7 +387,7 @@ export function findCandidateDuplicates(
     const canonical = sorted[0]!;
     const candidates: DuplicateCandidate[] = sorted.slice(1).map((member) => {
       const match = pairScores.get(edgeKey(canonical.id, member.id)) ?? incidentBest.get(member.id)!;
-      return {
+      return omitUndefined<DuplicateCandidate>({
         findingId: member.id,
         findingNumber: member.number,
         title: member.title,
@@ -396,10 +396,10 @@ export function findCandidateDuplicates(
         cwe: member.cwe,
         score: match.score,
         reasons: match.reasons,
-      };
+      });
     });
     candidates.sort((a, b) => b.score - a.score || a.findingNumber - b.findingNumber);
-    groups.push({
+    groups.push(omitUndefined<DuplicateGroup>({
       canonicalId: canonical.id,
       canonicalNumber: canonical.number,
       canonicalTitle: canonical.title,
@@ -407,7 +407,7 @@ export function findCandidateDuplicates(
       canonicalEndpoint: canonical.endpoint,
       canonicalCwe: canonical.cwe,
       candidates,
-    });
+    }));
   }
 
   groups.sort((a, b) => {

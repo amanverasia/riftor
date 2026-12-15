@@ -69,7 +69,7 @@ function readManifestRuntime(
     if (typeof parsed.executablePath === "string" && parsed.executablePath.trim() && exists(parsed.executablePath)) {
       return {
         executablePath: parsed.executablePath,
-        version: typeof parsed.version === "string" ? parsed.version : undefined,
+        ...(typeof parsed.version === "string" ? { version: parsed.version } : {}),
       };
     }
   } catch {

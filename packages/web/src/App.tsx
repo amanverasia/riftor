@@ -100,6 +100,13 @@ function upsertFirst<T extends { id: string }>(items: T[], item: T): T[] {
   return items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [item, ...items];
 }
 
+interface NavItem {
+  id: NavTab;
+  label: string;
+  icon: typeof Terminal;
+  badge?: number | undefined;
+}
+
 export function App() {
   const theme = useTheme();
   return (
@@ -604,7 +611,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     [],
   );
 
-  const workspaceNav: Array<{ id: NavTab; label: string; icon: typeof Terminal; badge?: number }> = [
+  const workspaceNav: Array<NavItem> = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
     { id: "ops", label: "Ops Console", icon: Terminal, badge: sessions.filter((s) => s.status === "working").length || undefined },
     {
@@ -621,13 +628,13 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     { id: "methodology", label: "Methodology", icon: CheckSquare },
   ];
 
-  const infraNav: Array<{ id: NavTab; label: string; icon: typeof Server; badge?: number }> = [
+  const infraNav: Array<NavItem> = [
     { id: "machines", label: "Node Fleet", icon: Server, badge: machines.filter((m) => m.status === "online").length || undefined },
     { id: "tailscale", label: "Tailscale & Access", icon: Share2 },
     { id: "settings", label: "Settings", icon: Settings },
   ];
 
-  const renderNavBtn = (item: { id: NavTab; label: string; icon: typeof Terminal; badge?: number }) => {
+  const renderNavBtn = (item: NavItem) => {
     const Icon = item.icon;
     const active = activeTab === item.id;
     return (

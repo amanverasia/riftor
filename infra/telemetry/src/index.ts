@@ -416,7 +416,7 @@ export interface HandleOptions {
   now?: number;
   random?: () => number;
   waitUntil?: (p: Promise<unknown>) => void;
-  accessAudience?: string;
+  accessAudience?: string | undefined;
 }
 
 export async function handle(req: Request, env: Env, opts: HandleOptions = {}): Promise<Response> {

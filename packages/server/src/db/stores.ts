@@ -52,6 +52,8 @@ import {
   type SessionMessagePage,
   type SessionMessageRole,
   type SessionStatus,
+  type Loose,
+  omitUndefined,
 } from "@riftor/contracts";
 import { newId } from "./ids.ts";
 
@@ -90,10 +92,10 @@ interface EvidenceVerifyCacheEntry {
   count: number;
   lastRowid: number;
   lastSha256: string;
-  lastId?: string;
+  lastId?: string | undefined;
   prefixValid: boolean;
   valid: boolean;
-  brokenAtId?: string;
+  brokenAtId?: string | undefined;
 }
 
 /** Everything `EvidenceSummary` has. Leaves out the captured request, response and cURL command. */
@@ -124,7 +126,7 @@ function isUniqueConstraintError(err: unknown): boolean {
  */
 export function computeEvidenceSha256(
   prevHash: string,
-  ev: {
+  ev: Loose<{
     id: string;
     engagementId: string;
     findingId?: string;
@@ -142,7 +144,7 @@ export function computeEvidenceSha256(
     source?: EvidenceSource;
     hashVersion?: 1 | 2;
     createdAt: string;
-  },
+  }>,
 ): string {
   const canonical: Array<string | number> = [
     prevHash,
@@ -264,13 +266,13 @@ export class RiftorStores {
   }
 
   createEngagement(
-    input: {
+    input: Loose<{
       name: string;
       workdir?: string;
       scope: Scope;
       noiseProfile?: NoiseProfile;
       budgetUsd?: number;
-    },
+    }>,
     options?: { skipScaffold?: boolean },
   ): Engagement {
     const eng = this.db
@@ -286,7 +288,7 @@ export class RiftorStores {
         const workdir = input.workdir || join(this.defaultWorkdirRoot, "engagements", slug);
         const ts = nowIso();
         const noiseProfile = input.noiseProfile ?? "balanced";
-        const scope: Scope = {
+        const scope = omitUndefined<Scope>({
           target: input.scope.target,
           platform: input.scope.platform,
           bountyRange: input.scope.bountyRange,
@@ -294,7 +296,7 @@ export class RiftorStores {
           outOfScope: input.scope.outOfScope ?? [],
           mode: input.scope.mode ?? "strict",
           notes: input.scope.notes,
-        };
+        });
 
         this.db
           .query(
@@ -406,7 +408,7 @@ export class RiftorStores {
       exploration: this.listExploration(engagementId),
       findings: this.listFindings(engagementId),
       evidence: this.listEvidenceSummaries(engagementId),
-      evidenceChain: { valid, brokenAtId },
+      evidenceChain: omitUndefined<EngagementSnapshot["evidenceChain"]>({ valid, brokenAtId }),
       methodology: this.listMethodology(engagementId),
       notes: this.listNotes(engagementId),
       orchestrationEvents: this.listOrchestrationEvents(engagementId),
@@ -414,7 +416,7 @@ export class RiftorStores {
   }
 
   private mapEngagement(r: Record<string, unknown>): Engagement {
-    return {
+    return omitUndefined<Engagement>({
       id: String(r.id),
       name: String(r.name),
       slug: String(r.slug),
@@ -430,7 +432,7 @@ export class RiftorStores {
       status: String(r.status) as Engagement["status"],
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    };
+    });
   }
 
   // ─── Assets ───────────────────────────────────────────────────────────────
@@ -444,7 +446,7 @@ export class RiftorStores {
 
   bulkAddAssets(
     engagementId: string,
-    items: Array<{
+    items: Array<Loose<{
       kind: AssetKind;
       value: string;
       parentValue?: string;
@@ -452,7 +454,7 @@ export class RiftorStores {
       metadata?: Record<string, unknown>;
       discoveredBySessionId?: string;
       machineId?: string;
-    }>,
+    }>>,
   ): { assets: Asset[]; createdCount: number } {
     if (items.length === 0) return { assets: [], createdCount: 0 };
 
@@ -544,7 +546,7 @@ export class RiftorStores {
   }
 
   private mapAsset(r: Record<string, unknown>): Asset {
-    return {
+    return omitUndefined<Asset>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       kind: String(r.kind) as AssetKind,
@@ -558,7 +560,7 @@ export class RiftorStores {
       machineId: r.machine_id ? String(r.machine_id) : undefined,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    };
+    });
   }
 
   // ─── Exploration Graph ────────────────────────────────────────────────────
@@ -572,7 +574,7 @@ export class RiftorStores {
 
   addExplorationNode(
     engagementId: string,
-    input: {
+    input: Loose<{
       kind: ExplorationNodeKind;
       title: string;
       detail?: string;
@@ -580,7 +582,7 @@ export class RiftorStores {
       parentId?: string;
       assignedSessionId?: string;
       anchorAssetIds?: string[];
-    },
+    }>,
   ): ExplorationNode {
     const id = newId("exp");
     const ts = nowIso();
@@ -629,7 +631,7 @@ export class RiftorStores {
   }
 
   private mapExploration(r: Record<string, unknown>): ExplorationNode {
-    return {
+    return omitUndefined<ExplorationNode>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       kind: String(r.kind) as ExplorationNodeKind,
@@ -641,7 +643,7 @@ export class RiftorStores {
       anchorAssetIds: parseJson<string[]>(String(r.anchor_asset_ids_json), []),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    };
+    });
   }
 
   // ─── Findings ─────────────────────────────────────────────────────────────
@@ -655,7 +657,7 @@ export class RiftorStores {
 
   addFinding(
     engagementId: string,
-    input: {
+    input: Loose<{
       title: string;
       severity?: FindingSeverity;
       confidence?: FindingConfidence;
@@ -676,7 +678,7 @@ export class RiftorStores {
       reviewedBy?: string;
       reviewedAt?: string;
       createdBySessionId?: string;
-    },
+    }>,
   ): { finding: Finding; possibleDuplicates: Finding[] } {
     const titleNorm = input.title.trim().toLowerCase();
     const epNorm = input.endpoint?.trim().toLowerCase() ?? null;
@@ -756,7 +758,7 @@ export class RiftorStores {
 
   updateFinding(
     findingId: string,
-    patch: Partial<{
+    patch: Loose<Partial<{
       title: string;
       severity: FindingSeverity;
       confidence: FindingConfidence;
@@ -776,7 +778,7 @@ export class RiftorStores {
       reviewRationale: string;
       reviewedBy: string;
       reviewedAt: string;
-    }>,
+    }>>,
     engagementId?: string,
   ): Finding | null {
     const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(findingId) as Record<string, unknown> | null;
@@ -829,7 +831,7 @@ export class RiftorStores {
   }
 
   private mapFinding(r: Record<string, unknown>): Finding {
-    return {
+    return omitUndefined<Finding>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       number: Number(r.number),
@@ -855,7 +857,7 @@ export class RiftorStores {
       createdBySessionId: r.created_by_session_id ? String(r.created_by_session_id) : undefined,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    };
+    });
   }
 
   // ─── Evidence (SHA-256 hash chain) ────────────────────────────────────────
@@ -890,7 +892,7 @@ export class RiftorStores {
 
   addEvidence(
     engagementId: string,
-    input: {
+    input: Loose<{
       findingId?: string;
       assetId?: string;
       kind: EvidenceKind;
@@ -905,7 +907,7 @@ export class RiftorStores {
       createdBySessionId?: string;
       machineId?: string;
       source?: EvidenceSource;
-    },
+    }>,
   ): EvidenceSummary {
     if (input.findingId && !this.getFinding(input.findingId, engagementId)) {
       throw new Error(`Finding not found in engagement: ${input.findingId}`);
@@ -1252,7 +1254,7 @@ export class RiftorStores {
   }
 
   private mapEvidence(r: Record<string, unknown>): Evidence {
-    return {
+    return omitUndefined<Evidence>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       findingId: r.finding_id ? String(r.finding_id) : undefined,
@@ -1272,7 +1274,7 @@ export class RiftorStores {
       sha256: String(r.sha256),
       prevHash: String(r.prev_hash),
       createdAt: String(r.created_at),
-    };
+    });
   }
 
   // ─── Methodology & Notes ──────────────────────────────────────────────────
@@ -1299,7 +1301,7 @@ export class RiftorStores {
     const rows = this.db
       .query("SELECT * FROM methodology_items WHERE engagement_id = ? ORDER BY rowid ASC")
       .all(engagementId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+    return rows.map((r) => omitUndefined<MethodologyItem>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       category: String(r.category),
@@ -1330,7 +1332,7 @@ export class RiftorStores {
     this.db
       .query("UPDATE methodology_items SET checked = ?, notes = ?, updated_at = ? WHERE id = ?")
       .run(nextChecked ? 1 : 0, nextNotes, ts, target.id);
-    return { ...target, checked: nextChecked, notes: nextNotes || undefined, updatedAt: ts };
+    return omitUndefined<MethodologyItem>({ ...target, checked: nextChecked, notes: nextNotes || undefined, updatedAt: ts });
   }
 
   listNotes(engagementId: string): EngagementNote[] {
@@ -1399,7 +1401,7 @@ export class RiftorStores {
     return this.getMachine(id)!;
   }
 
-  addMachine(input: {
+  addMachine(input: Loose<{
     name: string;
     kind: MachineKind;
     sshTarget?: string;
@@ -1407,7 +1409,7 @@ export class RiftorStores {
     sshIdentityFile?: string;
     remoteWorkdir?: string;
     daemonUrl?: string;
-  }): Machine {
+  }>): Machine {
     const id = newId("mch");
     const ts = nowIso();
     const emptyCaps: MachineCapabilities = {
@@ -1452,12 +1454,12 @@ export class RiftorStores {
     return this.db.query("DELETE FROM machines WHERE id = ? AND kind != 'local'").run(id).changes > 0;
   }
 
-  upsertRemoteNodeMachine(input: {
+  upsertRemoteNodeMachine(input: Loose<{
     id?: string;
     name: string;
     capabilities: MachineCapabilities;
     daemonUrl?: string;
-  }): Machine {
+  }>): Machine {
     const ts = nowIso();
     if (input.id) {
       const existing = this.getMachine(input.id);
@@ -1499,7 +1501,7 @@ export class RiftorStores {
   }
 
   private mapMachine(r: Record<string, unknown>): Machine {
-    return {
+    return omitUndefined<Machine>({
       id: String(r.id),
       name: String(r.name),
       kind: String(r.kind) as MachineKind,
@@ -1521,7 +1523,7 @@ export class RiftorStores {
       lastProbedAt: r.last_probed_at ? String(r.last_probed_at) : undefined,
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    };
+    });
   }
 
   // ─── Health & metrics ─────────────────────────────────────────────────────
@@ -1568,7 +1570,7 @@ export class RiftorStores {
     return row ? this.mapSession(row) : null;
   }
 
-  createSessionRecord(input: {
+  createSessionRecord(input: Loose<{
     id?: string;
     engagementId: string;
     machineId: string;
@@ -1581,7 +1583,7 @@ export class RiftorStores {
     sessionDir?: string;
     parentSessionId?: string;
     intentNodeId?: string;
-  }): AgentSession {
+  }>): AgentSession {
     const id = input.id || newId("ses");
     const ts = nowIso();
     this.db
@@ -1713,17 +1715,17 @@ export class RiftorStores {
   }
 
   /** The newest messages, or the newest of those before the message with `seq` = `before`. */
-  pageSessionMessages(sessionId: string, opts: { limit: number; before?: number }): SessionMessagePage {
+  pageSessionMessages(sessionId: string, opts: Loose<{ limit: number; before?: number }>): SessionMessagePage {
     const rows = this.db
       .query("SELECT * FROM session_messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?")
       .all(sessionId, opts.before ?? Number.MAX_SAFE_INTEGER, opts.limit + 1) as Array<Record<string, unknown>>;
     const hasMore = rows.length > opts.limit;
     const messages = rows.slice(0, opts.limit).reverse().map((r) => this.mapSessionMessage(r));
-    return { messages, nextBefore: hasMore ? messages[0]!.seq : undefined };
+    return omitUndefined<SessionMessagePage>({ messages, nextBefore: hasMore ? messages[0]!.seq : undefined });
   }
 
   private mapSessionMessage(r: Record<string, unknown>): SessionMessage {
-    return {
+    return omitUndefined<SessionMessage>({
       id: String(r.id),
       sessionId: String(r.session_id),
       seq: Number(r.seq),
@@ -1735,10 +1737,10 @@ export class RiftorStores {
       toolInput: r.tool_input_json ? parseJson<Record<string, unknown>>(String(r.tool_input_json), {}) : undefined,
       isError: Number(r.is_error) === 1,
       createdAt: String(r.created_at),
-    };
+    });
   }
 
-  appendSessionMessage(input: {
+  appendSessionMessage(input: Loose<{
     sessionId: string;
     role: SessionMessageRole;
     kind: SessionMessageKind;
@@ -1747,7 +1749,7 @@ export class RiftorStores {
     toolCallId?: string;
     toolInput?: Record<string, unknown>;
     isError?: boolean;
-  }): SessionMessage {
+  }>): SessionMessage {
     const toolInputJson = input.toolInput ? JSON.stringify(input.toolInput) : null;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
@@ -1774,7 +1776,7 @@ export class RiftorStores {
                 input.isError ? 1 : 0,
                 ts,
               ) as { seq: number };
-            return {
+            return omitUndefined<SessionMessage>({
               id,
               sessionId: input.sessionId,
               seq: Number(row.seq),
@@ -1786,7 +1788,7 @@ export class RiftorStores {
               toolInput: input.toolInput,
               isError: input.isError,
               createdAt: ts,
-            };
+            });
           })
           .immediate();
       } catch (err) {
@@ -1798,7 +1800,7 @@ export class RiftorStores {
 
   // ─── Activity timeline (append-only) ──────────────────────────────────────
 
-  appendActivity(input: Omit<ActivityEvent, "id" | "createdAt"> & { createdAt?: string }): ActivityEvent {
+  appendActivity(input: Loose<Omit<ActivityEvent, "id" | "createdAt"> & { createdAt?: string }>): ActivityEvent {
     const id = newId("act");
     const createdAt = input.createdAt ?? nowIso();
     this.db
@@ -1820,7 +1822,7 @@ export class RiftorStores {
         input.detail ? JSON.stringify(input.detail) : null,
         createdAt,
       );
-    return { ...input, id, createdAt };
+    return omitUndefined<ActivityEvent>({ ...input, id, createdAt });
   }
 
   /**
@@ -1829,7 +1831,7 @@ export class RiftorStores {
    */
   listActivity(
     engagementId: string,
-    opts: {
+    opts: Loose<{
       q?: string;
       sessionId?: string;
       machineId?: string;
@@ -1838,7 +1840,7 @@ export class RiftorStores {
       until?: string;
       limit?: number;
       cursor?: string;
-    } = {},
+    }> = {},
   ): ActivityPage {
     const where = ["engagement_id = ?"];
     const params: Array<string | number> = [engagementId];
@@ -1895,7 +1897,7 @@ export class RiftorStores {
   }
 
   private mapActivity(r: Record<string, unknown>): ActivityEvent {
-    return {
+    return omitUndefined<ActivityEvent>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       type: String(r.type) as ActivityType,
@@ -1908,17 +1910,17 @@ export class RiftorStores {
       summary: String(r.summary),
       ...(r.detail_json ? { detail: parseJson<Record<string, unknown>>(String(r.detail_json), {}) } : {}),
       createdAt: String(r.created_at),
-    };
+    });
   }
 
-  addOrchestrationEvent(input: {
+  addOrchestrationEvent(input: Loose<{
     engagementId: string;
     kind: OrchestrationEventKind;
     fromSessionId: string;
     toSessionId?: string;
     label: string;
     detail?: string;
-  }): OrchestrationEvent {
+  }>): OrchestrationEvent {
     const id = newId("oev");
     const ts = nowIso();
     this.db
@@ -1936,7 +1938,7 @@ export class RiftorStores {
         input.detail ?? null,
         ts,
       );
-    return {
+    return omitUndefined<OrchestrationEvent>({
       id,
       engagementId: input.engagementId,
       kind: input.kind,
@@ -1945,7 +1947,7 @@ export class RiftorStores {
       label: input.label,
       detail: input.detail,
       createdAt: ts,
-    };
+    });
   }
 
   listOrchestrationEvents(engagementId: string, limit = 60): OrchestrationEvent[] {
@@ -1960,7 +1962,7 @@ export class RiftorStores {
          ) ORDER BY created_at ASC, _ord ASC`,
       )
       .all(engagementId, limit) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+    return rows.map((r) => omitUndefined<OrchestrationEvent>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       kind: String(r.kind) as OrchestrationEventKind,
@@ -1973,7 +1975,7 @@ export class RiftorStores {
   }
 
   private mapSession(r: Record<string, unknown>): AgentSession {
-    return {
+    return omitUndefined<AgentSession>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       machineId: String(r.machine_id),
@@ -1997,7 +1999,7 @@ export class RiftorStores {
       costUsd: Number(r.cost_usd ?? 0),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
-    };
+    });
   }
 
   // ─── Approvals ────────────────────────────────────────────────────────────
@@ -2025,7 +2027,7 @@ export class RiftorStores {
     return row ? this.mapApproval(row) : null;
   }
 
-  createApproval(input: {
+  createApproval(input: Loose<{
     engagementId: string;
     sessionId: string;
     machineId: string;
@@ -2035,7 +2037,7 @@ export class RiftorStores {
     details?: Record<string, unknown>;
     options?: string[];
     rpcRequestId?: string;
-  }): ApprovalRequest {
+  }>): ApprovalRequest {
     const id = newId("apr");
     const ts = nowIso();
     this.db
@@ -2083,7 +2085,7 @@ export class RiftorStores {
   }
 
   private mapApproval(r: Record<string, unknown>): ApprovalRequest {
-    return {
+    return omitUndefined<ApprovalRequest>({
       id: String(r.id),
       engagementId: String(r.engagement_id),
       sessionId: String(r.session_id),
@@ -2100,7 +2102,7 @@ export class RiftorStores {
       createdAt: String(r.created_at),
       resolvedAt: r.resolved_at ? String(r.resolved_at) : undefined,
       resolvedBy: r.resolved_by ? String(r.resolved_by) : undefined,
-    };
+    });
   }
 
   // ─── Scoped Access Tokens (Multi-User Tailscale Sharing) ───────────────────
@@ -2112,12 +2114,12 @@ export class RiftorStores {
     return rows.map((r) => this.mapAccessToken(r));
   }
 
-  createAccessToken(input: {
+  createAccessToken(input: Loose<{
     label: string;
     role: AccessRole;
     engagementId?: string;
     expiresInHours?: number;
-  }): { record: AccessTokenRecord; rawToken: string } {
+  }>): { record: AccessTokenRecord; rawToken: string } {
     const id = newId("tok");
     const rawToken = `rft_${randomBytes(24).toString("hex")}`;
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
@@ -2188,14 +2190,14 @@ export class RiftorStores {
 
     this.maybeTouchToken("access_tokens", String(row.id), row.last_used_at);
 
-    return {
+    return omitUndefined<AuthPrincipal>({
       isMaster: false,
       role: String(row.role) as AccessRole,
       label: String(row.label),
       engagementId: row.engagement_id ? String(row.engagement_id) : undefined,
       tokenId: String(row.id),
       expiresAt,
-    };
+    });
   }
 
   isAccessTokenUnrevoked(id: string): boolean {
@@ -2210,7 +2212,7 @@ export class RiftorStores {
   }
 
   private mapAccessToken(r: Record<string, unknown>): AccessTokenRecord {
-    return {
+    return omitUndefined<AccessTokenRecord>({
       id: String(r.id),
       label: String(r.label),
       role: String(r.role) as AccessRole,
@@ -2220,7 +2222,7 @@ export class RiftorStores {
       expiresAt: r.expires_at ? String(r.expires_at) : undefined,
       lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
       revokedAt: r.revoked_at ? String(r.revoked_at) : undefined,
-    };
+    });
   }
 
   // ── Node Join Tokens ──
@@ -2232,7 +2234,7 @@ export class RiftorStores {
     return rows.map((r) => this.mapNodeToken(r));
   }
 
-  createNodeToken(input: { label: string; expiresInHours?: number }): {
+  createNodeToken(input: Loose<{ label: string; expiresInHours?: number }>): {
     record: NodeJoinTokenRecord;
     rawToken: string;
   } {
@@ -2260,7 +2262,7 @@ export class RiftorStores {
     return { record: this.mapNodeToken(row), rawToken };
   }
 
-  verifyNodeToken(rawToken: string): { tokenId: string; label: string; machineId?: string } | null {
+  verifyNodeToken(rawToken: string): Loose<{ tokenId: string; label: string; machineId?: string }> | null {
     if (!rawToken || !rawToken.startsWith("rfn_")) return null;
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
     const row = this.db
@@ -2307,7 +2309,7 @@ export class RiftorStores {
   }
 
   private mapNodeToken(r: Record<string, unknown>): NodeJoinTokenRecord {
-    return {
+    return omitUndefined<NodeJoinTokenRecord>({
       id: String(r.id),
       label: String(r.label),
       tokenPrefix: String(r.token_prefix),
@@ -2316,6 +2318,6 @@ export class RiftorStores {
       expiresAt: r.expires_at ? String(r.expires_at) : undefined,
       lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
       revokedAt: r.revoked_at ? String(r.revoked_at) : undefined,
-    };
+    });
   }
 }

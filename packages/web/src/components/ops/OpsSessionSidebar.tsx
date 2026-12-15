@@ -18,7 +18,7 @@ interface OpsSessionSidebarProps {
   machines: Machine[];
   selectedSessionId: string | null;
   readOnly: boolean;
-  initialSessionFilter?: SessionFilter;
+  initialSessionFilter?: SessionFilter | undefined;
   onSelectSession: (id: string) => void;
   onOpenNewSession: () => void;
   onOpenScanModal: () => void;

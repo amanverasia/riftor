@@ -58,7 +58,7 @@ export function formatTelemetryStatus(status: TelemetryStatus, settingsPath: str
 export function buildLocalTelemetryPreview(opts: {
   dataDir: string;
   env?: Record<string, string | undefined>;
-  release?: boolean;
+  release?: boolean | undefined;
   now?: () => Date;
 }): TelemetryPreview {
   const dbPath = join(opts.dataDir, "riftor.db");
@@ -97,7 +97,7 @@ export function formatTelemetryPreview(preview: TelemetryPreview): string {
 export interface TelemetryCommandDeps {
   env?: Record<string, string | undefined>;
   home?: string;
-  release?: boolean;
+  release?: boolean | undefined;
   now?: () => Date;
   fetchPreview?: () => Promise<TelemetryPreview>;
   log?: (line: string) => void;

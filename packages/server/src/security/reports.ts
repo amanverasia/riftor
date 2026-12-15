@@ -22,7 +22,7 @@ export interface ReportContext {
   chainValid?: boolean;
   reviewFilter: ReviewFilter;
   redacted?: boolean;
-  redactor?: ReportRedactor;
+  redactor?: ReportRedactor | undefined;
 }
 
 function legacyContext(engagement: Engagement, findings: Finding[], evidence: Evidence[] = []): ReportContext {

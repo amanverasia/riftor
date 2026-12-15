@@ -59,7 +59,7 @@ interface OpsTranscriptPaneProps {
   onArchive: () => Promise<void>;
   onOpenNewSession: () => void;
   onOpenScanModal: () => void;
-  onOpenMachine?: (machineId: string) => void;
+  onOpenMachine?: ((machineId: string) => void) | undefined;
 }
 
 /**

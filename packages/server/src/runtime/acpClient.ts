@@ -17,7 +17,7 @@ export interface AcpHandlers {
 export interface AcpSpawnOptions {
   command: string;
   args: string[];
-  cwd?: string;
+  cwd?: string | undefined;
   env?: Record<string, string | undefined>;
   handlers?: AcpHandlers;
 }
@@ -25,7 +25,7 @@ export interface AcpSpawnOptions {
 interface PendingRpc {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
-  timer?: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /**
@@ -54,7 +54,7 @@ export class AcpClient {
   start(): void {
     if (this.proc) return;
     const proc = Bun.spawn([this.opts.command, ...this.opts.args], {
-      cwd: this.opts.cwd,
+      ...(this.opts.cwd ? { cwd: this.opts.cwd } : {}),
       env: this.opts.env ?? process.env,
       stdin: "pipe",
       stdout: "pipe",
