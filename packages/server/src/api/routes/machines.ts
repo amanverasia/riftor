@@ -88,7 +88,7 @@ export async function machineRoutes(ctx: RouteContext): Promise<Response | null>
         const machineSessions = stores.listSessions().filter((s) => s.machineId === mId);
         await Promise.all(
           SESSION_PROVIDERS.filter((p) => Boolean(probed.machine.capabilities.providers[p])).map(async (p) => {
-            const res = await sessionManager.probeProviderModels(mId, p, Boolean(body.refresh));
+            const res = await sessionManager.models.probe(mId, p, Boolean(body.refresh));
             if (res.error) {
               authChecks[p] = {
                 modelCount: 0,
@@ -141,7 +141,7 @@ export async function machineRoutes(ctx: RouteContext): Promise<Response | null>
     if (sub === "models" && method === "GET") {
       const provider = (url.searchParams.get("provider") || "omp") as ProviderKind;
       const refresh = url.searchParams.get("refresh") === "1";
-      const models = await sessionManager.listModelsForMachine(mId, provider, refresh);
+      const models = await sessionManager.models.list(mId, provider, refresh);
       return json({ models });
     }
   }

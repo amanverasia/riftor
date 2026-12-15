@@ -9,7 +9,8 @@ import { loadConfig } from "../config.ts";
 import { migrateSchema, openDatabase } from "../db/database.ts";
 import { RiftorStores } from "../db/stores.ts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
-import { ApprovalDeliveryError, SessionManager } from "../runtime/sessionManager.ts";
+import { ApprovalDeliveryError } from "../runtime/approvalErrors.ts";
+import { SessionManager } from "../runtime/sessionManager.ts";
 
 describe("stores.resolveApproval pending guard", () => {
   test("second resolve returns null and leaves the first decision untouched", () => {

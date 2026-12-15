@@ -1,3 +1,5 @@
+import type { AgentRole, Loose } from "@riftor/contracts";
+
 /**
  * Environment variables an agent session may inherit from the control plane.
  * Control-plane tokens, Caido/Burp credentials, OSINT keys (for non-recon
@@ -100,6 +102,22 @@ export function buildAgentBaseEnv(
       const value = source[key];
       if (typeof value === "string" && value.length > 0) env[key] = value;
     }
+  }
+  return env;
+}
+
+/** The base environment, plus API keys for lookups if this is a recon session. */
+export function buildSessionBaseEnv(
+  source: Record<string, string | undefined>,
+  role: AgentRole,
+  reconKeys: Loose<{ shodanApiKey?: string; githubToken?: string }>,
+): Record<string, string> {
+  const env = buildAgentBaseEnv(source);
+  // OSINT credentials are only needed by the recon path. Injecting them into
+  // every session would expose them to any prompt-injected bash command.
+  if (role === "recon") {
+    if (reconKeys.shodanApiKey) env.SHODAN_API_KEY = reconKeys.shodanApiKey;
+    if (reconKeys.githubToken) env.GITHUB_TOKEN = reconKeys.githubToken;
   }
   return env;
 }
