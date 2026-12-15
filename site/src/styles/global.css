@@ -1,3 +1,22 @@
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Silkscreen';
+  font-weight: 400;
+  font-display: swap;
+  src: url('@fontsource/silkscreen/files/silkscreen-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Silkscreen';
+  font-weight: 700;
+  font-display: swap;
+  src: url('@fontsource/silkscreen/files/silkscreen-latin-700-normal.woff2') format('woff2');
+}
+
 /* Riftor site tokens. Dark by default when the OS asks for it; the toggle sets data-theme. */
 :root {
   color-scheme: light;
@@ -7,9 +26,9 @@
   --muted: #55525f;
   --edge: #1a1822;
   --rule: #cfcbbd;
-  --amber: #a9680a;
+  --amber: #945807;
   --cyan: #0f766e;
-  --green: #15803d;
+  --green: #137538;
   --red: #c0213b;
   --violet: #5b4fb0;
   --term: #0c0c12;
@@ -60,7 +79,7 @@ body {
   color: var(--ink);
   font: 16px/1.6 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   -webkit-font-smoothing: antialiased;
-  overflow-x: clip;
+  overflow-wrap: anywhere;
 }
 a { color: inherit; text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -74,6 +93,12 @@ img, svg { display: block; }
 .band { padding-block: clamp(56px, 8vw, 96px); }
 .band.panel { background: var(--panel); border-block: 2px solid var(--edge); }
 .muted { color: var(--muted); }
+.amber { color: var(--amber); }
+.cyan { color: var(--cyan); }
+.green { color: var(--green); }
+.violet { color: var(--violet); }
+.red { color: var(--red); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .small { font-size: 14px; }
 
 h1, h2, h3 { margin: 0; }
@@ -85,11 +110,17 @@ h1, h2, h3 { margin: 0; }
 
 .box { border: 2px solid var(--edge); background: var(--bg); }
 .drop { box-shadow: 6px 6px 0 var(--drop, var(--shadow)); }
+[data-drop="amber"] { --drop: var(--amber); }
+[data-drop="cyan"] { --drop: var(--cyan); }
+[data-drop="green"] { --drop: var(--green); }
+[data-drop="violet"] { --drop: var(--violet); }
+[data-drop="muted"] { --drop: var(--muted); }
+[data-drop="red"] { --drop: var(--red); }
 
 .btn { display: inline-block; font-family: 'Silkscreen', monospace; font-size: 15px; padding: 12px 20px; border: 2px solid var(--edge); transition: transform .08s, box-shadow .08s; }
 .btn:hover { text-decoration: none; transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(--shadow); }
 .btn:active { transform: none; box-shadow: none; }
-.btn.primary { background: var(--amber); color: #0c0c12; border-color: var(--amber); box-shadow: 4px 4px 0 var(--ink); }
+.btn.primary { background: var(--amber); color: var(--bg); border-color: var(--amber); box-shadow: 4px 4px 0 var(--ink); }
 .btn.primary:hover { box-shadow: 6px 6px 0 var(--ink); }
 
 .term { background: var(--term); color: var(--term-ink); border: 2px solid var(--edge); padding: 18px 20px; font-size: 14px; line-height: 1.85; overflow-x: auto; }
@@ -109,7 +140,7 @@ h1, h2, h3 { margin: 0; }
 .split > * { flex: 1 1 420px; }
 
 .tag { display: inline-block; font-size: 12px; padding: 1px 8px; border: 2px solid currentColor; white-space: nowrap; }
-.dot { width: 10px; height: 10px; flex: none; }
+.dot { width: 10px; height: 10px; flex: none; background: currentColor; }
 .row { display: flex; gap: 12px; align-items: baseline; padding: 9px 0; border-top: 1px solid var(--rule); font-size: 14px; }
 
 @media (prefers-reduced-motion: reduce) {

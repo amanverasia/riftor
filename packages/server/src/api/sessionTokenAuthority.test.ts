@@ -44,7 +44,6 @@ describe("Session token authority (#137)", () => {
   let caller: { id: string; token: string };
   let sibling: { id: string; token: string };
   let child: { id: string; token: string };
-  let child2: { id: string; token: string };
 
   async function makeSession(label: string, opts: { role?: AgentRole; parentSessionId?: string } = {}) {
     const tokenPath = join(tmpDir, `${label}-token`);
@@ -77,7 +76,7 @@ describe("Session token authority (#137)", () => {
     caller = await makeSession("Caller Parent", { parentSessionId: grandparent.id });
     sibling = await makeSession("Sibling Session", { parentSessionId: grandparent.id });
     child = await makeSession("Child Session", { parentSessionId: caller.id });
-    child2 = await makeSession("Child Two Session", { parentSessionId: caller.id });
+    await makeSession("Child Two Session", { parentSessionId: caller.id });
 
     scopedOperatorToken = srv.stores.createAccessToken({
       label: "Authority scoped operator",

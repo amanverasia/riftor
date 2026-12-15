@@ -2,9 +2,14 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import starlightLinksValidator from 'starlight-links-validator';
 
+const site = 'https://docs.riftor.dev';
+const socialImage = `${site}/social-card.png`;
+const socialImageAlt = 'Riftor Docs — docs.riftor.dev';
+
 // Fully static output: Cloudflare Workers serves dist/ as static assets (see wrangler.jsonc).
 export default defineConfig({
-  site: 'https://docs.riftor.dev',
+  site,
+  prefetch: { prefetchAll: true, defaultStrategy: 'viewport' },
   integrations: [
     starlight({
       plugins: [starlightLinksValidator()],
@@ -17,15 +22,13 @@ export default defineConfig({
       customCss: ['./src/styles/custom.css'],
       components: { ThemeSelect: './src/components/ThemeToggle.astro' },
       head: [
-        { tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.googleapis.com' } },
-        { tag: 'link', attrs: { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' } },
-        {
-          tag: 'link',
-          attrs: {
-            rel: 'stylesheet',
-            href: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Silkscreen:wght@400;700&display=swap',
-          },
-        },
+        { tag: 'meta', attrs: { property: 'og:image', content: socialImage } },
+        { tag: 'meta', attrs: { property: 'og:image:type', content: 'image/png' } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '1200' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: socialImageAlt } },
+        { tag: 'meta', attrs: { name: 'twitter:image', content: socialImage } },
+        { tag: 'meta', attrs: { name: 'twitter:image:alt', content: socialImageAlt } },
       ],
       sidebar: [
         {

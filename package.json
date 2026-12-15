@@ -22,7 +22,7 @@
     "lint:fix": "biome lint --write .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "typecheck": "bun run --cwd packages/contracts typecheck && bun run --cwd packages/extension typecheck && bun run --cwd packages/server typecheck && bun run --cwd packages/cli typecheck && bun run --cwd packages/web typecheck && tsc --noEmit -p infra/telemetry",
+    "typecheck": "bun run --cwd packages/contracts typecheck && bun run --cwd packages/extension typecheck && bun run --cwd packages/server typecheck && bun run --cwd packages/cli typecheck && bun run --cwd packages/web typecheck && tsc --noEmit -p infra/telemetry && tsc --noEmit -p tsconfig.json",
     "test": "bun test",
     "test:coverage": "bun test --coverage --coverage-reporter=text --coverage-reporter=lcov --coverage-dir=dist/coverage",
     "test:e2e": "bunx playwright test",

@@ -25,10 +25,10 @@ jobs:
         working-directory: site
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Setup Node
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
@@ -37,11 +37,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Typecheck Astro pages
+        run: npm run check
+
       - name: Run tests
         run: npm test
 
       - name: Build site
         run: npm run build
+
+      - name: Check built pages against the deployed CSP
+        run: npm run test:build
 
       - name: Check install.sh is served
         run: cmp ../install.sh dist/install.sh

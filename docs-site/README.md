@@ -8,20 +8,34 @@ It lives outside the Bun workspace (`packages/*`) and keeps its own npm lockfile
 
 ## Develop
 
-Requires Node.js 22 or newer.
+Requires Node.js 22.23.4 or newer, matching the pinned Astro version.
 
 ```sh
 cd docs-site
-npm install
+npm ci
 npm run dev      # http://localhost:4321
+npm run check    # Astro and TypeScript diagnostics, including component frontmatter
 npm run build    # writes dist/ and fails on broken internal links
 ```
 
 Pages are Markdown in `src/content/docs/`. The sidebar is defined in `astro.config.mjs`.
 Do not name test files `*.test.ts` or `*.test.js` here, because the root `bun test` would pick them up.
 
+## Static assets and appearance
+
+- `src/styles/custom.css` loads Latin WOFF2 subsets of JetBrains Mono and Silkscreen from
+  Fontsource. Astro fingerprints them under `/_astro/`. Keep `font-src 'self'` and the
+  notices in `public/font-licenses.txt` when updating the fonts.
+- The header and mobile menu share a theme preference. Light and Dark use Starlight's
+  `starlight-theme` key; Auto clears it and follows changes to the system theme.
+- `astro.config.mjs` enables viewport prefetching and points social previews to
+  `public/social-card.png` (1200 × 630). `public/robots.txt` references the generated `/sitemap-index.xml`.
+
 ## Deploy
 
 Pushes to `main` that touch `docs-site/*` deploy automatically through Workers Builds.
-`npm run deploy` is the manual fallback. Security headers, including the CSP, live in `public/_headers`;
-keep `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src`.
+`npm run deploy` is the manual fallback. `public/_headers` sets HSTS, the CSP and cache rules.
+Keep `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com`
+in `connect-src` for Cloudflare Web Analytics. Only fingerprinted Astro and Pagefind files get
+one-year immutable caching. Pagefind's manifest, scripts, styles and WASM use stable URLs
+and must revalidate after a deploy.

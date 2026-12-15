@@ -8,14 +8,16 @@ lockfile, so root `bun install`, `bun test` and `bun run build` never touch it.
 
 ## Develop
 
-Requires Node.js 22 or newer.
+Requires Node.js 22.23.4 or newer.
 
 ```sh
 cd site
-npm install
+npm ci
 npm run dev      # http://localhost:4321
+npm run check    # typecheck Astro pages and scripts
 npm run build    # writes dist/
 npm test         # http-cache-semantics patch check
+npm run test:build  # check emitted HTML against the production CSP
 ```
 
 `npm run dev` and `npm run build` copy the repository's root `install.sh` to
@@ -31,9 +33,17 @@ The version in the banner and footer comes from the root `package.json`.
 - `src/components/Crew.astro`: the animated "Meet the crew" scenes.
 - `src/components/PageWidgets.astro`: the critters roaming the page edges (desktop only).
 - `public/svg/`: the 16×16 pixel sprites.
+- `public/social.png`, `public/robots.txt`: link preview and sitemap discovery.
 - `public/_headers`: security headers and the `install.sh` content type.
 
-All animation stops under `prefers-reduced-motion`.
+JetBrains Mono and Silkscreen are served from the build's fingerprinted assets
+as Latin WOFF2 fonts. See `public/font-licenses.txt` for the font notices.
+All animation stops under `prefers-reduced-motion`. The walker also stops when
+the tab is hidden or the viewport is narrower than 1100px.
+
+The CSP allows the pre-paint theme script by SHA-256 hash. If you edit that
+script, rebuild and run `npm run test:build` to get the new hash for
+`public/_headers`. Keep all other scripts and styles in external assets.
 
 ## Deploy
 
