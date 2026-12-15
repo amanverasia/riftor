@@ -2,6 +2,7 @@
   "name": "@riftor/server",
   "version": "1.11.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

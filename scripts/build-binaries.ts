@@ -71,6 +71,7 @@ const webOut = join(resolvedOut, "web-dist");
 cpSync(extSrc, extOut);
 rmSync(webOut, { recursive: true, force: true });
 cpSync(webSrc, webOut, { recursive: true });
+cpSync(join(repoRoot, "LICENSE"), join(resolvedOut, "LICENSE"));
 
 if (!existsSync(binaryPath) || !existsSync(extOut) || !existsSync(join(webOut, "index.html"))) {
   throw new Error(`Incomplete release bundle in ${resolvedOut}`);

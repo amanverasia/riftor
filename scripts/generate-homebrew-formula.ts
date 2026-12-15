@@ -97,6 +97,7 @@ class Riftor < Formula
   desc "Multi-machine red-team agent harness and mission control"
   homepage "https://github.com/${repo}"
   version "${version}"
+  license "Apache-2.0"
 
   on_macos do
     on_arm do

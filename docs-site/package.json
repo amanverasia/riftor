@@ -3,6 +3,7 @@
   "type": "module",
   "version": "0.0.0",
   "description": "docs.riftor.dev, the documentation for the Riftor red-team agent harness",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/amanverasia/riftor.git",
