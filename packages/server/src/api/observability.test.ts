@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
 import { tempDirectory } from "../test/tempDirectory.ts";
@@ -34,7 +34,8 @@ describe("routeLabel", () => {
   });
 
   test("knows every word used in a route", () => {
-    const source = readFileSync(join(import.meta.dir, "routes.ts"), "utf8");
+    const files = ["routes.ts", ...readdirSync(join(import.meta.dir, "routes")).map((name) => `routes/${name}`)];
+    const source = files.map((file) => readFileSync(join(import.meta.dir, file), "utf8")).join("\n");
     const literals = [...source.matchAll(/(?:path|sub) === "([^"]+)"/g)].map((match) => match[1]!);
     const patterns = [...source.matchAll(/(?:path|sub)\.match\(\/\^(.+?)\$\/\)/g)].flatMap((match) =>
       match[1]!.replaceAll("\\/", "/").replaceAll("([^/]+)", "").split(/[/()|?:*.]+/),

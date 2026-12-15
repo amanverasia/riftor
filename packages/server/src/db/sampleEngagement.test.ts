@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_METHODOLOGY_ITEMS, type Engagement } from "@riftor/contracts";
-import { createHttpHandler, type RouteDeps } from "../api/routes.ts";
+import { createHttpHandler } from "../api/routes.ts";
+import type { RouteDeps } from "../api/routes/context.ts";
 import type { WsHub } from "../api/wsHub.ts";
 import { openDatabase } from "./database.ts";
 import {
