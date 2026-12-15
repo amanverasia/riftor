@@ -31,7 +31,9 @@ Before writing anything, Riftor recomputes the archive's [evidence chain](/conce
 
 If an engagement with the same id already exists on the target, Riftor imports the archive as a new engagement and gives the engagement and its records new ids (`remapped=true`). The command prints the new engagement id, the remap flag, the chain result and the imported finding and evidence counts.
 
-Archives are treated as untrusted input on import: ids that are not safe path segments also force a remap, archived `workdir`/`sessionDir` paths are discarded and recomputed under the target's data directory, and an archive whose records reference ids that are not in the archive is rejected. Exports are read in a single transaction, so an archive is always a consistent snapshot of one engagement.
+Archives are treated as untrusted input on import: ids that are not safe path segments also force a remap, and archived `workdir`/`sessionDir` paths are discarded and recomputed under the target's data directory. Exports are read in a single transaction, so an archive is always a consistent snapshot of one engagement.
+
+Records can refer to others that aren't in the archive, for example a finding to the session that created it, if that session was deleted later. Riftor keeps such a reference unless something on the target already has that id. Then the reference is dropped, so an archive can never point into another engagement.
 
 Both commands act on the control plane at `--url` (or `--host` and `--port`) with your token. See the [CLI reference](/reference/cli/#connection-flags).
 

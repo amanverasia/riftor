@@ -75,17 +75,26 @@ function isSafeId(id: unknown): id is string {
   return typeof id === "string" && SAFE_ID_RE.test(id);
 }
 
+type RecordTable = "assets" | "exploration_nodes" | "findings" | "sessions" | "evidence";
+
+/** The imported id of every record of one kind in the archive. */
+interface IdMap {
+  table: RecordTable;
+  ids: ReadonlyMap<string, string>;
+}
+
 /**
  * Map every archived id in a collection to its imported id (itself, or a
  * fresh id when remapping). Duplicate or non-string ids make the archive
  * malformed and are rejected.
  */
 function buildIdMap<T extends { id: string }>(
+  table: RecordTable,
   items: readonly T[],
   prefix: string,
   remapped: boolean,
   label: string,
-): Map<string, string> {
+): IdMap {
   const map = new Map<string, string>();
   for (const item of items) {
     const id = (item as { id?: unknown } | null)?.id;
@@ -97,7 +106,7 @@ function buildIdMap<T extends { id: string }>(
     }
     map.set(id, remapped ? newId(prefix) : id);
   }
-  return map;
+  return { table, ids: map };
 }
 
 export function exportEngagementArchive(stores: RiftorStores, engagementId: string): EngagementArchive {
@@ -289,7 +298,21 @@ export function importEngagementArchive(
         archive.orchestrationEvents,
         archive.activityEvents,
       ].some((items) => items.some((item) => !isSafeId((item as { id?: unknown } | null)?.id)));
-    remapped = Boolean(existing) || unsafeId;
+    // Deleting a session or finding leaves references to it behind, and agents can name
+    // records that never existed. Such a reference is kept, so that the import still shows
+    // where a finding came from, but only if it can't point into another engagement here.
+    const canKeep = (table: RecordTable, id: string) =>
+      isSafeId(id) && !stores.db.query(`SELECT 1 FROM ${table} WHERE id = ?`).get(id);
+    // Receipts are hashed with their references, so only a copy with new hashes can drop one.
+    const dropsEvidenceReference = ([
+      ["findings", archive.findings, "findingId"],
+      ["assets", archive.assets, "assetId"],
+      ["sessions", archive.sessions, "createdBySessionId"],
+    ] as const).some(([table, records, field]) => {
+      const archived = new Set<string>(records.map((record) => record?.id));
+      return archive.evidence.some(({ [field]: id }) => id != null && !archived.has(id) && !canKeep(table, id));
+    });
+    remapped = Boolean(existing) || unsafeId || dropsEvidenceReference;
 
     targetEngId = remapped ? newId("eng") : archive.engagement.id;
     const baseSlug = slugify(archive.engagement.slug || archive.engagement.name);
@@ -302,23 +325,19 @@ export function importEngagementArchive(
     // engagement always lives under the local data dir.
     const workdir = join(stores.defaultWorkdirRoot, "engagements", slug);
 
-    const assetMap = buildIdMap(archive.assets, "ast", remapped, "asset");
-    const expMap = buildIdMap(archive.exploration, "exp", remapped, "exploration node");
-    const findingMap = buildIdMap(archive.findings, "fnd", remapped, "finding");
-    const sessionMap = buildIdMap(archive.sessions, "ses", remapped, "session");
-    const evidenceMap = buildIdMap(archive.evidence, "ev", remapped, "evidence");
+    const assetMap = buildIdMap("assets", archive.assets, "ast", remapped, "asset");
+    const expMap = buildIdMap("exploration_nodes", archive.exploration, "exp", remapped, "exploration node");
+    const findingMap = buildIdMap("findings", archive.findings, "fnd", remapped, "finding");
+    const sessionMap = buildIdMap("sessions", archive.sessions, "ses", remapped, "session");
+    const evidenceMap = buildIdMap("evidence", archive.evidence, "ev", remapped, "evidence");
 
-    // Unknown references are a malformed/incomplete archive: error instead
-    // of falling back to the source id, which could silently point at a
-    // record belonging to a different engagement on this instance.
-    const mapId = (map: Map<string, string>, id?: string): string | undefined => {
+    /** The imported id for a reference, or undefined if there is none or it had to be dropped. */
+    const mapId = ({ table, ids }: IdMap, id?: string): string | undefined => {
       if (id === undefined || id === null) return undefined;
-      const mapped = map.get(id);
-      if (mapped === undefined) {
-        throw new Error(`Invalid archive: unknown reference "${id}"`);
-      }
-      return mapped;
+      return ids.get(id) ?? (canKeep(table, id) ? id : undefined);
     };
+    const mapIds = (map: IdMap, value: unknown): string[] =>
+      stringList(value).map((id) => mapId(map, id)).filter((id) => id !== undefined);
 
     stores.db
       .query(
@@ -343,7 +362,7 @@ export function importEngagementArchive(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const s of archive.sessions) {
-      const targetSessionId = mapId(sessionMap, s.id)!;
+      const targetSessionId = sessionMap.ids.get(s.id)!;
       insertSession.run(
         targetSessionId,
         targetEngId,
@@ -379,9 +398,11 @@ export function importEngagementArchive(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const m of archive.sessionMessages) {
+      const sessionId = sessionMap.ids.get(m.sessionId);
+      if (!sessionId) throw new Error(`Invalid archive: message of unknown session "${m.sessionId}"`);
       insertMsg.run(
         remapped ? newId("msg") : m.id,
-        mapId(sessionMap, m.sessionId)!,
+        sessionId,
         m.seq,
         m.role,
         m.kind,
@@ -400,7 +421,7 @@ export function importEngagementArchive(
     );
     for (const a of archive.assets) {
       insertAsset.run(
-        mapId(assetMap, a.id)!,
+        assetMap.ids.get(a.id)!,
         targetEngId,
         a.kind,
         a.value,
@@ -422,7 +443,7 @@ export function importEngagementArchive(
     );
     for (const e of archive.exploration) {
       insertExp.run(
-        mapId(expMap, e.id)!,
+        expMap.ids.get(e.id)!,
         targetEngId,
         e.kind,
         e.title,
@@ -430,7 +451,7 @@ export function importEngagementArchive(
         e.status,
         mapId(expMap, e.parentId) ?? null,
         mapId(sessionMap, e.assignedSessionId) ?? null,
-        JSON.stringify(stringList(e.anchorAssetIds).map((id) => mapId(assetMap, id)!)),
+        JSON.stringify(mapIds(assetMap, e.anchorAssetIds)),
         e.createdAt,
         e.updatedAt,
       );
@@ -442,7 +463,7 @@ export function importEngagementArchive(
     );
     for (const f of archive.findings) {
       insertFinding.run(
-        mapId(findingMap, f.id)!,
+        findingMap.ids.get(f.id)!,
         targetEngId,
         f.number,
         f.title,
@@ -458,8 +479,8 @@ export function importEngagementArchive(
         f.cwe ?? null,
         JSON.stringify(stringList(f.references)),
         JSON.stringify(stringList(f.tags)),
-        JSON.stringify(stringList(f.assetIds).map((id) => mapId(assetMap, id)!)),
-        JSON.stringify(stringList(f.evidenceIds).map((id) => mapId(evidenceMap, id)!)),
+        JSON.stringify(mapIds(assetMap, f.assetIds)),
+        JSON.stringify(mapIds(evidenceMap, f.evidenceIds)),
         f.reviewState ?? "needs_review",
         f.reviewRationale ?? null,
         f.reviewedBy ?? null,
@@ -476,7 +497,7 @@ export function importEngagementArchive(
     );
     let prevHash = "GENESIS";
     for (const ev of archive.evidence) {
-      const nextId = mapId(evidenceMap, ev.id)!;
+      const nextId = evidenceMap.ids.get(ev.id)!;
       const nextFindingId = mapId(findingMap, ev.findingId);
       const nextAssetId = mapId(assetMap, ev.assetId);
       const nextSessionId = mapId(sessionMap, ev.createdBySessionId);
@@ -568,11 +589,13 @@ export function importEngagementArchive(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const o of archive.orchestrationEvents) {
+      const fromSessionId = mapId(sessionMap, o.fromSessionId);
+      if (!fromSessionId) continue; // An event says nothing without its source.
       insertOrch.run(
         remapped ? newId("oev") : o.id,
         targetEngId,
         o.kind,
-        mapId(sessionMap, o.fromSessionId)!,
+        fromSessionId,
         mapId(sessionMap, o.toSessionId) ?? null,
         o.label,
         o.detail ?? null,
@@ -597,10 +620,10 @@ export function importEngagementArchive(
           // cannot be remapped or verified; drop it rather than keep a
           // dangling cross-instance reference.
           nextTargetId = undefined;
-          nextTargetKind = undefined;
         } else {
           throw new Error(`Invalid archive: unknown activity target reference "${act.targetId}"`);
         }
+        if (!nextTargetId) nextTargetKind = undefined;
       }
       insertAct.run(
         remapped ? newId("act") : act.id,
