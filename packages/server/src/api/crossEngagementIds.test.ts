@@ -145,7 +145,9 @@ describe("Cross-engagement ID trust", () => {
     expect((await api(url, sessionAToken, { engagementId: engB })).status).toBe(403);
     expect((await api(url, srv.config.authToken, { engagementId: engA, findingId: findingB })).status).toBe(404);
     expect(srv.stores.listEvidence(engB).length).toBe(0);
-    expect((await api(url, scopedOperatorToken, { engagementId: engA, findingId: findingA })).status).toBe(201);
+    // Scoped principals cannot access install-wide Caido proxy history (#202).
+    expect((await api(url, scopedOperatorToken, { engagementId: engA, findingId: findingA })).status).toBe(403);
+    expect((await api(url, srv.config.authToken, { engagementId: engA, findingId: findingA })).status).toBe(201);
   });
 
   test("session creation rejects missing or cross-engagement parentSessionId", async () => {
