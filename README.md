@@ -49,7 +49,7 @@ The Web UI strips the token from the address bar while preserving other navigati
 
 ```bash
 # Checksum-verified shell installer
-curl -fsSL https://raw.githubusercontent.com/amanverasia/riftor/main/install.sh | sh
+curl -fsSL https://riftor.dev/install.sh | sh
 
 # Homebrew formula (uses generated release asset)
 brew install --formula https://github.com/amanverasia/riftor/releases/latest/download/riftor.rb

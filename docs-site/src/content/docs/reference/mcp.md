@@ -48,4 +48,4 @@ Evidence `kind` is one of `http_exchange`, `command_output`, `caido_request`, `p
 
 ## MCP tools versus agent tools
 
-These are the tools for **outside** callers of `/mcp`. They are different from the `riftor_*` tools that the [extension](/guides/runtimes/#the-extension) gives to agents running inside a session. The extension talks to the control plane through `/api/agent/*` and engagement routes using a session token.
+These are the tools for **outside** callers of `/mcp`. They are different from the [agent tools](/reference/agent-tools/) that the [extension](/guides/runtimes/#the-extension) gives to agents running inside a session. The extension talks to the control plane through `/api/agent/*` and engagement routes using a session token.

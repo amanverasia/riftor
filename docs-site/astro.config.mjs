@@ -47,6 +47,7 @@ export default defineConfig({
           label: 'Guides',
           items: [
             { label: 'Mission Control tour', slug: 'guides/mission-control' },
+            { label: 'Engagements and sessions', slug: 'guides/engagements-and-sessions' },
             { label: 'Remote nodes', slug: 'guides/remote-nodes' },
             { label: 'Runtimes', slug: 'guides/runtimes' },
             { label: 'Scope and approvals', slug: 'guides/scope-and-approvals' },
@@ -59,12 +60,14 @@ export default defineConfig({
             { label: 'Budgets', slug: 'guides/budgets' },
             { label: 'Monitoring and logs', slug: 'guides/monitoring' },
             { label: 'Access and privacy troubleshooting', slug: 'guides/access-troubleshooting' },
+            { label: 'Troubleshooting', slug: 'guides/troubleshooting' },
           ],
         },
         {
           label: 'Reference',
           items: [
             { label: 'CLI reference', slug: 'reference/cli' },
+            { label: 'Agent tools', slug: 'reference/agent-tools' },
             { label: 'Access and RBAC', slug: 'reference/access-rbac' },
             { label: 'MCP server', slug: 'reference/mcp' },
             { label: 'REST API', slug: 'reference/rest-api' },

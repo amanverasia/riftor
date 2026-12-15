@@ -3,6 +3,9 @@ title: Access and privacy troubleshooting
 description: Interpret access errors, preserve damaged settings, and check whether telemetry is active.
 ---
 
+For startup, connection, agent, node and browser problems, see
+[Troubleshooting](/guides/troubleshooting/).
+
 ## “Unauthorized (401)” or “Forbidden” (403)
 
 **401** means the request has no accepted identity. A link may be outdated,
