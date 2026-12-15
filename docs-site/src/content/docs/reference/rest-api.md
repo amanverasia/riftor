@@ -226,7 +226,7 @@ The first message has the type `snapshot` and contains the same data as `GET /ap
 | `machine.updated` | A machine came online, went offline or was probed. |
 | `browser.context.updated`, `browser.context.closed`, `browser.runtime.updated` | The browser changed. |
 
-New types can appear in any release, so ignore the ones you don't know. Events sent while you were disconnected are not repeated: load the state again after you reconnect. The server closes the connection with code `4001` when the token expires or is revoked.
+New types can appear in any release, so ignore the ones you don't know. Events sent while you were disconnected are not repeated: load the state again after you reconnect. The server closes the connection with code `4001` when the token expires or is revoked. It also disconnects a client that stops reading, because that client would otherwise miss events without knowing.
 
 ## Agent routes
 

@@ -25,6 +25,9 @@ history, release artifacts and checksums.
   tool. `GET /api/sessions/<id>/messages` returns one page and a `nextBefore`
   cursor. See the new [REST API reference](https://docs.riftor.dev/reference/rest-api/).
 - A pending approval no longer drops out of Mission Control after 100 newer ones.
+- Mission Control no longer misses updates after its connection stalled, for
+  example on a phone in the background. It reconnects and loads the current
+  state. Live updates and the extension sent to nodes are compressed.
 - Evidence that agents read back is marked as untrusted target output.
 - Mission Control keeps the usage notice in sync with opt-outs, distinguishes
   unavailable settings from a confirmed opt-out and lets you retry failed previews.
