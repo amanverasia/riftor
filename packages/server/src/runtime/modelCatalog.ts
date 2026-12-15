@@ -1,5 +1,6 @@
 import type { AvailableModel, ProviderKind } from "@riftor/contracts";
 import type { RiftorStores } from "../db/stores.ts";
+import { notFound } from "../expectedError.ts";
 import { normalizeAvailableModels } from "./agentMessages.ts";
 import type { NodeHub } from "./nodeHub.ts";
 import { PiRpcClient } from "./piRpcClient.ts";
@@ -35,7 +36,7 @@ export class ModelCatalog {
     refresh = false,
   ): Promise<{ models: AvailableModel[]; error?: string }> {
     const machine = this.stores.getMachine(machineId);
-    if (!machine) throw new Error(`Machine not found: ${machineId}`);
+    if (!machine) throw notFound("Machine", machineId);
 
     const cacheKey = `${machineId}:${provider}`;
     const cached = this.cache.get(cacheKey);
@@ -78,8 +79,8 @@ export class ModelCatalog {
       args,
       ...(machine.kind === "local" ? { env: buildSessionBaseEnv(process.env, "tester", {}) } : {}),
     });
-    client.start();
     try {
+      client.start();
       const raw = await client.getAvailableModels(10_000);
       const models = normalizeAvailableModels(raw);
       this.cache.set(cacheKey, { fetchedAt: Date.now(), models });

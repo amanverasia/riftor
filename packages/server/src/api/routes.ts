@@ -1,16 +1,15 @@
 import { existsSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import type { AuthPrincipal } from "@riftor/contracts";
-import { BrowserHttpError } from "../browser/browserHub.ts";
-import { OrchestrationInputError } from "../runtime/orchestrator.ts";
+import { ExpectedError } from "../expectedError.ts";
 import { ApprovalDeliveryError } from "../runtime/approvalErrors.ts";
 import type { SessionTokenContext } from "../runtime/sessionManager.ts";
 import { extractHeaderToken, tokensEqual, webUiContentSecurityPolicy } from "../security/tokenAuth.ts";
+import { redactForViewer } from "../security/viewerRedaction.ts";
 import { RIFTOR_VERSION } from "../version.ts";
 import { compressResponse } from "./compression.ts";
 import { errJson, json } from "./http.ts";
 import { internalError } from "./internalError.ts";
-import { InvalidBodyError } from "./requestBody.ts";
 import { RequestMetrics, routeLabel } from "./requestMetrics.ts";
 import { accessRoutes } from "./routes/access.ts";
 import { agentRoutes } from "./routes/agent.ts";
@@ -263,26 +262,11 @@ export function createHttpHandler(deps: RouteDeps) {
 
       return errJson(`Not found: ${method} ${path}`, 404);
     } catch (err) {
-      if (err instanceof InvalidBodyError) {
-        return errJson(err.message, 400);
-      }
-      if (err instanceof OrchestrationInputError) {
-        return errJson(err.message, err.statusCode);
-      }
-      if (err instanceof BrowserHttpError) {
-        return errJson(err.message, err.statusCode);
-      }
-      if (err instanceof ApprovalDeliveryError) {
-        return json(
-          {
-            error: err.message,
-            retryable: err.retryable,
-            ...(err.approval ? { approval: err.approval } : {}),
-          },
-          err.statusCode,
-        );
-      }
-      throw err;
+      // An id in the path that can't be decoded.
+      if (err instanceof URIError) return errJson("The address is not valid", 400);
+      if (!(err instanceof ExpectedError)) throw err;
+      const delivery = err instanceof ApprovalDeliveryError ? { retryable: err.retryable, approval: err.approval } : {};
+      return json(redactForViewer(principal, { error: err.message, ...delivery }), err.statusCode);
     }
   }
 }

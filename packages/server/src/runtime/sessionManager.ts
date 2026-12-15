@@ -19,6 +19,7 @@ import type { WsHub } from "../api/wsHub.ts";
 import { loadSecrets, type RiftorConfig } from "../config.ts";
 import { newId } from "../db/ids.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { ExpectedError, notFound } from "../expectedError.ts";
 import { recordSessionTokenUsage } from "../telemetry/rollup.ts";
 import { AcpClient, type AcpServerRequest } from "./acpClient.ts";
 import { chooseAcpOption, readAcpPermission } from "./acpPermission.ts";
@@ -407,11 +408,12 @@ export class SessionManager {
     provider: ProviderKind,
   ): { machine: Machine; binary: string } {
     const machines = this.stores.listMachines();
-    const chosen =
-      (machineId ? machines.find((m) => m.id === machineId) : undefined) ??
-      machines.find((m) => m.kind === "local") ??
-      machines[0];
-    if (!chosen) throw new Error("No machine registered");
+    const chosen = machineId
+      ? machines.find((m) => m.id === machineId)
+      : machines.find((m) => m.kind === "local") ?? machines[0];
+    // Never use another machine instead: the agent's traffic would come from the wrong host.
+    if (machineId && !chosen) throw notFound("Machine", machineId);
+    if (!chosen) throw new ExpectedError("No machine registered", 409);
 
     const providers = chosen.capabilities.providers;
     const binary =
@@ -426,12 +428,12 @@ export class SessionManager {
 
   async createSession(input: CreateSessionInput): Promise<AgentSession> {
     const engagement = this.stores.getEngagement(input.engagementId);
-    if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
+    if (!engagement) throw notFound("Engagement", input.engagementId);
 
     if (input.parentSessionId) {
       const parent = this.stores.getSession(input.parentSessionId);
-      if (!parent) throw new Error(`Parent session not found: ${input.parentSessionId}`);
-      if (parent.engagementId !== engagement.id) throw new Error("Parent session belongs to another engagement");
+      if (!parent) throw notFound("Parent session", input.parentSessionId);
+      if (parent.engagementId !== engagement.id) throw new ExpectedError("Parent session belongs to another engagement", 400);
     }
 
     const provider: ProviderKind = input.provider ?? "omp";
@@ -502,11 +504,11 @@ export class SessionManager {
 
   async resumeSession(sessionId: string): Promise<AgentSession> {
     const session = this.stores.getSession(sessionId);
-    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (!session) throw notFound("Session", sessionId);
     if (this.runtimes.has(sessionId)) return session;
 
     const engagement = this.stores.getEngagement(session.engagementId);
-    if (!engagement) throw new Error(`Engagement not found: ${session.engagementId}`);
+    if (!engagement) throw notFound("Engagement", session.engagementId);
     const { machine, binary } = this.resolveMachineAndBinary(session.machineId, session.provider);
 
     const updated = this.stores.updateSessionState(session.id, {
@@ -1302,7 +1304,7 @@ export class SessionManager {
     }>,
   ): ApprovalRequest {
     const existing = this.stores.getApproval(approvalId);
-    if (!existing) throw new Error(`Approval not found: ${approvalId}`);
+    if (!existing) throw notFound("Approval", approvalId);
     if (existing.status !== "pending") throw approvalAlreadyResolved(existing, approvalId);
 
     const rt = this.runtimes.get(existing.sessionId);
@@ -1667,8 +1669,8 @@ export class SessionManager {
   ): Promise<{ dispatched: boolean }> {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
-    if (!session) throw new Error(`Session not found: ${sessionId}`);
-    if (!rt) throw new Error(`Session ${sessionId} is not running — click Resume to restart it`);
+    if (!session) throw notFound("Session", sessionId);
+    if (!rt) throw new ExpectedError(`Session ${sessionId} is not running — click Resume to restart it`, 409);
 
     const engagement = this.stores.getEngagement(session.engagementId);
     if (engagement?.budgetUsd && engagement.budgetUsd > 0) {
@@ -1724,7 +1726,7 @@ export class SessionManager {
 
     if (rt.kind === "remote_node") {
       try {
-        if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
+        if (!rt.machineId || !this.nodeHub) throw new ExpectedError("Remote node offline", 503);
         await this.nodeHub.promptRemoteSession(rt.machineId, sessionId, message, steer);
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
@@ -1764,16 +1766,16 @@ export class SessionManager {
   async setSessionModel(sessionId: string, provider: string, modelId: string): Promise<AgentSession> {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
-    if (!session) throw new Error(`Session not found: ${sessionId}`);
-    if (!rt) throw new Error(`Session ${sessionId} is not live — Resume first or select when creating`);
+    if (!session) throw notFound("Session", sessionId);
+    if (!rt) throw new ExpectedError(`Session ${sessionId} is not running — click Resume first, or choose the model when you create a session`, 409);
 
     if (rt.kind === "remote_node") {
-      if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
+      if (!rt.machineId || !this.nodeHub) throw new ExpectedError("Remote node offline", 503);
       await this.nodeHub.setRemoteModel(rt.machineId, sessionId, provider, modelId);
     } else if (rt.piClient) {
       await rt.piClient.setModel(provider, modelId);
     } else {
-      throw new Error(`Session ${sessionId} does not support live model switching`);
+      throw new ExpectedError(`Session ${sessionId} does not support live model switching`, 409);
     }
     const fullModel = `${provider}/${modelId}`;
     const updated = this.stores.updateSessionState(sessionId, {
@@ -1790,16 +1792,16 @@ export class SessionManager {
   async setSessionThinkingLevel(sessionId: string, level: string): Promise<AgentSession> {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
-    if (!session) throw new Error(`Session not found: ${sessionId}`);
-    if (!rt) throw new Error(`Session ${sessionId} is not live`);
+    if (!session) throw notFound("Session", sessionId);
+    if (!rt) throw new ExpectedError(`Session ${sessionId} is not running — click Resume first`, 409);
 
     if (rt.kind === "remote_node") {
-      if (!rt.machineId || !this.nodeHub) throw new Error("Remote node offline");
+      if (!rt.machineId || !this.nodeHub) throw new ExpectedError("Remote node offline", 503);
       await this.nodeHub.setRemoteThinking(rt.machineId, sessionId, level);
     } else if (rt.piClient) {
       await rt.piClient.setThinkingLevel(level);
     } else {
-      throw new Error(`Session ${sessionId} is not live`);
+      throw new ExpectedError(`Session ${sessionId} does not support live thinking changes`, 409);
     }
     const updated = this.stores.updateSessionState(sessionId, { thinkingLevel: level })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
@@ -1951,9 +1953,9 @@ export class SessionManager {
     opts?: Loose<{ steer?: boolean; fromSessionId?: string }>,
   ): Promise<void> {
     const target = this.stores.getSession(targetSessionId);
-    if (!target) throw new Error(`Session not found: ${targetSessionId}`);
+    if (!target) throw notFound("Session", targetSessionId);
     if (target.status === "settled" || target.status === "archived") {
-      throw new Error(`Session ${targetSessionId} is ${target.status} — resume it before guiding`);
+      throw new ExpectedError(`Session ${targetSessionId} is ${target.status} — resume it before guiding`, 409);
     }
 
     let dispatched = false;
@@ -2013,7 +2015,7 @@ export class SessionManager {
     opts?: Loose<{ summary?: string; actorSessionId?: string }>,
   ): AgentSession {
     const existing = this.stores.getSession(sessionId);
-    if (!existing) throw new Error(`Session not found: ${sessionId}`);
+    if (!existing) throw notFound("Session", sessionId);
 
     this.teardownRuntime(sessionId);
     const cleanSummary = opts?.summary?.trim();
@@ -2056,7 +2058,7 @@ export class SessionManager {
     opts?: Loose<{ reason?: string; actorSessionId?: string }>,
   ): AgentSession {
     const existing = this.stores.getSession(sessionId);
-    if (!existing) throw new Error(`Session not found: ${sessionId}`);
+    if (!existing) throw notFound("Session", sessionId);
 
     this.teardownRuntime(sessionId);
     const cleanReason = opts?.reason?.trim();
@@ -2094,22 +2096,22 @@ export class SessionManager {
 
   reparentSession(sessionId: string, parentSessionId: string | null): AgentSession {
     const existing = this.stores.getSession(sessionId);
-    if (!existing) throw new Error(`Session not found: ${sessionId}`);
+    if (!existing) throw notFound("Session", sessionId);
 
     if (parentSessionId) {
       if (parentSessionId === sessionId) {
-        throw new Error("A session cannot report to itself");
+        throw new ExpectedError("A session cannot report to itself", 400);
       }
       const parent = this.stores.getSession(parentSessionId);
-      if (!parent) throw new Error(`Parent session not found: ${parentSessionId}`);
+      if (!parent) throw notFound("Parent session", parentSessionId);
       if (parent.engagementId !== existing.engagementId) {
-        throw new Error("Parent session belongs to another engagement");
+        throw new ExpectedError("Parent session belongs to another engagement", 400);
       }
       let cursor: AgentSession | null = parent;
       const seen = new Set<string>([sessionId]);
       while (cursor) {
         if (seen.has(cursor.id)) {
-          throw new Error("Cannot create reporting cycle");
+          throw new ExpectedError("Cannot create reporting cycle", 400);
         }
         seen.add(cursor.id);
         cursor = cursor.parentSessionId ? this.stores.getSession(cursor.parentSessionId) : null;

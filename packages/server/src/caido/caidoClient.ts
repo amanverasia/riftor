@@ -1,4 +1,5 @@
 import { type CaidoRequestSummary, type CaidoStatus, omitUndefined, trimEndMatching } from "@riftor/contracts";
+import { ExpectedError } from "../expectedError.ts";
 
 export interface CaidoConfig {
   url: string;
@@ -43,7 +44,7 @@ export class CaidoClient {
   }
 
   private async graphql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-    if (!this.config.url) throw new Error("Caido URL not configured");
+    if (!this.config.url) throw new ExpectedError("Caido URL not configured", 409);
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
@@ -56,16 +57,19 @@ export class CaidoClient {
       headers,
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(5000),
+    }).catch((error: unknown) => {
+      throw new ExpectedError(`Can't reach Caido: ${error instanceof Error ? error.message : String(error)}`, 502);
     });
 
     if (!res.ok) {
-      throw new Error(`Caido GraphQL HTTP ${res.status}`);
+      throw new ExpectedError(`Caido GraphQL HTTP ${res.status}`, 502);
     }
-    const json = (await res.json()) as { data?: T; errors?: Array<{ message: string }> };
-    if (json.errors?.length) {
-      throw new Error(json.errors.map((e) => e.message).join("; "));
+    // Another program at this address may answer with something else than JSON.
+    const json = (await res.json().catch(() => null)) as { data?: T; errors?: Array<{ message: string }> } | null;
+    if (json?.errors?.length) {
+      throw new ExpectedError(json.errors.map((e) => e.message).join("; "), 502);
     }
-    if (!json.data) throw new Error("Empty Caido GraphQL response");
+    if (!json?.data) throw new ExpectedError("Empty Caido GraphQL response", 502);
     return json.data;
   }
 

@@ -1,4 +1,6 @@
+import { ExpectedError } from "../expectedError.ts";
 import { RIFTOR_VERSION } from "../version.ts";
+import { type AgentProcessOptions, startAgentProcess } from "./agentProcess.ts";
 
 export interface AcpServerRequest {
   id: string | number;
@@ -14,11 +16,7 @@ export interface AcpHandlers {
   onExit?: (code: number | null) => void;
 }
 
-export interface AcpSpawnOptions {
-  command: string;
-  args: string[];
-  cwd?: string | undefined;
-  env?: Record<string, string | undefined>;
+export interface AcpSpawnOptions extends AgentProcessOptions {
   handlers?: AcpHandlers;
 }
 
@@ -53,13 +51,7 @@ export class AcpClient {
 
   start(): void {
     if (this.proc) return;
-    const proc = Bun.spawn([this.opts.command, ...this.opts.args], {
-      ...(this.opts.cwd ? { cwd: this.opts.cwd } : {}),
-      env: this.opts.env ?? process.env,
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const proc = startAgentProcess(this.opts);
     this.proc = proc;
     void this.readStdout(proc.stdout);
     void this.readStderr(proc.stderr);
@@ -67,7 +59,7 @@ export class AcpClient {
       this.closed = true;
       for (const [, p] of this.pending) {
         if (p.timer) clearTimeout(p.timer);
-        p.reject(new Error(`ACP process exited with code ${code}`));
+        p.reject(new ExpectedError(`ACP process exited with code ${code}`, 502));
       }
       this.pending.clear();
       this.opts.handlers?.onExit?.(code);
@@ -175,7 +167,7 @@ export class AcpClient {
         if (p.timer) clearTimeout(p.timer);
         this.pending.delete(msg.id as number);
         if (msg.error) {
-          p.reject(new Error(JSON.stringify(msg.error)));
+          p.reject(new ExpectedError(JSON.stringify(msg.error), 502));
         } else {
           p.resolve(msg.result);
         }
@@ -216,7 +208,7 @@ export class AcpClient {
   ): { id: number; done: Promise<T> } {
     const stdin = this.proc?.stdin;
     if (this.closed || !stdin || typeof stdin === "number") {
-      throw new Error("ACP stdin is closed");
+      throw new ExpectedError("ACP stdin is closed", 502);
     }
     const id = this.nextId++;
     const payload = { jsonrpc: "2.0", id, method, params };
@@ -231,7 +223,7 @@ export class AcpClient {
       if (timeoutMs > 0) {
         timer = setTimeout(() => {
           this.pending.delete(id);
-          reject(new Error(`ACP ${method} timed out`));
+          reject(new ExpectedError(`ACP ${method} timed out`, 502));
         }, timeoutMs);
       }
       this.pending.set(id, {
@@ -269,7 +261,7 @@ export class AcpClient {
    * should not await `done` inline.
    */
   startPrompt(text: string): { id: number; done: Promise<unknown> } {
-    if (!this.sessionId) throw new Error("ACP session not initialized");
+    if (!this.sessionId) throw new ExpectedError("ACP session not initialized", 502);
     // No timeout: a turn can legitimately run for a long time (or wait on an
     // approval); it is bounded by `cancel()` or process exit instead.
     return this.sendRequest(
@@ -331,7 +323,7 @@ export class AcpClient {
     this.closed = true;
     for (const [, p] of this.pending) {
       if (p.timer) clearTimeout(p.timer);
-      p.reject(new Error("ACP client stopped"));
+      p.reject(new ExpectedError("ACP client stopped", 502));
     }
     this.pending.clear();
     const stdin = this.proc?.stdin;

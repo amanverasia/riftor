@@ -68,6 +68,8 @@ export function classifySessionError(message: string | null | undefined): Sessio
   if (!message) return "unknown";
   const normalized = message.trim().toLowerCase();
   if (!normalized) return "unknown";
+  // First, because the name of the node can contain any of the words that the patterns look for.
+  if (/^remote node ".*" (?:is offline|disconnected)$/.test(normalized)) return "machine_offline";
 
   if (matchesAny(normalized, PROVIDER_AUTH_PATTERNS)) return "provider_auth";
   if (matchesAny(normalized, MACHINE_OFFLINE_PATTERNS)) return "machine_offline";
