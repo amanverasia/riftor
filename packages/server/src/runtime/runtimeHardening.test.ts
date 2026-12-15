@@ -15,6 +15,7 @@ import { NodeHub } from "./nodeHub.ts";
 import { PiRpcClient } from "./piRpcClient.ts";
 import { SessionManager } from "./sessionManager.ts";
 import { runProcessWithTimeout } from "./sshTransport.ts";
+import type { StderrBuffer } from "./stderrBuffer.ts";
 
 const LOCAL_CAPS: MachineCapabilities = {
   hostname: "local-test",
@@ -335,12 +336,9 @@ describe("Runtime hardening (#155, #156, #157)", () => {
         customCommand: { command: process.execPath, args: [scriptPath] },
       });
 
-      const enqueue = (sessionManager as unknown as {
-        enqueueStderrDiagnostic: (sessionId: string, chunk: string) => void;
-      }).enqueueStderrDiagnostic.bind(sessionManager);
-
+      const { stderr } = sessionManager as unknown as { stderr: StderrBuffer };
       for (let i = 1; i <= 10; i++) {
-        enqueue(ses.id, `stderr line ${i}`);
+        stderr.add(ses.id, `stderr line ${i}`);
       }
       // Stopping flushes buffered stderr synchronously into a single system message.
       sessionManager.stopSession(ses.id);

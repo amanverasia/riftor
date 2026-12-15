@@ -9,7 +9,8 @@ import { loadConfig } from "../config.ts";
 import { openDatabase } from "../db/database.ts";
 import { RiftorStores } from "../db/stores.ts";
 import { NodeHub } from "./nodeHub.ts";
-import { ApprovalDeliveryError, SessionManager } from "./sessionManager.ts";
+import { ApprovalDeliveryError } from "./approvalErrors.ts";
+import { SessionManager } from "./sessionManager.ts";
 import type { PiRpcClient } from "./piRpcClient.ts";
 
 const LOCAL_CAPS: MachineCapabilities = {

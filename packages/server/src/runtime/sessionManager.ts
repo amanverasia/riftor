@@ -1,64 +1,43 @@
-import { buildAgentBaseEnv } from "./sessionEnv.ts";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
-  isAddableHost,
-  isMeaninglessAssistantFiller,
-  normalizeHost,
   type AgentRole,
   type AgentSession,
   type ApprovalKind,
   type ApprovalRequest,
   type AvailableModel,
   type Engagement,
+  isAddableHost,
+  isMeaninglessAssistantFiller,
+  type Loose,
   type Machine,
+  normalizeHost,
   type OrchestrationEvent,
   type ProviderKind,
-  type Loose,
-  omitUndefined,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
-import type { RiftorConfig } from "../config.ts";
-import { loadSecrets } from "../config.ts";
+import { loadSecrets, type RiftorConfig } from "../config.ts";
 import { newId } from "../db/ids.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { recordSessionTokenUsage } from "../telemetry/rollup.ts";
 import { AcpClient, type AcpServerRequest } from "./acpClient.ts";
+import { chooseAcpOption, readAcpPermission } from "./acpPermission.ts";
+import {
+  extractAcpContentText,
+  extractTextFromAgentMessage,
+  extractToolOutputText,
+  normalizeAvailableModels,
+} from "./agentMessages.ts";
+import { approvalAlreadyResolved, ApprovalDeliveryError } from "./approvalErrors.ts";
 import { classifySessionError } from "./errorClassifier.ts";
+import { ModelCatalog } from "./modelCatalog.ts";
 import type { NodeHub, NodeSessionReconciliation } from "./nodeHub.ts";
 import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
+import { buildSessionBaseEnv } from "./sessionEnv.ts";
+import { prepareLaunch } from "./sessionLaunch.ts";
 import { parseSessionStats } from "./sessionStats.ts";
-import { buildSshBareRpcLaunch, buildSshRpcLaunch, stageExtensionToSshMachine } from "./sshTransport.ts";
-
-/**
- * Typed error for approval conflicts and delivery failures. Transport drops
- * can be retried (`503`), while resolved approvals and runtime exits return `409`.
- */
-export class ApprovalDeliveryError extends Error {
-  readonly statusCode: 409 | 503;
-  readonly retryable: boolean;
-  readonly approval: ApprovalRequest | undefined;
-
-  constructor(
-    message: string,
-    opts: { statusCode: 409 | 503; retryable: boolean; approval?: ApprovalRequest | undefined },
-  ) {
-    super(message);
-    this.name = "ApprovalDeliveryError";
-    this.statusCode = opts.statusCode;
-    this.retryable = opts.retryable;
-    this.approval = opts.approval;
-  }
-}
-
-function approvalAlreadyResolved(approval: ApprovalRequest | null, id: string): ApprovalDeliveryError {
-  return new ApprovalDeliveryError(`Approval already resolved: ${id}`, {
-    statusCode: 409,
-    retryable: false,
-    approval: approval ?? undefined,
-  });
-}
+import { stageExtensionToSshMachine } from "./sshTransport.ts";
+import { StderrBuffer } from "./stderrBuffer.ts";
 
 export interface SessionTokenContext {
   sessionId: string;
@@ -107,56 +86,6 @@ interface LiveRuntime {
   turnStartSeq?: number | undefined;
 }
 
-function extractTextFromAgentMessage(msg: unknown): { text: string; thinking: string; role: string } {
-  if (!msg || typeof msg !== "object") return { text: "", thinking: "", role: "assistant" };
-  const rec = msg as Record<string, unknown>;
-  const role = typeof rec.role === "string" ? rec.role : "assistant";
-  const content = rec.content;
-  if (typeof content === "string") return { text: content, thinking: "", role };
-  if (!Array.isArray(content)) return { text: "", thinking: "", role };
-
-  const textParts: string[] = [];
-  const thinkingParts: string[] = [];
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const b = block as Record<string, unknown>;
-    if (b.type === "text" && typeof b.text === "string") textParts.push(b.text);
-    if (b.type === "thinking" && typeof b.thinking === "string") thinkingParts.push(b.thinking);
-  }
-  return { text: textParts.join("\n"), thinking: thinkingParts.join("\n"), role };
-}
-
-function extractToolOutputText(result: unknown): string {
-  if (typeof result === "string") return result;
-  if (!result || typeof result !== "object") return JSON.stringify(result ?? "");
-  const rec = result as Record<string, unknown>;
-  if (Array.isArray(rec.content)) {
-    return rec.content
-      .map((item) =>
-        item && typeof item === "object" && "text" in item
-          ? String((item as Record<string, unknown>).text)
-          : JSON.stringify(item),
-      )
-      .join("\n");
-  }
-  return JSON.stringify(result);
-}
-
-/** Flattens ACP content blocks (text, or nested content) into plain text. */
-function extractAcpContentText(content: unknown): string {
-  if (!content) return "";
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content.map(extractAcpContentText).filter(Boolean).join("\n");
-  }
-  if (typeof content === "object") {
-    const rec = content as Record<string, unknown>;
-    if (typeof rec.text === "string") return rec.text;
-    if (rec.content !== undefined) return extractAcpContentText(rec.content);
-  }
-  return "";
-}
-
 const TERMINAL_SESSION_STATUSES: ReadonlySet<AgentSession["status"]> = new Set([
   "stopped",
   "settled",
@@ -167,38 +96,18 @@ function isTerminalSessionStatus(status: AgentSession["status"]): boolean {
   return TERMINAL_SESSION_STATUSES.has(status);
 }
 
-function buildSessionBaseEnv(
-  source: Record<string, string | undefined>,
-  role: AgentRole,
-  reconKeys: Loose<{ shodanApiKey?: string; githubToken?: string }>,
-): Record<string, string> {
-  const env = buildAgentBaseEnv(source);
-  // OSINT credentials are only needed by the recon path. Injecting them into
-  // every session would expose them to any prompt-injected bash command.
-  if (role === "recon") {
-    if (reconKeys.shodanApiKey) env.SHODAN_API_KEY = reconKeys.shodanApiKey;
-    if (reconKeys.githubToken) env.GITHUB_TOKEN = reconKeys.githubToken;
-  }
-  return env;
-}
-
 export class SessionManager {
-  private static readonly STDERR_COALESCE_MS = 250;
-  private static readonly STDERR_FLUSH_CHARS = 8_192;
   private static readonly MAX_ACP_TURN_TEXT_CHARS = 512_000;
   private static readonly MAX_RETIRED_SESSIONS = 2_000;
 
   private readonly runtimes = new Map<string, LiveRuntime>();
   private readonly sessionTokens = new Map<string, SessionTokenContext>();
+  private readonly stderr = new StderrBuffer((sessionId, text) => this.recordDiagnostic(sessionId, text));
+  readonly models: ModelCatalog;
   private readonly pendingUiToApproval = new Map<string, string>();
   private readonly budgetTurnOverrides = new Set<string>();
   /** Sessions whose runtime was torn down; late frames from it must be ignored. */
   private readonly retiredRuntimeSessions = new Set<string>();
-  private readonly stderrBuffers = new Map<
-    string,
-    { chunks: string[]; chars: number; timer: ReturnType<typeof setTimeout> }
-  >();
-  private readonly modelCache = new Map<string, { fetchedAt: number; models: AvailableModel[] }>();
   private readonly nodeDisconnectGraceMs: number;
   private readonly nodeDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private browserHooks?: {
@@ -217,11 +126,12 @@ export class SessionManager {
     options?: { nodeDisconnectGraceMs?: number },
   ) {
     this.actualServerPort = config.port;
+    this.models = new ModelCatalog(stores, nodeHub);
     this.nodeDisconnectGraceMs = options?.nodeDisconnectGraceMs ?? 60_000;
     this.nodeHub?.setSessionEventHandlers({
       onFrame: (sessionId, frame) => this.handlePiFrame(sessionId, frame),
       onUiRequest: (sessionId, req) => this.handleUiRequest(sessionId, req),
-      onStderr: (sessionId, chunk) => this.enqueueStderrDiagnostic(sessionId, chunk),
+      onStderr: (sessionId, chunk) => this.stderr.add(sessionId, chunk),
       onExit: (sessionId, code) => {
         const activeRt = this.runtimes.get(sessionId);
         if (activeRt && activeRt.kind === "remote_node") {
@@ -476,7 +386,7 @@ export class SessionManager {
   }
 
   private teardownRuntime(sessionId: string): void {
-    this.flushStderrBuffer(sessionId);
+    this.stderr.flush(sessionId);
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     rt.stopped = true;
@@ -717,50 +627,20 @@ export class SessionManager {
       }
     }
 
-    let spawnCommand = binary;
-    let spawnArgs: string[] = [];
-    let spawnCwd: string | undefined = session.workdir;
-
-    if (opts.customCommand) {
-      // New engagements get their folder in the background. Without one, starting
-      // a process fails as if the command were missing.
-      mkdirSync(session.workdir, { recursive: true });
-      spawnCommand = opts.customCommand.command;
-      spawnArgs = opts.customCommand.args;
-    } else if (machine.kind === "ssh") {
+    if (machine.kind === "ssh" && !opts.customCommand) {
       await stageExtensionToSshMachine(machine, this.config.extensionBundlePath);
-      const launch = buildSshRpcLaunch({
-        machine,
-        remoteBinary: binary,
-        provider: session.provider,
-        workdir: session.workdir,
-        sessionId: session.id,
-        continueSession: opts.continueSession,
-        localServerPort: this.actualServerPort,
-        remoteTunnelPort,
-        env: injectedEnv,
-      });
-      spawnCommand = launch.command;
-      spawnArgs = launch.args;
-      spawnCwd = undefined;
-    } else {
-      mkdirSync(session.workdir, { recursive: true });
-      const localSessionDir = session.sessionDir || join(this.config.dataDir, "sessions", session.id);
-      mkdirSync(localSessionDir, { recursive: true });
-      const extArgs = existsSync(this.config.extensionBundlePath)
-        ? ["--no-extensions", "-e", this.config.extensionBundlePath]
-        : ["--no-extensions"];
-      spawnArgs = [
-        "--mode",
-        session.provider === "acp" ? "acp" : "rpc",
-        "--session-dir",
-        localSessionDir,
-        ...(opts.continueSession ? ["--continue"] : []),
-        ...extArgs,
-      ];
-      if (session.model) spawnArgs.push("--model", session.model);
-      if (session.thinkingLevel) spawnArgs.push("--thinking", session.thinkingLevel);
     }
+    const launch = prepareLaunch({
+      session,
+      machine,
+      binary,
+      config: this.config,
+      continueSession: opts.continueSession,
+      customCommand: opts.customCommand,
+      serverPort: this.actualServerPort,
+      tunnelPort: remoteTunnelPort,
+      env: injectedEnv,
+    });
 
     if (session.provider === "acp") {
       const acpRt: LiveRuntime = {
@@ -772,16 +652,14 @@ export class SessionManager {
         idleListeners: [],
       };
       const acpClient = new AcpClient({
-        command: spawnCommand,
-        args: spawnArgs,
-        cwd: spawnCwd,
+        ...launch,
         env: injectedEnv,
         handlers: {
           onNotification: (method, params) => this.handleAcpNotification(session.id, acpRt, method, params),
           onRequest: (req) => this.handleAcpRequest(session.id, acpRt, req),
           onStderr: (chunk) => {
             if (!acpRt.stopped && this.runtimes.get(session.id) === acpRt) {
-              this.enqueueStderrDiagnostic(session.id, chunk);
+              this.stderr.add(session.id, chunk);
             }
           },
           onExit: (code) => this.handleProcessExit(session.id, acpRt, code),
@@ -834,14 +712,12 @@ export class SessionManager {
       idleListeners: [],
     };
     const piClient = new PiRpcClient({
-      command: spawnCommand,
-      args: spawnArgs,
-      cwd: spawnCwd,
+      ...launch,
       env: injectedEnv,
       handlers: {
         onFrame: (frame) => this.handlePiFrame(session.id, frame),
         onUiRequest: (req) => this.handleUiRequest(session.id, req),
-        onStderr: (chunk) => this.enqueueStderrDiagnostic(session.id, chunk),
+        onStderr: (chunk) => this.stderr.add(session.id, chunk),
         onExit: (code) => this.handleProcessExit(session.id, piRt, code),
       },
     });
@@ -1231,45 +1107,13 @@ export class SessionManager {
       return;
     }
 
-    const toolCall =
-      req.params.toolCall && typeof req.params.toolCall === "object"
-        ? (req.params.toolCall as Record<string, unknown>)
-        : {};
-    const rawOptions = Array.isArray(req.params.options) ? req.params.options : [];
-    const options = rawOptions
-      .filter((o): o is Record<string, unknown> => Boolean(o) && typeof o === "object")
-      .map((o) => ({
-        optionId: typeof o.optionId === "string" ? o.optionId : "",
-        name: typeof o.name === "string" ? o.name : "",
-        kind: typeof o.kind === "string" ? o.kind : "",
-      }))
-      .filter((o) => o.optionId);
-    if (options.length === 0) {
+    const request = readAcpPermission(req.params);
+    if (!request) {
       client.respondPermission(req.id, null);
       this.recordDiagnostic(sessionId, "ACP permission request had no options; replied cancelled");
       return;
     }
-
-    const title =
-      typeof toolCall.title === "string" && toolCall.title.trim()
-        ? toolCall.title.trim()
-        : "ACP agent permission";
-    const rawInput =
-      toolCall.rawInput && typeof toolCall.rawInput === "object" ? JSON.stringify(toolCall.rawInput) : "";
-    const message = [
-      title,
-      typeof toolCall.kind === "string" ? `Tool kind: ${toolCall.kind}` : "",
-      rawInput ? `Input: ${rawInput.slice(0, 2000)}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    let kind: ApprovalKind = "agent_confirm";
-    const lower = title.toLowerCase();
-    if (lower.includes("scope") || lower.includes("unlisted")) kind = "out_of_scope";
-    else if (toolCall.kind === "execute" || lower.includes("command") || lower.includes("shell")) {
-      kind = "dangerous_command";
-    }
+    const { options, title, message, kind } = request;
 
     const approval = this.stores.createApproval({
       engagementId: session.engagementId,
@@ -1702,47 +1546,6 @@ export class SessionManager {
     });
   }
 
-  private enqueueStderrDiagnostic(sessionId: string, chunk: string): void {
-    if (this.shuttingDown || !chunk.trim()) return;
-    const existing = this.stderrBuffers.get(sessionId);
-    if (existing) {
-      existing.chunks.push(chunk);
-      existing.chars += chunk.length;
-      if (existing.chars >= SessionManager.STDERR_FLUSH_CHARS) {
-        this.flushStderrBuffer(sessionId);
-      }
-      return;
-    }
-    const entry: { chunks: string[]; chars: number; timer: ReturnType<typeof setTimeout> } = {
-      chunks: [chunk],
-      chars: chunk.length,
-      timer: setTimeout(() => this.flushStderrBuffer(sessionId), SessionManager.STDERR_COALESCE_MS),
-    };
-    entry.timer.unref?.();
-    this.stderrBuffers.set(sessionId, entry);
-    if (entry.chars >= SessionManager.STDERR_FLUSH_CHARS) {
-      this.flushStderrBuffer(sessionId);
-    }
-  }
-
-  private flushStderrBuffer(sessionId: string): void {
-    const entry = this.stderrBuffers.get(sessionId);
-    if (!entry) return;
-    this.stderrBuffers.delete(sessionId);
-    clearTimeout(entry.timer);
-    if (this.shuttingDown) return;
-    const combined = entry.chunks
-      .map((c) => (c.endsWith("\n") ? c : `${c}\n`))
-      .join("")
-      .trim();
-    if (!combined) return;
-    try {
-      this.recordDiagnostic(sessionId, combined);
-    } catch {
-      // ignore if database closed concurrently during shutdown
-    }
-  }
-
   private recordDiagnostic(sessionId: string, text: string, isError = false): void {
     if (this.shuttingDown) return;
     const trimmed = text.trim();
@@ -1763,7 +1566,7 @@ export class SessionManager {
     const activeRt = this.runtimes.get(sessionId);
     if (activeRt && activeRt !== exitedRt) return;
 
-    this.flushStderrBuffer(sessionId);
+    this.stderr.flush(sessionId);
     if (activeRt === exitedRt) {
       this.markSessionRetired(sessionId);
       this.sessionTokens.delete(exitedRt.sessionToken);
@@ -2057,87 +1860,11 @@ export class SessionManager {
     if (rt.kind === "remote_node") {
       const ses = this.stores.getSession(sessionId);
       if (!ses) return [];
-      return await this.listModelsForMachine(ses.machineId, ses.provider);
+      return await this.models.list(ses.machineId, ses.provider);
     }
     if (!rt.piClient) return [];
     const raw = await rt.piClient.getAvailableModels(8_000);
     return normalizeAvailableModels(raw);
-  }
-
-  async listModelsForMachine(
-    machineId: string,
-    provider: ProviderKind = "omp",
-    refresh = false,
-  ): Promise<AvailableModel[]> {
-    return (await this.probeProviderModels(machineId, provider, refresh)).models;
-  }
-
-  /**
-   * Like `listModelsForMachine`, but reports whether the list came from a failed
-   * check (`error` set, models possibly from a stale cache) versus a provider that
-   * genuinely answered — so readiness diagnostics can tell "no credentials" apart
-   * from "could not ask". Successful answers are cached for 60s.
-   */
-  async probeProviderModels(
-    machineId: string,
-    provider: ProviderKind = "omp",
-    refresh = false,
-  ): Promise<{ models: AvailableModel[]; error?: string }> {
-    const machine = this.stores.getMachine(machineId);
-    if (!machine) throw new Error(`Machine not found: ${machineId}`);
-
-    const cacheKey = `${machineId}:${provider}`;
-    const cached = this.modelCache.get(cacheKey);
-    if (!refresh && cached && Date.now() - cached.fetchedAt < 60_000) {
-      return { models: cached.models };
-    }
-
-    const binary =
-      provider === "pi"
-        ? machine.capabilities.providers.pi || "pi"
-        : machine.capabilities.providers.omp || "omp";
-    const failed = (err: unknown) => ({
-      models: cached?.models ?? [],
-      error: err instanceof Error ? err.message : String(err),
-    });
-
-    if (machine.kind === "remote_daemon") {
-      if (!this.nodeHub || !this.nodeHub.isConnected(machine.id)) {
-        return failed("Node daemon is offline");
-      }
-      try {
-        const models = await this.nodeHub.listRemoteModels(machine.id, provider, binary);
-        this.modelCache.set(cacheKey, { fetchedAt: Date.now(), models });
-        return { models };
-      } catch (err) {
-        return failed(err);
-      }
-    }
-
-    let command = binary;
-    let args = ["--mode", "rpc", "--no-session", "--no-extensions"];
-    if (machine.kind === "ssh") {
-      const sshLaunch = buildSshBareRpcLaunch(machine, binary);
-      command = sshLaunch.command;
-      args = sshLaunch.args;
-    }
-
-    const client = new PiRpcClient({
-      command,
-      args,
-      ...(machine.kind === "local" ? { env: buildSessionBaseEnv(process.env, "tester", {}) } : {}),
-    });
-    client.start();
-    try {
-      const raw = await client.getAvailableModels(10_000);
-      const models = normalizeAvailableModels(raw);
-      this.modelCache.set(cacheKey, { fetchedAt: Date.now(), models });
-      return { models };
-    } catch (err) {
-      return failed(err);
-    } finally {
-      client.stop();
-    }
   }
 
   private notifyParentOfChildCompletion(
@@ -2424,10 +2151,7 @@ export class SessionManager {
 
   stopAll(): void {
     this.shuttingDown = true;
-    for (const entry of this.stderrBuffers.values()) {
-      clearTimeout(entry.timer);
-    }
-    this.stderrBuffers.clear();
+    this.stderr.stop();
     for (const timer of this.nodeDisconnectTimers.values()) {
       clearTimeout(timer);
     }
@@ -2436,39 +2160,4 @@ export class SessionManager {
       this.stopSession(id);
     }
   }
-}
-
-/**
- * Maps an approval decision onto one of the ACP permission options.
- * Returns undefined when no option matches (caller replies "cancelled").
- */
-function chooseAcpOption(
-  options: Array<{ optionId: string; name: string; kind: string }>,
-  approved: boolean,
-): string | undefined {
-  const preferredKinds = approved
-    ? ["allow_once", "allow_always"]
-    : ["reject_once", "reject_always"];
-  for (const kind of preferredKinds) {
-    const match = options.find((o) => o.kind === kind);
-    if (match) return match.optionId;
-  }
-  const fallback = approved ? /allow|approv|accept/i : /reject|deny|declin/i;
-  return options.find((o) => fallback.test(o.kind) || fallback.test(o.name))?.optionId;
-}
-
-function normalizeAvailableModels(raw: Array<Record<string, unknown>>): AvailableModel[] {
-  const out: AvailableModel[] = [];
-  for (const m of raw) {
-    const provider = typeof m.provider === "string" ? m.provider : "";
-    const id = typeof m.id === "string" ? m.id : "";
-    if (!provider || !id) continue;
-    out.push(omitUndefined<AvailableModel>({
-      provider,
-      id,
-      name: typeof m.name === "string" ? m.name : undefined,
-      reasoning: typeof m.reasoning === "boolean" ? m.reasoning : undefined,
-    }));
-  }
-  return out;
 }
