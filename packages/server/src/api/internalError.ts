@@ -13,7 +13,7 @@ function sourceLocations(error: unknown): string[] {
     for (const frame of error.stack.split("\n").slice(1, 25)) {
       if (!frame.trimStart().startsWith("at ")) continue;
       const match = KNOWN_FRAME_RE.exec(frame);
-      if (match) locations.push(`${match[1]!.replace("\\", "/")}:${match[2]}:${match[3]}`);
+      if (match) locations.push(`${match[1]!.replaceAll("\\", "/")}:${match[2]}:${match[3]}`);
       if (locations.length === 5) break;
     }
     return locations;
