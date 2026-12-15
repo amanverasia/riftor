@@ -33,6 +33,9 @@ The homepage and 404 page share the `riftor-theme` preference across tabs.
 Clearing it restores the system color scheme. The browser tests use a local
 Astro preview on port 4322 and stop it on completion.
 
+`overrides` in `package.json` replaces `css-what` 7, which has known vulnerabilities.
+Remove it once `svgo` uses version 8 itself.
+
 ## Content
 
 - `src/pages/index.astro`: every section and its copy.
