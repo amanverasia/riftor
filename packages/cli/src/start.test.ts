@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { installFakeAgent } from "../../server/src/test/fakeAgent.ts";
@@ -11,6 +11,10 @@ describe("riftor start", () => {
   const agents = join(home.path, ".bun", "bin"); // Where Riftor looks first.
   mkdirSync(agents, { recursive: true });
   const agent = installFakeAgent(agents);
+  const started: Bun.Subprocess[] = [];
+  afterEach(() => {
+    for (const riftor of started.splice(0)) riftor.kill("SIGKILL"); // If the test failed.
+  });
   afterAll(() => home.remove());
 
   async function until(condition: () => unknown): Promise<void> {
@@ -33,6 +37,7 @@ describe("riftor start", () => {
       stdout: "pipe",
       stderr: "inherit",
     });
+    started.push(riftor);
     let output = "";
     void (async () => {
       const decoder = new TextDecoder();
@@ -40,15 +45,18 @@ describe("riftor start", () => {
     })();
     await until(() => output.includes("Local Host:"));
     const url = /http:\/\/127\.0\.0\.1:\d+/.exec(output)![0];
-    const post = async (path: string, body: unknown) => {
+    const api = async (path: string, body?: unknown) => {
       const response = await fetch(`${url}/api/${path}`, {
-        method: "POST", headers: { Authorization: "Bearer example-token" }, body: JSON.stringify(body),
+        headers: { Authorization: "Bearer example-token" },
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
       });
-      expect(response.status).toBe(201);
+      expect(response.ok).toBe(true);
       return (await response.json()) as Record<string, { id: string }>;
     };
-    const { engagement } = await post("engagements", { name: "Acme", scope: { target: "acme.test", inScope: ["acme.test"] } });
-    const { session } = await post("sessions", { engagementId: engagement!.id, machineId: "mch_local", provider: "omp" });
+    // Riftor looks for agents in the background. Before it's done, it starts any `omp` in the PATH.
+    while (!JSON.stringify(await api("machines")).includes(agent.path)) await Bun.sleep(10);
+    const { engagement } = await api("engagements", { name: "Acme", scope: { target: "acme.test", inScope: ["acme.test"] } });
+    const { session } = await api("sessions", { engagementId: engagement!.id, machineId: "mch_local", provider: "omp" });
     expect(agent.runningCommands(session!.id)).toBe(2);
     return { riftor, sessionId: session!.id };
   }
