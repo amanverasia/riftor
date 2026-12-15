@@ -43,6 +43,8 @@ history, release artifacts and checksums.
   it in a terminal, and others could reverse the order in which it is shown. Both now
   appear as codes such as `\u001b`. The same protects everything else the CLI prints,
   so a response from a target can no longer fill your clipboard.
+- The Dashboard shows the goal that is being worked on, and why a goal is blocked. It
+  used to show the first one forever, even if that never started.
 - Mission Control says why Caido isn't connected, for example because it refused the
   token or another program answers at that address. It only said **Disconnected**.
 - If an agent can't start on a remote node, the reason appears immediately. It used
