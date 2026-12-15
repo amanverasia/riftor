@@ -204,7 +204,7 @@ describe("Late runtime frame handling & failed launch cleanup", () => {
     // Even before terminal status is stored, a stopped/retired ACP runtime drops notifications.
     const active = makeSession("ACP stopping");
     const staleRt = { stopped: false, acpTurnText: "" };
-    internals.runtimes.set(active.id, { kind: "acp", sessionToken: "other" });
+    internals.runtimes.set(active.id, { kind: "acp", idleListeners: [] });
     broadcasts.length = 0;
     internals.handleAcpNotification(active.id, staleRt, "session/update", {
       update: { sessionUpdate: "tool_call", toolCallId: "tc_stale", title: "bash", rawInput: {} },

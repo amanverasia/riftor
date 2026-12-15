@@ -275,10 +275,10 @@ describe("Active Budget Enforcement in SessionManager", () => {
     expect(afterDeny.errorCategory).toBeUndefined();
     expect(afterDeny.statusDetail).toBe("Budget override denied: Budget cap reached for today");
 
-    // If the runtime dies before denial, denying transitions the session to stopped
+    // Without a runtime, as on a node that isn't back yet after a restart, denying stops the session.
     await sessionManager.sendPrompt(ses.id, "Stopped before deny");
     const gate2 = stores.listApprovals("pending").find((a) => a.sessionId === ses.id)!;
-    sessionManager.stopSession(ses.id);
+    (sessionManager as unknown as { runtimes: Map<string, unknown> }).runtimes.delete(ses.id);
 
     const deniedStopped = sessionManager.resolveApproval(gate2.id, { approved: false });
     expect(deniedStopped.status).toBe("denied");

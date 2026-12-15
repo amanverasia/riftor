@@ -91,6 +91,8 @@ If the text contains a code such as `\u001b` or `\u202e`, look twice. Riftor wri
 
 Viewers cannot resolve approvals. See [Access and RBAC](/reference/access-rbac/). To get pinged when an approval is waiting, set up a [webhook](/guides/webhooks/).
 
+An open approval expires when its session is stopped, settled, archived or deleted, when its agent ends, or when you abort the turn.
+
 Decisions are delivered to the agent runtime before being committed. If a remote node is temporarily offline, resolution returns HTTP `503` and keeps the approval pending so you can retry once the node reconnects. If the agent process has exited or its stdin is closed, resolution returns HTTP `409`, expires the approval, unblocks the session into `error`, and surfaces the failure in the approval drawer.
 
 ## Noise profiles
