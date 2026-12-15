@@ -782,25 +782,26 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
     const workdir = flagStr(flags, "workdir");
     const machineId = flagStr(flags, "machine-id");
 
+    const stoppedFor = Promise.withResolvers<string>();
     const daemon = await startRiftorNodeDaemon({
       controlPlaneUrl: url,
       token,
       name,
       workdir,
       machineId,
+      onNotice: (message) => console.log(`  ${new Date().toLocaleTimeString()}  ${message}.`),
+      onStopped: stoppedFor.resolve,
     });
     const assignedId = await daemon.waitConnected(15_000);
     console.log(`\n  Riftor Node Daemon connected as ${assignedId} -> ${url}`);
     console.log(`  Sessions remain live locally if transport briefly drops. Press Ctrl+C to disconnect.\n`);
 
-    await new Promise<void>((resolve) => {
-      const shutdown = () => {
-        daemon.stop();
-        resolve();
-      };
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
-    });
+    const interrupted = Promise.withResolvers<undefined>();
+    process.on("SIGINT", () => interrupted.resolve(undefined));
+    process.on("SIGTERM", () => interrupted.resolve(undefined));
+    const reason = await Promise.race([stoppedFor.promise, interrupted.promise]);
+    daemon.stop();
+    if (reason) throw new Error(reason);
     return;
   }
 

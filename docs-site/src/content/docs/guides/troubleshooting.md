@@ -48,21 +48,16 @@ On a remote node, the agent uses the environment in which you started `riftor no
 
 ## A node doesn't connect
 
-`riftor node join` reports every failed connection as `Timed out waiting for node connection`. Find out which of these it is:
+`riftor node join` says why it can't connect. It ends immediately if the token is refused, and otherwise keeps trying for 15 seconds.
 
-1. **Can the node reach the control plane?** Run this on the node, with the URL from the join command:
-
-   ```sh
-   curl http://your-host.your-tailnet.ts.net:4777/api/health
-   ```
-
-   If there is no answer, check that both machines are in your Tailnet (`tailscale status`), and that the control plane was started with `riftor start --tailscale`. Without it, Riftor only listens on its own machine.
-
-2. **Does it answer `Forbidden: Tailscale/loopback access only`?** The request didn't come through Tailscale. Use the Tailscale name or address from `riftor tailscale`.
-
-3. **Is the token still valid?** Run `riftor node token list` on the control plane. If it says `REVOKED`, or the expiry date has passed, create a new one with `riftor node token create`.
-
-4. **Does the token belong to another machine?** A token is tied to the first machine that uses it. Create one token for each machine.
+| Message | Cause and fix |
+| --- | --- |
+| `No control plane answers at …` | The node can't reach that address. Check that both machines are in your Tailnet (`tailscale status`), and that the control plane was started with `riftor start --tailscale`. Without it, Riftor only listens on its own machine. |
+| `Forbidden: Tailscale/loopback access only` | The request didn't come through Tailscale. Use the Tailscale name or address from `riftor tailscale`. |
+| `The control plane refused the join token` | It is wrong, expired or revoked. Run `riftor node token list` on the control plane to check, and `riftor node token create` for a new one. |
+| `Node token is bound to a different machine`, `Another node connected with the same join token` | A token belongs to the first machine that uses it. Create one token for each machine. |
+| `… answers, but the WebSocket connection failed` | A proxy between the two machines probably blocks WebSockets. Connect without it, or allow them for `/ws/node`. |
+| `There is no Riftor control plane at …` | Another web server answers there. Compare the address and port with the join command. |
 
 ### A connected node goes offline
 
@@ -71,7 +66,7 @@ On a remote node, the agent uses the environment in which you started `riftor no
 | `Remote node disconnected — waiting for reconnect` | The connection dropped. Agents on the node keep running, and the session continues when the node is back. |
 | `Remote node offline past reconnect window` | It has been gone for more than a minute. Check that the machine is running and that `riftor node join` is still active on it. |
 
-See [Network drops](/guides/remote-nodes/#network-drops) for what happens to sessions meanwhile.
+The terminal of the node also shows when the connection is lost and when it is back. See [Network drops](/guides/remote-nodes/#network-drops) for what happens to sessions meanwhile.
 
 ## Tailscale
 
