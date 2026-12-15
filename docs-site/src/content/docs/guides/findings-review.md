@@ -18,7 +18,7 @@ Session tokens, which agents use, cannot make review decisions. If an agent edit
 
 ## The review queue
 
-The **Findings** view is a searchable queue. Each finding links to its evidence receipts, and a side-by-side panel lets you compare two receipts, for example a baseline response against a payload response. Record a decision with an optional rationale. Riftor stores who decided and when.
+The **Findings** view is a searchable queue. Each finding links to its evidence receipts, and a side-by-side panel lets you compare two receipts, for example a baseline response against a payload response. Select **Show contents** on any other receipt to see what it captured. Record a decision with an optional rationale. Riftor stores who decided and when.
 
 New `needs_review` findings also appear in the Dashboard **Attention Queue**, and you can be alerted by webhook when a `critical` or `high` finding is logged. See [Webhooks](/guides/webhooks/).
 

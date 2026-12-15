@@ -89,19 +89,20 @@ export function LiveMessage({ sessionId, liveDeltas, query, filter, onGrow }: {
 }
 
 /** Announces changes of state, not every token or the contents of private messages. */
-export function TranscriptStatus({ sessionId, liveDeltas, loading, failed, entryCount }: {
+export function TranscriptStatus({ sessionId, liveDeltas, loading, failed, entryCount, hasEarlier }: {
   sessionId: string;
   liveDeltas: LiveDeltaStore;
   loading: boolean;
   failed: boolean;
   entryCount: number;
+  hasEarlier: boolean;
 }) {
   const writing = useLiveDelta(liveDeltas, sessionId, isWriting);
   const status = loading
     ? "Loading transcript."
     : writing
       ? "Transcript updating."
-      : `Transcript: ${entryCount} ${entryCount === 1 ? "entry" : "entries"}.`;
+      : `Transcript: ${entryCount} ${entryCount === 1 ? "entry" : "entries"}${hasEarlier ? ", earlier ones not loaded" : ""}.`;
   return (
     <div role="status" aria-label="Transcript updates" aria-live="polite" aria-atomic="true" className="sr-only">
       {failed ? "" : status}

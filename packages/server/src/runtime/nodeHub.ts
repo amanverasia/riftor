@@ -339,7 +339,7 @@ export class NodeHub {
         machineName: machine.name,
         ...(extensionBundleSource ? { extensionBundleSource, extensionHash } : {}),
       };
-      ws.send(JSON.stringify(welcome));
+      ws.send(JSON.stringify(welcome), true);
       this.wsHub.broadcast({ type: "machine.updated", machine });
       this.sessionHandlers?.onNodeReconnected?.(machine.id);
       if (hello.activeSessionIds) {

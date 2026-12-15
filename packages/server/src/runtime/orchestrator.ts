@@ -215,7 +215,7 @@ export class EngagementOrchestrator {
         title: `Analyst Report: ${target}`,
         intentNodeId: goalId,
         initialPrompt: [
-          `Review all findings via \`riftor_finding(action: "list")\` and evidence via \`riftor_evidence(action: "list")\`.`,
+          `Review all findings via \`riftor_finding(action: "list")\` and evidence via \`riftor_evidence(action: "list")\`. Check the captured contents with \`riftor_evidence(action: "read", evidenceId)\`.`,
           `Deduplicate, refine severity/CVSS/remediation, mark goal "${goalId}" proven with \`riftor_exploration(action: "prove_goal")\`, and generate the Markdown report via \`riftor_report(format: "markdown")\`.`,
         ].join("\n"),
       });

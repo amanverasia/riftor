@@ -3,7 +3,9 @@ import type {
   AgentSession,
   AssetKind,
   EngagementSnapshot,
+  Evidence,
   EvidenceKind,
+  EvidenceSummary,
   ExplorationNodeKind,
   ExplorationNodeStatus,
   FindingConfidence,
@@ -175,10 +177,19 @@ export class RiftorApiClient {
 
   async listEvidence(findingId?: string) {
     const q = findingId ? `?findingId=${encodeURIComponent(findingId)}` : "";
-    return await this.request<{ evidence: Array<Record<string, unknown>>; chainValid: boolean }>(
+    return await this.request<{ evidence: EvidenceSummary[]; chainValid: boolean }>(
       "GET",
       `/api/engagements/${encodeURIComponent(this.engagementId!)}/evidence${q}`,
     );
+  }
+
+  /** One receipt with the request, response and cURL command it captured. */
+  async getEvidence(evidenceId: string): Promise<Evidence | undefined> {
+    const { evidence } = await this.request<{ evidence: Evidence[] }>(
+      "GET",
+      `/api/engagements/${encodeURIComponent(this.engagementId!)}/evidence?ids=${encodeURIComponent(evidenceId)}`,
+    );
+    return evidence[0];
   }
 
   async listMethodology() {

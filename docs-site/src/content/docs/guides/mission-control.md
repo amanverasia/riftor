@@ -33,7 +33,7 @@ The sidebar groups the app into engagement views and infrastructure views.
 | View | What it shows |
 | --- | --- |
 | **Dashboard** | The overview. An **Attention Queue** lists pending approvals, blocked sessions, disconnected workers, evidence integrity alerts and findings awaiting review, each with a reason and a link to the item. Cards below summarize sessions, coverage and finding review, and show live fleet health. |
-| **Ops Console** | Live sessions and their transcripts, grouped and searchable, with Markdown rendering. Send prompts, switch model or thinking level, and abort or stop a session. |
+| **Ops Console** | Live sessions and their transcripts, grouped and searchable, with Markdown rendering. A transcript opens at its newest messages; **Load earlier messages** at the top adds older ones, and search covers what is loaded. Send prompts, switch model or thinking level, and abort or stop a session. |
 | **Browser** | The [Riftor Browser](/guides/browser/): a live mirror of the agent's headless Chromium, with interactive login and saved auth profiles. |
 | **Activity** | A searchable timeline of what happened in the engagement. Filters are kept in the URL, so you can link to a view. |
 | **Attack Surface** | The scope rules and the Asset Graph (root domains, subdomains, IPs, CIDRs, services, apps, endpoints, parameters) with coverage states `untested`, `in_progress`, `tested` and `out_of_scope`. |

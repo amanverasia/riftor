@@ -233,6 +233,13 @@ export async function startRiftorServer(
       return await httpHandler(req, clientIp);
     },
     websocket: {
+      // Takes effect for frames that ask for it when they are sent.
+      perMessageDeflate: true,
+      // Nodes relay agent output in lines of up to 4 MB, which grow when escaped.
+      maxPayloadLength: 16 * 1024 * 1024,
+      // A client that stops reading would otherwise miss events without knowing.
+      // Once closed, it reconnects and loads the current state.
+      closeOnBackpressureLimit: true,
       open(ws) {
         if (ws.data.kind === "node") return;
         const { principal, tokenKind, tokenId, expiresAt } = ws.data;
@@ -251,18 +258,15 @@ export async function startRiftorServer(
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
         const sessions = scopedEng ? stores.listSessions(scopedEng) : stores.listSessions();
-        const approvals = scopedEng
-          ? stores.listApprovals().filter((a) => a.engagementId === scopedEng)
-          : stores.listApprovals();
-
         ws.send(
           JSON.stringify(redactForViewer(principal, {
             type: "snapshot",
             engagements,
             machines: stores.listMachines(),
             sessions,
-            approvals,
+            approvals: stores.listApprovals(undefined, scopedEng),
           })),
+          true,
         );
       },
       close(ws) {

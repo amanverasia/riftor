@@ -56,6 +56,9 @@ function eventSessionId(event: ServerWsEvent): string | undefined {
 
 export type WsBroadcastListener = (event: ServerWsEvent) => void;
 
+/** Compressing a token-sized frame costs more than it saves. */
+const COMPRESS_FROM_CHARS = 1024;
+
 export class WsHub {
   private static readonly MAX_SESSION_CACHE = 2_000;
   private readonly clients = new Set<ServerWebSocket<WsClientData>>();
@@ -143,7 +146,7 @@ export class WsHub {
 
   private send(ws: ServerWebSocket<WsClientData>, frame: string): void {
     try {
-      ws.send(frame);
+      ws.send(frame, frame.length >= COMPRESS_FROM_CHARS);
     } catch {
       this.clients.delete(ws);
     }

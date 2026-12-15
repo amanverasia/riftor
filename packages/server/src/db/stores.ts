@@ -25,6 +25,7 @@ import {
   type Evidence,
   type EvidenceKind,
   type EvidenceSource,
+  type EvidenceSummary,
   type ExplorationNode,
   type ExplorationNodeKind,
   type ExplorationNodeStatus,
@@ -48,6 +49,7 @@ import {
   type SessionErrorCategory,
   type SessionMessage,
   type SessionMessageKind,
+  type SessionMessagePage,
   type SessionMessageRole,
   type SessionStatus,
 } from "@riftor/contracts";
@@ -97,6 +99,14 @@ interface EvidenceVerifyCacheEntry {
   valid: boolean;
   brokenAtId?: string;
 }
+
+/** Everything `EvidenceSummary` has. Leaves out the captured request, response and cURL command. */
+const EVIDENCE_SUMMARY_COLUMNS =
+  "id, engagement_id, finding_id, asset_id, kind, title, filename, file_path, caido_request_id, " +
+  "created_by_session_id, machine_id, source, hash_version, sha256, prev_hash, created_at";
+
+/** How many resolved approvals a list includes besides the pending ones. */
+const RESOLVED_APPROVALS_LIMIT = 100;
 
 function isUniqueConstraintError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -393,12 +403,14 @@ export class RiftorStores {
   getSnapshot(engagementId: string): EngagementSnapshot | null {
     const engagement = this.getEngagement(engagementId);
     if (!engagement) return null;
+    const { valid, brokenAtId } = this.verifyEvidenceChain(engagementId);
     return {
       engagement,
       assets: this.listAssets(engagementId),
       exploration: this.listExploration(engagementId),
       findings: this.listFindings(engagementId),
-      evidence: this.listEvidence(engagementId),
+      evidence: this.listEvidenceSummaries(engagementId),
+      evidenceChain: { valid, brokenAtId },
       methodology: this.listMethodology(engagementId),
       notes: this.listNotes(engagementId),
       orchestrationEvents: this.listOrchestrationEvents(engagementId),
@@ -852,14 +864,31 @@ export class RiftorStores {
 
   // ─── Evidence (SHA-256 hash chain) ────────────────────────────────────────
 
-  listEvidence(engagementId: string, findingId?: string): Evidence[] {
-    const rows = findingId
-      ? (this.db
-          .query("SELECT * FROM evidence WHERE engagement_id = ? AND finding_id = ? ORDER BY rowid ASC")
-          .all(engagementId, findingId) as Array<Record<string, unknown>>)
-      : (this.db
-          .query("SELECT * FROM evidence WHERE engagement_id = ? ORDER BY rowid ASC")
-          .all(engagementId) as Array<Record<string, unknown>>);
+  /** Complete receipts, for reports and archives. Anything that only lists them wants `listEvidenceSummaries`. */
+  listEvidence(engagementId: string): Evidence[] {
+    const rows = this.db
+      .query("SELECT * FROM evidence WHERE engagement_id = ? ORDER BY rowid ASC")
+      .all(engagementId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEvidence(r));
+  }
+
+  /** The named receipts with what they captured. Skips IDs the engagement doesn't have. */
+  getEvidence(engagementId: string, ids: readonly string[]): Evidence[] {
+    const rows = this.db
+      .query(
+        "SELECT * FROM evidence WHERE engagement_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC",
+      )
+      .all(engagementId, JSON.stringify(ids)) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapEvidence(r));
+  }
+
+  listEvidenceSummaries(engagementId: string, findingId?: string): EvidenceSummary[] {
+    const rows = this.db
+      .query(
+        `SELECT ${EVIDENCE_SUMMARY_COLUMNS} FROM evidence
+         WHERE engagement_id = ?1 AND (?2 IS NULL OR finding_id = ?2) ORDER BY rowid ASC`,
+      )
+      .all(engagementId, findingId ?? null) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapEvidence(r));
   }
 
@@ -881,7 +910,7 @@ export class RiftorStores {
       machineId?: string;
       source?: EvidenceSource;
     },
-  ): Evidence {
+  ): EvidenceSummary {
     if (input.findingId && !this.getFinding(input.findingId, engagementId)) {
       throw new Error(`Finding not found in engagement: ${input.findingId}`);
     }
@@ -974,7 +1003,9 @@ export class RiftorStores {
       throw err;
     }
 
-    const row = this.db.query("SELECT * FROM evidence WHERE id = ?").get(id) as Record<string, unknown>;
+    const row = this.db
+      .query(`SELECT ${EVIDENCE_SUMMARY_COLUMNS} FROM evidence WHERE id = ?`)
+      .get(id) as Record<string, unknown>;
     return this.mapEvidence(row);
   }
 
@@ -1677,11 +1708,26 @@ export class RiftorStores {
     return this.db.query("DELETE FROM sessions WHERE id = ?").run(id).changes > 0;
   }
 
+  /** A whole transcript, for archives. It can be very long: anything else wants `pageSessionMessages`. */
   listSessionMessages(sessionId: string): SessionMessage[] {
     const rows = this.db
       .query("SELECT * FROM session_messages WHERE session_id = ? ORDER BY seq ASC")
       .all(sessionId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+    return rows.map((r) => this.mapSessionMessage(r));
+  }
+
+  /** The newest messages, or the newest of those before the message with `seq` = `before`. */
+  pageSessionMessages(sessionId: string, opts: { limit: number; before?: number }): SessionMessagePage {
+    const rows = this.db
+      .query("SELECT * FROM session_messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?")
+      .all(sessionId, opts.before ?? Number.MAX_SAFE_INTEGER, opts.limit + 1) as Array<Record<string, unknown>>;
+    const hasMore = rows.length > opts.limit;
+    const messages = rows.slice(0, opts.limit).reverse().map((r) => this.mapSessionMessage(r));
+    return { messages, nextBefore: hasMore ? messages[0]!.seq : undefined };
+  }
+
+  private mapSessionMessage(r: Record<string, unknown>): SessionMessage {
+    return {
       id: String(r.id),
       sessionId: String(r.session_id),
       seq: Number(r.seq),
@@ -1693,7 +1739,7 @@ export class RiftorStores {
       toolInput: r.tool_input_json ? parseJson<Record<string, unknown>>(String(r.tool_input_json), {}) : undefined,
       isError: Number(r.is_error) === 1,
       createdAt: String(r.created_at),
-    }));
+    };
   }
 
   appendSessionMessage(input: {
@@ -1960,15 +2006,22 @@ export class RiftorStores {
 
   // ─── Approvals ────────────────────────────────────────────────────────────
 
-  listApprovals(status?: ApprovalStatus): ApprovalRequest[] {
-    const rows = status
-      ? (this.db
-          .query("SELECT * FROM approvals WHERE status = ? ORDER BY created_at DESC")
-          .all(status) as Array<Record<string, unknown>>)
-      : (this.db
-          .query("SELECT * FROM approvals ORDER BY created_at DESC LIMIT 100")
-          .all() as Array<Record<string, unknown>>);
-    return rows.map((r) => this.mapApproval(r));
+  /** Every pending approval, then the most recent resolved ones. Newest first within each. */
+  listApprovals(status?: ApprovalStatus, engagementId?: string): ApprovalRequest[] {
+    const select = (which: string, limit: number) =>
+      this.db
+        .query(
+          `SELECT * FROM approvals
+           WHERE ${which} AND (?1 IS NULL OR status = ?1) AND (?2 IS NULL OR engagement_id = ?2)
+           ORDER BY created_at DESC LIMIT ?3`,
+        )
+        .all(status ?? null, engagementId ?? null, limit) as Array<Record<string, unknown>>;
+    // An agent is waiting on each pending one, so those are never cut off.
+    const unlimited = -1;
+    return [
+      ...select("status = 'pending'", unlimited),
+      ...select("status != 'pending'", RESOLVED_APPROVALS_LIMIT),
+    ].map((r) => this.mapApproval(r));
   }
 
   getApproval(id: string): ApprovalRequest | null {

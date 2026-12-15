@@ -126,3 +126,10 @@ export interface SessionMessage {
   isError?: boolean;
   createdAt: string;
 }
+
+/** Consecutive messages of one session, oldest first. */
+export interface SessionMessagePage {
+  messages: SessionMessage[];
+  /** Pass as `before` to get the messages that come before these. Absent when there are none. */
+  nextBefore?: number;
+}

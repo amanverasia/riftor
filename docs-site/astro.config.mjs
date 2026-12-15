@@ -67,6 +67,7 @@ export default defineConfig({
             { label: 'CLI reference', slug: 'reference/cli' },
             { label: 'Access and RBAC', slug: 'reference/access-rbac' },
             { label: 'MCP server', slug: 'reference/mcp' },
+            { label: 'REST API', slug: 'reference/rest-api' },
             { label: 'Configuration files', slug: 'reference/configuration' },
             { label: 'Telemetry and opt-out', slug: 'reference/telemetry' },
             { label: 'Privacy settings API', slug: 'reference/privacy-api' },
