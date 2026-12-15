@@ -15,10 +15,7 @@ export const OpsConsole = memo(function OpsConsole({
   machines,
   sessions,
   activeSessionId,
-  messages,
-  messagesLoading,
-  messagesError,
-  onRetryMessages,
+  transcript,
   liveDeltas,
   readOnly = false,
   initialSessionFilter,
@@ -179,14 +176,11 @@ export const OpsConsole = memo(function OpsConsole({
 
       <OpsTranscriptPane
         activeSession={activeSession}
-        messages={messages}
+        transcript={transcript}
         liveDeltas={liveDeltas}
         sessionModels={sessionModels}
         sending={sending}
         errorMsg={errorMsg}
-        messagesLoading={messagesLoading}
-        messagesError={messagesError}
-        onRetryMessages={onRetryMessages}
         readOnly={readOnly}
         onSendPrompt={handleSendPrompt}
         onSwitchModel={handleSwitchModel}

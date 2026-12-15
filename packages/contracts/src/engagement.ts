@@ -158,6 +158,12 @@ export interface Evidence {
   createdAt: string;
 }
 
+/**
+ * A receipt without what it captured, as lists and live events carry it.
+ * One captured response can be megabytes, so those are fetched by ID.
+ */
+export type EvidenceSummary = Omit<Evidence, "rawRequest" | "rawResponse" | "curlCommand">;
+
 export interface MethodologyItem {
   id: string;
   engagementId: string;

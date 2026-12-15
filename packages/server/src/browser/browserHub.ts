@@ -10,7 +10,7 @@ import type {
   BrowserRuntimeStatus,
   BrowserSnapshotResult,
   BrowserStorageState,
-  Evidence,
+  EvidenceSummary,
   Machine,
   Scope,
 } from "@riftor/contracts";
@@ -490,7 +490,7 @@ export class BrowserHub {
     format?: "jpeg" | "png";
     source: "manual" | "agent";
     createdBySessionId?: string;
-  }): Promise<Evidence> {
+  }): Promise<EvidenceSummary> {
     const ctx = this.requireContextForEngagement(input.engagementId, input.contextId);
     const checkFinding = () => {
       if (!input.findingId) return;

@@ -3,7 +3,7 @@ import type {
   AgentSession,
   ApprovalRequest,
   Engagement,
-  Evidence,
+  EvidenceSummary,
   Finding,
   OrchestrationEvent,
   ServerWsEvent,
@@ -437,7 +437,7 @@ export class ActivityRecorder {
     ];
   }
 
-  private onEvidence(ev: Evidence): ActivityInput[] {
+  private onEvidence(ev: EvidenceSummary): ActivityInput[] {
     const from = this.sessionActor(ev.createdBySessionId);
     return [
       {

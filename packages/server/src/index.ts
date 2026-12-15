@@ -251,17 +251,13 @@ export async function startRiftorServer(
           ? stores.listEngagements().filter((e) => e.id === scopedEng)
           : stores.listEngagements();
         const sessions = scopedEng ? stores.listSessions(scopedEng) : stores.listSessions();
-        const approvals = scopedEng
-          ? stores.listApprovals().filter((a) => a.engagementId === scopedEng)
-          : stores.listApprovals();
-
         ws.send(
           JSON.stringify(redactForViewer(principal, {
             type: "snapshot",
             engagements,
             machines: stores.listMachines(),
             sessions,
-            approvals,
+            approvals: stores.listApprovals(undefined, scopedEng),
           })),
         );
       },

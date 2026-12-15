@@ -9,11 +9,10 @@ import type {
   BrowserRuntimeStatus,
   Engagement,
   EngagementSnapshot,
-  Evidence,
+  EvidenceSummary,
   Finding,
   Machine,
   ServerWsEvent,
-  SessionMessage,
 } from "@riftor/contracts";
 import {
   CheckSquare,
@@ -48,6 +47,7 @@ import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts"
 import { LiveDeltaStore } from "./lib/liveDeltas.ts";
 import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
 import { useLiveConnection } from "./lib/useLiveConnection.ts";
+import { useTranscript } from "./lib/useTranscript.ts";
 import { useTheme } from "./theme.ts";
 import { TelemetryNoticeBanner, useTelemetrySettings } from "./components/TelemetrySettings.tsx";
 
@@ -137,16 +137,13 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
-  const [sessionMessages, setSessionMessages] = useState<SessionMessage[]>([]);
-  const [sessionMessagesLoading, setSessionMessagesLoading] = useState(false);
-  const [sessionMessagesError, setSessionMessagesError] = useState<string | null>(null);
-  const [sessionMessagesReload, setSessionMessagesReload] = useState(0);
   // Streaming output must not be state here: every token would render the whole workspace.
   const [liveDeltas] = useState(() => new LiveDeltaStore());
   const connection = useLiveConnection({ onEvent: applyServerEvent, onReconnect: resync });
   const { markSynced } = connection;
 
   const [activeTab, setActiveTab] = useState<NavTab>(initialUrl.tab ?? "dashboard");
+  const { transcript, ...transcriptFeed } = useTranscript(activeSessionId, activeTab === "ops");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [highlightApprovalId, setHighlightApprovalId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -204,19 +201,16 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     setSnapshotLoading(true);
     setSnapshotError(null);
     try {
-      const [snapRes, evRes, brRes] = await Promise.all([
+      const [snapRes, brRes] = await Promise.all([
         apiFetch<EngagementSnapshot>(`/api/engagements/${engId}/snapshot`),
-        apiFetch<{ chainValid: boolean; brokenAtId?: string | null }>(
-          `/api/engagements/${engId}/evidence`,
-        ),
         apiFetch<{ contexts: BrowserContextSummary[] }>(`/api/engagements/${engId}/browser/contexts`).catch(
           () => ({ contexts: [] as BrowserContextSummary[] }),
         ),
       ]);
       if (activeEngagementIdRef.current === engId) {
         setSnapshot(snapRes);
-        setChainValid(evRes.chainValid);
-        setEvidenceBrokenAtId(evRes.brokenAtId ?? null);
+        setChainValid(snapRes.evidenceChain.valid);
+        setEvidenceBrokenAtId(snapRes.evidenceChain.brokenAtId ?? null);
         setBrowserContexts(brRes.contexts);
         markSynced();
       }
@@ -264,7 +258,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
   }, []);
 
   const handleBrowserEvidenceCreated = useCallback(
-    (ev: Evidence) =>
+    (ev: EvidenceSummary) =>
       updateSnapshot(ev.engagementId, (prev) => ({ ...prev, evidence: upsert(prev.evidence, ev) })),
     [updateSnapshot],
   );
@@ -309,6 +303,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
   function resync() {
     void loadInitialState();
     retrySnapshot();
+    transcriptFeed.refresh();
   }
 
   function applyServerEvent(event: ServerWsEvent) {
@@ -348,11 +343,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
         liveDeltas.append(event.sessionId, event.kind, event.delta);
         break;
       case "session.message":
-        setSessionMessages((prev) => {
-          if (prev.some((m) => m.id === event.message.id)) return prev;
-          if (activeSessionIdRef.current && event.message.sessionId !== activeSessionIdRef.current) return prev;
-          return [...prev, event.message];
-        });
+        transcriptFeed.receive(event.message);
         // The finished message replaces its own stream.
         if (event.message.role === "assistant") liveDeltas.clear(event.message.sessionId);
         break;
@@ -504,33 +495,6 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     activityFilters,
   ]);
 
-  useEffect(() => {
-    if (!activeSessionId) {
-      setSessionMessages([]);
-      setSessionMessagesError(null);
-      setSessionMessagesLoading(false);
-      return;
-    }
-    let active = true;
-    // Clear immediately so the previous session's transcript never flashes in the pane.
-    setSessionMessages([]);
-    setSessionMessagesError(null);
-    setSessionMessagesLoading(true);
-    apiFetch<{ messages: SessionMessage[] }>(`/api/sessions/${activeSessionId}/messages`)
-      .then((r) => {
-        if (active) setSessionMessages(r.messages);
-      })
-      .catch((err) => {
-        if (active) setSessionMessagesError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (active) setSessionMessagesLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeSessionId, sessionMessagesReload]);
-
   function adoptEngagement(eng: Engagement) {
     setEngagements((prev) => (prev.some((x) => x.id === eng.id) ? prev : [eng, ...prev]));
     setActiveEngagementId(eng.id);
@@ -626,7 +590,6 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     (session: AgentSession) => setSessions((prev) => prev.map((x) => (x.id === session.id ? session : x))),
     [],
   );
-  const retryMessages = useCallback(() => setSessionMessagesReload((n) => n + 1), []);
   const openEditEngagement = useCallback(() => {
     if (activeEngagement) setEngagementDialog({ kind: "edit", engagement: activeEngagement });
   }, [activeEngagement]);
@@ -1069,10 +1032,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   machines={machines}
                   sessions={sessions}
                   activeSessionId={activeSessionId}
-                  messages={sessionMessages}
-                  messagesLoading={sessionMessagesLoading}
-                  messagesError={sessionMessagesError}
-                  onRetryMessages={retryMessages}
+                  transcript={transcript}
                   liveDeltas={liveDeltas}
                   readOnly={isReadOnly}
                   initialSessionFilter={opsSessionFilter}

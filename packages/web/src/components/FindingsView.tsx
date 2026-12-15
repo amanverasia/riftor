@@ -1,5 +1,5 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
-import type { AgentSession, Asset, AuthPrincipal, Engagement, Evidence, Finding, FindingSeverity, Machine } from "@riftor/contracts";
+import type { AgentSession, Asset, AuthPrincipal, Engagement, EvidenceSummary, Finding, FindingSeverity, Machine } from "@riftor/contracts";
 import { Download, FileCheck2, GitMerge, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import type { FindingsFilter } from "../lib/attentionQueue.ts";
@@ -12,7 +12,7 @@ import { ReportPreviewModal } from "./ReportPreviewModal.tsx";
 interface Props {
   engagement: Engagement;
   findings: Finding[];
-  evidence: Evidence[];
+  evidence: EvidenceSummary[];
   /** null while the SHA-256 chain check is still pending or could not be loaded. */
   chainValid: boolean | null;
   readOnly?: boolean;
@@ -557,7 +557,13 @@ export const FindingsView = memo(function FindingsView({
               )}
 
               <FindingReviewPanel finding={selected} readOnly={readOnly} save={(change) => saveFinding(selected.id, change)} />
-              <EvidenceComparePanel key={selected.id} evidence={selectedEvidence} sessions={sessions} machines={machines} />
+              <EvidenceComparePanel
+                key={selected.id}
+                engagementId={engagement.id}
+                evidence={selectedEvidence}
+                sessions={sessions}
+                machines={machines}
+              />
             </div>
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-xs text-ink-muted">

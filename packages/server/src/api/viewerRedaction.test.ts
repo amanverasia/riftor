@@ -68,10 +68,10 @@ describe("viewer redaction at read/broadcast time (#134)", () => {
       steps: [`curl -H "Authorization: Bearer ${BEARER}" https://target.test/login`],
     }).finding;
 
-    evidence = srv.stores.addEvidence(engagement.id, {
+    const { id: evidenceId } = srv.stores.addEvidence(engagement.id, {
       findingId: finding.id,
       kind: "http_exchange",
-      title: "Login exchange fixture",
+      title: `Login exchange fixture, see ${LOCAL_PATH}`,
       rawRequest:
         `POST /login HTTP/1.1\r\nHost: target.test\r\nAuthorization: Bearer ${BEARER}\r\n` +
         `Cookie: sid=${COOKIE}\r\n\r\npassword=${PASSWORD}`,
@@ -81,6 +81,7 @@ describe("viewer redaction at read/broadcast time (#134)", () => {
       curlCommand: `curl -H "Authorization: Bearer ${BEARER}" -b "sid=${COOKIE}" https://target.test/login`,
       source: "manual",
     });
+    evidence = srv.stores.getEvidence(engagement.id, [evidenceId])[0]!;
 
     session = srv.stores.createSessionRecord({
       engagementId: engagement.id,
@@ -135,24 +136,23 @@ describe("viewer redaction at read/broadcast time (#134)", () => {
 
     const wsProjected = redactWsEventForViewer({ type: "evidence.created", evidence });
     if (wsProjected.type !== "evidence.created") throw new Error("expected evidence.created");
-    expectNoSecrets(wsProjected.evidence.curlCommand ?? "");
+    expectNoSecrets(wsProjected.evidence.title);
     expect(evidence.curlCommand).toContain(BEARER);
   });
 
   test("GET evidence, snapshot and findings are redacted for viewers, raw for operators, storage untouched", async () => {
     const storedBefore = srv.stores.listEvidence(engagement.id);
 
-    const viewerEvidenceRes = await api(`/api/engagements/${engagement.id}/evidence`, {}, viewerToken);
+    const viewerEvidenceRes = await api(`/api/engagements/${engagement.id}/evidence?ids=${evidence.id}`, {}, viewerToken);
     expect(viewerEvidenceRes.status).toBe(200);
     const viewerEvidenceText = await viewerEvidenceRes.text();
     expectNoSecrets(viewerEvidenceText);
     const viewerEvidence = JSON.parse(viewerEvidenceText) as { evidence: Evidence[]; chainValid: boolean };
     expect(viewerEvidence.chainValid).toBe(true);
-    expect(viewerEvidence.evidence.map((e) => [e.id, e.sha256, e.title])).toEqual(
-      storedBefore.map((e) => [e.id, e.sha256, e.title]),
-    );
+    expect(viewerEvidence.evidence.map((e) => [e.id, e.sha256])).toEqual(storedBefore.map((e) => [e.id, e.sha256]));
+    expect(viewerEvidence.evidence[0]!.rawRequest).toContain("[REDACTED_BEARER_");
 
-    const operatorEvidenceRes = await api(`/api/engagements/${engagement.id}/evidence`, {}, operatorToken);
+    const operatorEvidenceRes = await api(`/api/engagements/${engagement.id}/evidence?ids=${evidence.id}`, {}, operatorToken);
     const operatorEvidenceText = await operatorEvidenceRes.text();
     expect(operatorEvidenceText).toContain(BEARER);
     expect(operatorEvidenceText).toContain(COOKIE);
@@ -294,7 +294,7 @@ describe("viewer redaction at read/broadcast time (#134)", () => {
       const viewerEvidence = viewer.received.find((e) => e.type === "evidence.created");
       if (!viewerEvidence || viewerEvidence.type !== "evidence.created") throw new Error("missing viewer evidence event");
       expect(viewerEvidence.evidence.sha256).toBe(evidence.sha256);
-      expect(viewerEvidence.evidence.rawRequest).toContain("[REDACTED_BEARER_");
+      expect(viewerEvidence.evidence.title).toContain("[REDACTED_LOCAL_PATH_");
 
       const viewerDelta = viewer.received.filter((e) => e.type === "session.delta");
       expect(viewerDelta.length).toBeGreaterThan(0);
@@ -317,7 +317,7 @@ describe("viewer redaction at read/broadcast time (#134)", () => {
       expect(operatorBlob).toContain("/Users/sample-operator/fake/chrome");
       const operatorEvidence = operator.received.find((e) => e.type === "evidence.created");
       if (!operatorEvidence || operatorEvidence.type !== "evidence.created") throw new Error("missing operator evidence event");
-      expect(operatorEvidence.evidence.rawRequest).toContain(BEARER);
+      expect(operatorEvidence.evidence.title).toContain(LOCAL_PATH);
       const operatorSnap = operator.received.find((e) => e.type === "snapshot");
       if (!operatorSnap || operatorSnap.type !== "snapshot") throw new Error("missing operator snapshot event");
       expect(operatorSnap.sessions.find((s) => s.id === session.id)?.workdir).toBe(tmpDir);

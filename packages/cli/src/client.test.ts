@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   apiRequest,
+  fetchTranscript,
   friendlyConnectionError,
   normalizeBaseUrl,
   readAuthTokenFromConfig,
@@ -115,6 +116,31 @@ describe("friendlyConnectionError", () => {
 
   test("falls back to the raw detail for unknown errors", () => {
     expect(friendlyConnectionError("http://127.0.0.1:4777", new Error("boom"))).toContain("boom");
+  });
+});
+
+describe("fetchTranscript", () => {
+  test("follows the cursor and returns the whole transcript in order", async () => {
+    const requested: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        requested.push(`${url.pathname}${url.search}`);
+        const end = Number(url.searchParams.get("before") ?? 6);
+        const messages = [end - 2, end - 1].filter((seq) => seq > 0).map((seq) => ({ seq }));
+        return Response.json({ messages, nextBefore: end > 3 ? end - 2 : undefined });
+      },
+    });
+    try {
+      const conn = { baseUrl: `http://127.0.0.1:${server.port}`, token: "test-token", timeoutMs: 1000 };
+      const transcript = await fetchTranscript(conn, "ses/1");
+      expect(transcript.map((message) => message.seq)).toEqual([1, 2, 3, 4, 5]);
+      const path = "/api/sessions/ses%2F1/messages?limit=1000";
+      expect(requested).toEqual([path, `${path}&before=4`, `${path}&before=2`]);
+    } finally {
+      server.stop(true);
+    }
   });
 });
 

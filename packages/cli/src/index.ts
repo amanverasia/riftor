@@ -12,7 +12,6 @@ import type {
   MachineReadiness,
   NodeJoinTokenRecord,
   ServerWsEvent,
-  SessionMessage,
   TailscaleStatus,
   TelemetryPreview,
 } from "@riftor/contracts";
@@ -35,7 +34,7 @@ import {
   parseScopeMode,
 } from "./args.ts";
 import { BROWSER_USAGE, runBrowserCommand } from "./browser.ts";
-import { apiRequest, normalizeBaseUrl, resolveClientTarget, type ClientTarget } from "./client.ts";
+import { apiRequest, fetchTranscript, normalizeBaseUrl, resolveClientTarget, type ClientTarget } from "./client.ts";
 import { formatDoctorReport, runDoctor, summarizeDoctor } from "./doctor.ts";
 import {
   formatApprovalLine,
@@ -573,12 +572,7 @@ async function cmdAttach(args: string[], flags: Record<string, string | boolean>
   const sessionId = args[0];
   if (!sessionId) throw new Error("Usage: riftor attach <sessionId>");
   const conn = resolveClientConn(flags);
-  const { messages } = await apiRequest<{ messages: SessionMessage[] }>(
-    conn,
-    "GET",
-    `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-  );
-  for (const m of messages) {
+  for (const m of await fetchTranscript(conn, sessionId)) {
     console.log(`[${m.role}/${m.kind}] ${m.content}`);
   }
 
