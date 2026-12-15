@@ -63,6 +63,10 @@ history, release artifacts and checksums.
   contrast and theme selection. The docs theme can follow the system again.
 - The docs clarify telemetry opt-out, token lifetimes and which reports show
   evidence integrity. Pages now show the date of the last committed edit.
+- New guides explain how to [manage engagements and sessions](https://docs.riftor.dev/guides/engagements-and-sessions/)
+  and [find the cause of common problems](https://docs.riftor.dev/guides/troubleshooting/).
+  A new reference lists the [tools agents can use](https://docs.riftor.dev/reference/agent-tools/).
+- The CLI help no longer suggests that access and node tokens expire by default.
 - Security and privacy issues can be [reported privately](SECURITY.md).
 - The configuration error message now explains that replacing the master token
   does not revoke separately issued access tokens.

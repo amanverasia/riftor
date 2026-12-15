@@ -58,7 +58,7 @@ If you leave out `--in-scope`, the target itself is the only in-scope entry. `--
 
 ## 4. Launch a session
 
-In Mission Control, start a scan or a session from the engagement. A completed scan does not guarantee a written report. Check the [review state](/guides/findings-review/) before sharing any results.
+In **Ops Console**, launch a scan or start a single agent. A `quick` scan only does reconnaissance, `baseline` also tests what it finds, and `full` ends with a written report. See [Engagements and sessions](/guides/engagements-and-sessions/#a-scan). Always check the [review state](/guides/findings-review/) of findings before you share any results.
 
 Check on things from a terminal:
 

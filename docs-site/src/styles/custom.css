@@ -60,5 +60,7 @@
   font-family: 'Silkscreen', var(--sl-font-mono);
   color: var(--sl-color-accent); font-size: 1.15rem; }
 h1#_top { font-family: 'Silkscreen', var(--sl-font-mono); font-weight: 400; letter-spacing: 0; }
+/* The pixel font is wide. Keep "Troubleshooting" in one piece on phones. */
+@media (max-width: 30rem) { h1#_top { font-size: min(var(--sl-text-h1), 8.4vw); } }
 :focus-visible { outline: 3px solid var(--sl-color-accent); outline-offset: 2px; }
 .sl-markdown-content pre, .sl-markdown-content table { max-width: 100%; }

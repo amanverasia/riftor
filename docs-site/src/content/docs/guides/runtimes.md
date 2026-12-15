@@ -35,7 +35,7 @@ If the agent reports a provider error, Riftor stores it as an `error` message in
 
 The extension is a single-file, zero-dependency bundle (`riftor-extension.mjs`). It registers the `riftor_*` tools the agent uses, adds role prompts, guards every `tool_call` against [scope and danger rules](/guides/scope-and-approvals/), and auto-ticks the methodology checklist from tool results.
 
-Tools include `riftor_scope`, `riftor_asset`, `riftor_recon`, `riftor_http`, `riftor_probe`, `riftor_finding`, `riftor_evidence`, `riftor_methodology`, `riftor_payloads`, `riftor_notes`, `riftor_report`, `riftor_exploration`, `riftor_delegate`, `riftor_machines`, `riftor_sessions`, `riftor_burp` and `riftor_browser`.
+[Agent tools](/reference/agent-tools/) lists them all, with their actions and parameters.
 
 Output from `riftor_http`, `riftor_recon` and `riftor_burp`, and evidence read back with `riftor_evidence`, is wrapped in untrusted nonce delimiters so the model treats target content as data, not instructions.
 
@@ -45,7 +45,7 @@ Each session has a role: `recon`, `tester`, `analyst`, `operator`, or an orchest
 
 ## Session status
 
-A session is `starting`, `idle`, `working`, `blocked` (waiting for an approval), `stopped`, `settled`, `archived` or `error`.
+A session is `starting`, `idle`, `working`, `blocked` (waiting for an approval), `stopped`, `settled`, `archived` or `error`. See [how to stop, settle, archive and resume one](/guides/engagements-and-sessions/#finish-a-session).
 
 ## Session tokens
 

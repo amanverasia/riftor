@@ -89,11 +89,11 @@ Usage:
   riftor status [--json]
   riftor tailscale [--json]
   riftor sessions list [--json]
-  riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
+  riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours <hours>]
   riftor share list [--json]
   riftor share revoke <tokenId>
   riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node]   (or RIFTOR_NODE_TOKEN env)
-  riftor node token create <label> [--expires-hours 168]
+  riftor node token create <label> [--expires-hours <hours>]
   riftor node token list [--json]
   riftor node token revoke <tokenId>
   riftor engagements list [--json]
@@ -704,7 +704,7 @@ async function cmdTailscale(flags: Record<string, string | boolean>) {
 }
 
 const SHARE_USAGE =
-  "riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24] | riftor share list | riftor share revoke <tokenId>";
+  "riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours <hours>] | riftor share list | riftor share revoke <tokenId>";
 
 async function cmdShare(args: string[], flags: Record<string, string | boolean>) {
   const sub = args[0] || "list";
@@ -809,7 +809,7 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
     assertKnownFlags(
       flags,
       tokSub === "create" ? [...CONN_FLAGS, "expires-hours"] : tokSub === "list" ? [...CONN_FLAGS, "json"] : CONN_FLAGS,
-      "riftor node token create <label> [--expires-hours 168] | riftor node token list [--json] | riftor node token revoke <tokenId>",
+      "riftor node token create <label> [--expires-hours <hours>] | riftor node token list [--json] | riftor node token revoke <tokenId>",
     );
     const conn = resolveClientConn(flags);
     if (tokSub === "list") {
