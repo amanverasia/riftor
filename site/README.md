@@ -68,6 +68,9 @@ watch paths. The trigger lives on the `riftor-site` Worker (Settings → Build):
 | Build watch paths | `site/*`, `install.sh`, `package.json` |
 | Build variable | `NODE_VERSION=22` |
 
+Keep `packageManager` out of the root `package.json`. Cloudflare reads that file too,
+and expects the field to match the project it builds, but this site uses npm.
+
 **By hand:** `npm run deploy` (needs `wrangler login`). Only needed to redeploy
 without a commit.
 
