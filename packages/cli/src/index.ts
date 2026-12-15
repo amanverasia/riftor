@@ -3,17 +3,18 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type {
-  AccessTokenRecord,
-  AgentSession,
-  ApprovalRequest,
-  Engagement,
-  Machine,
-  MachineReadiness,
-  NodeJoinTokenRecord,
-  ServerWsEvent,
-  TailscaleStatus,
-  TelemetryPreview,
+import {
+  type AccessTokenRecord,
+  type AgentSession,
+  type ApprovalRequest,
+  type Engagement,
+  type Machine,
+  type MachineReadiness,
+  type NodeJoinTokenRecord,
+  type ServerWsEvent,
+  type TailscaleStatus,
+  type TelemetryPreview,
+  visibleText,
 } from "@riftor/contracts";
 import {
   configureTailscaleServe,
@@ -44,8 +45,9 @@ import {
   formatSessionLine,
   formatShareTokenLine,
   jsonList,
-  summarizeStatus,
+  protectTerminal,
   type StateSnapshot,
+  summarizeStatus,
 } from "./output.ts";
 import { NODE_JOIN_USAGE, resolveNodeJoinToken } from "./nodeJoin.ts";
 import { detectStandaloneInstall, formatStandaloneUpdateResult, runStandaloneUpdate } from "./selfUpdate.ts";
@@ -581,7 +583,7 @@ async function cmdAttach(args: string[], flags: Record<string, string | boolean>
   ws.onmessage = (ev) => {
     const event = JSON.parse(String(ev.data)) as ServerWsEvent;
     if (event.type === "session.delta" && event.sessionId === sessionId) {
-      process.stdout.write(event.delta);
+      process.stdout.write(visibleText(event.delta));
     } else if (event.type === "session.message" && event.message.sessionId === sessionId) {
       console.log(`\n[${event.message.role}/${event.message.kind}] ${event.message.content}`);
     } else if (event.type === "approval.created" && event.approval.sessionId === sessionId) {
@@ -897,6 +899,7 @@ async function main() {
   process.exitCode = 1;
 }
 
+protectTerminal();
 main().catch((err) => {
   console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
   process.exit(1);
