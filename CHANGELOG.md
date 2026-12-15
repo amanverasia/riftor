@@ -20,6 +20,15 @@ history, release artifacts and checksums.
   indefinitely after a rejected sign-in.
 - API JSON and report downloads opt out of caching. Unexpected HTTP 500 errors
   return a request ID instead of private exception text.
+- `GET /api/health` now checks the database and reports uptime. The new
+  `GET /api/metrics` counts requests, sessions and connections, and
+  `riftor start --log-requests` logs each request without private details. See
+  [Monitoring and logs](https://docs.riftor.dev/guides/monitoring/).
+- In release binaries, the log entry for an HTTP 500 says where it failed. The
+  locations used to be empty.
+- The CLI starts about three times as fast. Over the network, Mission Control and
+  API responses are compressed, and browsers keep files that an update didn't
+  change. The extension sent to remote nodes is a third smaller.
 - The public sites serve fonts locally and improve keyboard navigation,
   contrast and theme selection. The docs theme can follow the system again.
 - The docs clarify telemetry opt-out, token lifetimes and which reports show

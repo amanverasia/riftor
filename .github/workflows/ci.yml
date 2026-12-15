@@ -107,7 +107,19 @@ jobs:
           test -f dist/release/riftor-linux-x64/web-dist/index.html
 
       - name: Smoke test packaged binary
-        run: dist/release/riftor-linux-x64/riftor --help
+        env:
+          DO_NOT_TRACK: "1"
+        run: |
+          cd dist/release/riftor-linux-x64
+          ./riftor --help
+          RIFTOR_DATA_DIR="$(mktemp -d)" ./riftor start --port 4999 --no-open > start.log 2>&1 &
+          curl -fsS --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:4999/api/health
+          curl -fsS http://127.0.0.1:4999/ | grep 'id="root"'
+          kill %1
+          cat start.log
+          # Only a source checkout updates itself. A release binary must not take this one for its own.
+          if grep 'Checking for Riftor updates' start.log; then exit 1; fi
+          rm start.log
 
       - name: Package tarball
         run: tar -C dist/release -czf riftor-linux-x64.tar.gz riftor-linux-x64

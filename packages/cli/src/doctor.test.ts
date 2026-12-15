@@ -8,6 +8,7 @@ import {
   formatDoctorReport,
   inspectConfigFile,
   inspectDatabase,
+  inspectPort,
   inspectWebDist,
   summarizeDoctor,
   type DoctorCheck,
@@ -129,5 +130,25 @@ describe("inspectDatabase", () => {
     const evidence = checks.find((c) => c.id === "evidence");
     expect(evidence?.level).toBe("fail");
     expect(evidence?.detail).toContain("broken evidence chain");
+  });
+});
+
+test("inspectPort tells a healthy control plane, a broken one and another program apart", async () => {
+  const answer = async (response: () => Response) => {
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: response });
+    try {
+      return await inspectPort("127.0.0.1", server.port!);
+    } finally {
+      server.stop(true);
+    }
+  };
+  expect(await answer(() => Response.json({ ok: true, service: "riftor", version: "9.9.9" }))).toMatchObject({
+    level: "pass", detail: expect.stringContaining("already served by Riftor 9.9.9"),
+  });
+  expect(await answer(() => Response.json({ ok: false, service: "riftor" }, { status: 503 }))).toMatchObject({
+    level: "fail", detail: expect.stringContaining("can't read its database"),
+  });
+  expect(await answer(() => new Response("busy", { status: 503 }))).toMatchObject({
+    level: "warn", detail: expect.stringContaining("in use by another process"),
   });
 });

@@ -60,7 +60,10 @@ import { sessionFindingWriteError, sessionSubtreeIds } from "../security/session
 import { recordReportGenerated } from "../telemetry/rollup.ts";
 import { buildTelemetryPreview } from "../telemetry/sender.ts";
 import { resolveTelemetryStatus, updateTelemetrySettings } from "../telemetry/settings.ts";
+import { RIFTOR_VERSION } from "../version.ts";
+import { compressResponse } from "./compression.ts";
 import { internalError } from "./internalError.ts";
+import { RequestMetrics, routeLabel } from "./requestMetrics.ts";
 import type { WsHub } from "./wsHub.ts";
 
 export interface RouteDeps {
@@ -153,26 +156,53 @@ function serveStaticFile(webDistPath: string, url: URL): Response {
   if (!target.startsWith(root)) {
     return errJson("Forbidden", 403);
   }
+  // The build puts a content hash in these names, so one never changes. A missing
+  // one belongs to another version: the page instead of it would only break later.
+  const isHashedAsset = rel.startsWith("assets/");
   if (!existsSync(target)) {
+    if (isHashedAsset) return errJson("Not found", 404);
     target = join(root, "index.html");
   }
   if (url.searchParams.has("token")) headers.set("Cache-Control", "no-store");
   else if (target.endsWith(".html")) headers.set("Cache-Control", "no-cache");
+  else if (isHashedAsset) headers.set("Cache-Control", "public, max-age=31536000, immutable");
   return new Response(Bun.file(target), { headers });
 }
 
 export function createHttpHandler(deps: RouteDeps) {
   const { config, stores, wsHub, nodeHub, browserHub, sessionManager, orchestrator, mcpServer, caido, burp, webhookNotifier } = deps;
 
+  const startedAt = Date.now();
+  const metrics = new RequestMetrics();
+
   return async function handleRequest(req: Request, _clientIp = ""): Promise<Response> {
+    const requestId = crypto.randomUUID();
+    const started = performance.now();
+    let response: Response;
     // Cover failures before dispatch (including identity lookups) and rejected
     // promises returned by route handlers, not just exceptions in the route body.
     try {
-      const response = await dispatch(req);
-      return response.status === 500 ? internalError(req) : response;
+      response = await dispatch(req);
+      if (response.status === 500) response = internalError(req, requestId);
     } catch (error) {
-      return internalError(req, error);
+      response = internalError(req, requestId, error);
     }
+    const route = routeLabel(req.method, URL.parse(req.url)?.pathname ?? "");
+    const durationMs = performance.now() - started;
+    metrics.record(route, response.status, durationMs);
+    if (config.logRequests) {
+      console.error(JSON.stringify({
+        event: "http.request",
+        at: new Date().toISOString(),
+        requestId,
+        route,
+        status: response.status,
+        durationMs: Math.round(durationMs * 10) / 10,
+      }));
+    }
+    response.headers.set("X-Request-Id", requestId);
+    // Reading the body can still fail, for example for a file that was just deleted.
+    return await compressResponse(req, response).catch((error: unknown) => internalError(req, requestId, error));
   };
 
   async function dispatch(req: Request): Promise<Response> {
@@ -181,7 +211,15 @@ export function createHttpHandler(deps: RouteDeps) {
     const method = req.method.toUpperCase();
 
     if (path === "/api/health" && method === "GET") {
-      return json({ ok: true, service: "riftor", version: "1.11.0", bindMode: config.bindMode });
+      const ok = stores.isReadable();
+      return json({
+        ok,
+        service: "riftor",
+        version: RIFTOR_VERSION,
+        bindMode: config.bindMode,
+        database: ok ? "ok" : "unreadable",
+        uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+      }, ok ? 200 : 503);
     }
 
     const isApi = path.startsWith("/api/") || path === "/mcp";
@@ -310,6 +348,21 @@ export function createHttpHandler(deps: RouteDeps) {
             label: `Session ${sessionCtx?.sessionId}`,
             engagementId: sessionCtx?.engagementId,
           },
+        });
+      }
+
+      // ── Metrics ──
+      if (path === "/api/metrics" && method === "GET") {
+        if (!principal || principal.engagementId) {
+          return errJson("Forbidden: metrics cover the whole install and require an unscoped token", 403);
+        }
+        return json({
+          uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+          memoryBytes: process.memoryUsage.rss(),
+          liveConnections: wsHub.clientCount,
+          connectedNodes: nodeHub?.connectedCount ?? 0,
+          ...stores.countWork(),
+          http: metrics.summary(),
         });
       }
 

@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-const outdir = join(import.meta.dir, "dist");
+const outdir = process.argv[2] ?? join(import.meta.dir, "dist");
 await mkdir(outdir, { recursive: true });
 
 const result = await Bun.build({
@@ -10,7 +10,8 @@ const result = await Bun.build({
   naming: "riftor-extension.mjs",
   target: "node",
   format: "esm",
-  minify: false,
+  // Every session loads this file, and nodes receive it over the network.
+  minify: true,
   sourcemap: "none",
 });
 

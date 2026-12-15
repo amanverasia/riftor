@@ -40,7 +40,7 @@ These commands use the local data directory (`--data-dir`, then `RIFTOR_DATA_DIR
 ## `riftor start`
 
 ```text
-riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
+riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update] [--log-requests]
 ```
 
 Starts the control plane and prints the Mission Control URL with your token. The token is printed only when stdout is a terminal; when output is piped or logged, only the bare URLs print, plus a hint that the master token is stored in `<data-dir>/config.json` — paste it on the sign-in screen (or run `riftor status` after signing in) to use a detached instance.
@@ -54,6 +54,7 @@ Starts the control plane and prints the Mission Control URL with your token. The
 | `--data-dir <dir>` | Data directory. Default `~/.riftor`. |
 | `--no-open` | Do not open a browser. |
 | `--no-auto-update` | Skip the source-checkout update check and relaunch. Also disabled by `RIFTOR_AUTO_UPDATE=0`. |
+| `--log-requests` | Write one JSON line per HTTP request to stderr. See [Monitoring and logs](/guides/monitoring/#log-every-request). |
 
 On a git source checkout, `start` checks the tracked upstream before boot, fast-forwards, installs dependencies, rebuilds, and relaunches itself so the new server code runs. If an update fails after the checkout has advanced, startup exits and the next start retries the unfinished update. You can also retry with `riftor update`. A running control plane checks again every six hours and warns when a restart will apply an update; it does not hot-swap server code. Standalone installs skip this check.
 

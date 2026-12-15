@@ -27,7 +27,8 @@ For an unexpected HTTP 500, the API returns a `requestId` in the JSON body
 and the same value in the `X-Request-Id` response header. Share that ID and
 the approximate time with the administrator instead of copying the request,
 headers or response into a ticket. The server records the ID, method, status
-and available source locations without the exception message or raw request.
+and source locations without the exception message or raw request. See
+[Monitoring and logs](/guides/monitoring/#trace-one-request).
 
 ## “Riftor cannot read … config.json”
 

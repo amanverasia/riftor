@@ -50,12 +50,21 @@ const compileArgs = [
   "build",
   join(repoRoot, "packages/cli/src/index.ts"),
   "--compile",
+  "--minify",
+  // Starts about three times as fast. Bun's default format for bytecode writes this
+  // machine's paths into `import.meta.dir`, so the binary would look for its source here.
+  "--bytecode",
+  "--format=esm",
+  // Without it, errors in the server log can't say which route failed.
+  "--sourcemap",
   ...(target ? ["--target", target] : []),
   "--outfile",
   binaryPath,
 ];
 
 runOrThrow(compileArgs);
+// The binary contains the source map. This copy would only make the download bigger.
+rmSync(`${binaryPath}.map`, { force: true });
 
 const extOut = join(resolvedOut, "riftor-extension.mjs");
 const webOut = join(resolvedOut, "web-dist");

@@ -42,6 +42,8 @@ export interface RiftorConfig {
   authToken: string;
   extensionBundlePath: string;
   webDistPath: string;
+  /** Write one JSON line per HTTP request to stderr. */
+  logRequests?: boolean;
 }
 
 function ensurePrivateFile(path: string, content: string) {
@@ -203,6 +205,7 @@ export function loadConfig(
     dbPath: string;
     tailscale: boolean;
     bindMode: BindMode;
+    logRequests: boolean;
   }> = {},
 ): RiftorConfig {
   const dataDir = resolve(overrides.dataDir || process.env.RIFTOR_DATA_DIR || join(homedir(), ".riftor"));
@@ -262,6 +265,7 @@ export function loadConfig(
     authToken: token,
     extensionBundlePath,
     webDistPath,
+    logRequests: overrides.logRequests ?? /^(?:1|true)$/i.test(process.env.RIFTOR_LOG_REQUESTS ?? ""),
   };
 }
 

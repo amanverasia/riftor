@@ -141,15 +141,16 @@ export async function probeRiftorHealth(
   host: string,
   port: number,
   timeoutMs = 1500,
-): Promise<{ version?: string } | null> {
+): Promise<{ ok: boolean; version?: string } | null> {
   const urlHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   try {
     const res = await fetch(`http://${urlHost}:${port}/api/health`, {
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    // 503 is also an answer: the server runs, but can't read its database.
+    if (!res.ok && res.status !== 503) return null;
     const data = (await res.json()) as { service?: string; version?: string };
-    return data.service === "riftor" ? { version: data.version } : null;
+    return data.service === "riftor" ? { ok: res.ok, version: data.version } : null;
   } catch {
     return null;
   }
@@ -160,6 +161,15 @@ export async function inspectPort(host: string, port: number): Promise<DoctorChe
     return { id: "port", title: "port", level: "pass", detail: `${host}:${port} available` };
   }
   const health = await probeRiftorHealth(host, port);
+  if (health && !health.ok) {
+    return {
+      id: "port",
+      title: "port",
+      level: "fail",
+      detail: `Riftor is running on ${host}:${port} but can't read its database`,
+      hint: "restart it, and check the sqlite result below",
+    };
+  }
   if (health) {
     return {
       id: "port",
