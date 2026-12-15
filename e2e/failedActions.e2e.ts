@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, type Page, type Route, test, type WebSocketRoute } from "@playwright/test";
 import { startTestServer, type TestServerHandle } from "./helpers/testServer.ts";
 
@@ -144,6 +147,34 @@ test("the delete dialog stays on its engagement when the live event arrives firs
   await deletions[0]!.continue();
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
   expect(deletions).toHaveLength(1);
+});
+
+test("Caido says why it isn't connected, but only to someone who set it up", async ({ page }) => {
+  let status = 401;
+  const other = createServer((_request, response) => response.writeHead(status).end("<html>")).listen(0, "127.0.0.1");
+  await once(other, "listening");
+  try {
+    const url = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+    const firstStatus = page.waitForResponse("**/api/caido/status");
+    await open(page, "settings");
+    await firstStatus;
+    const connect = page.getByRole("button", { name: "Save & Connect" });
+    await expect(connect).toBeEnabled();
+    const problem = page.getByRole("alert");
+    await expect(problem).toHaveCount(0);
+
+    await page.getByLabel("Caido URL").fill(url);
+    await page.getByLabel(/Bearer Token/).fill("synthetic-fixture-token");
+    await connect.click();
+    await expect(problem).toHaveText("Not connected: Caido refused the token (HTTP 401)");
+    status = 200;
+    await connect.click();
+    await expect(problem).toHaveText(`Not connected: Something else than Caido answers at ${url}`);
+    await page.reload();
+    await expect(problem).toHaveText(`Not connected: Something else than Caido answers at ${url}`);
+  } finally {
+    other.close();
+  }
 });
 
 test("copying works without the clipboard API, as on a plain-HTTP Tailnet address", async ({ page }) => {

@@ -60,14 +60,15 @@ describe("connection", () => {
   });
 
   test.each([
-    ["a rejected token", () => new Response("no", { status: 401 }), "Caido GraphQL HTTP 401"],
+    ["a rejected token", () => new Response("no", { status: 401 }), "Caido refused the token (HTTP 401)"],
+    ["a server error", () => new Response("no", { status: 500 }), "Caido GraphQL HTTP 500"],
     ["an error from Caido", () => ({ errors: [{ message: "first" }, { message: "second" }] }), "first; second"],
     ["an answer without data", () => ({}), "Empty Caido GraphQL response"],
-    ["an answer that isn't JSON", () => new Response("<html>"), "Empty Caido GraphQL response"],
+    ["an answer that isn't JSON", () => new Response("<html>"), "Something else than Caido answers at http://127.0.0.1:"],
   ])("explains %s instead of throwing, without repeating the token", async (_, answer, message) => {
     const status = await caido(answer).client.getStatus();
     expect(status).toMatchObject({ configured: true, connected: false });
-    expect(status.error).toMatch(message);
+    expect(status.error).toContain(message);
     expect(JSON.stringify(status)).not.toContain("caido-fixture-token");
   });
 

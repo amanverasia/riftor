@@ -27,9 +27,13 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
   /** The request clicked last. Slower answers for earlier clicks must not replace it. */
   const wantedRequestId = useRef<string | null>(null);
 
-  async function showStatus(next: CaidoStatus) {
+  /** Without `expected`, Caido may just not be in use, which is no reason for an error. */
+  async function showStatus(next: CaidoStatus, expected: boolean) {
     setStatus(next);
-    if (!next.connected) return;
+    if (!next.connected) {
+      if (expected && next.error) throw new Error(next.error);
+      return;
+    }
     const list = await apiFetch<{ requests: CaidoRequestSummary[] }>("/api/caido/requests?limit=30");
     setRequests(list.requests);
   }
@@ -38,7 +42,7 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
     void connecting.run(async () => {
       const current = await apiFetch<CaidoStatus>("/api/caido/status");
       if (current.url) setUrlInput(current.url);
-      await showStatus(current);
+      await showStatus(current, current.configured);
     });
   }, []);
 
@@ -50,7 +54,7 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
         body: JSON.stringify({ url: urlInput, ...(tokenInput ? { token: tokenInput } : {}) }),
       });
       setTokenInput("");
-      await showStatus(res.status);
+      await showStatus(res.status, true);
     });
   }
 
@@ -138,7 +142,7 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
         </button>
       </form>
       )}
-      <ActionError prefix="Could not reach Caido" message={connecting.error} />
+      <ActionError prefix="Not connected" message={connecting.error} />
 
       <div className="grid gap-4 lg:grid-cols-5">
         <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface lg:col-span-2">
