@@ -1,3 +1,9 @@
+/** The files in `routes/`. A test fails if one is missing here. */
+const ROUTE_FILES = [
+  "access", "agent", "assets", "browser", "context", "engagements", "findings", "integrations", "machines", "sessions", "settings", "workspace",
+];
+const KNOWN_FRAME_RE = new RegExp(`[\\\\/](routes\\.ts|index\\.ts|routes[\\\\/](?:${ROUTE_FILES.join("|")})\\.ts):(\\d{1,7}):(\\d{1,7})\\)?$`);
+
 // Exception text, function names and paths can all carry private data. Retain
 // only line/column references in known entry points, never the raw stack.
 function sourceLocations(error: unknown): string[] {
@@ -6,8 +12,8 @@ function sourceLocations(error: unknown): string[] {
     const locations: string[] = [];
     for (const frame of error.stack.split("\n").slice(1, 25)) {
       if (!frame.trimStart().startsWith("at ")) continue;
-      const match = /[\\/](routes\.ts|index\.ts):(\d{1,7}):(\d{1,7})\)?$/.exec(frame);
-      if (match) locations.push(`${match[1]}:${match[2]}:${match[3]}`);
+      const match = KNOWN_FRAME_RE.exec(frame);
+      if (match) locations.push(`${match[1]!.replace("\\", "/")}:${match[2]}:${match[3]}`);
       if (locations.length === 5) break;
     }
     return locations;
