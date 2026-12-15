@@ -1,23 +1,20 @@
 import {
   type DeletedFinding,
-  type EvidenceKind,
-  type EvidenceSource,
-  type FindingConfidence,
-  type FindingReviewState,
-  type FindingSeverity,
-  type FindingStatus,
+  EVIDENCE_KINDS,
+  EVIDENCE_SOURCES,
+  FINDING_REVIEW_STATES,
   omitUndefined,
 } from "@riftor/contracts";
 import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../../db/findingDedup.ts";
 import { sessionFindingWriteError } from "../../security/sessionAuthority.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import { FINDING_FIELDS } from "../recordFields.ts";
+import { oneOf, readBody, required, requiredText, text } from "../requestBody.ts";
 import type { EngagementRouteContext } from "./context.ts";
 
-function isFindingReviewState(value: unknown): value is FindingReviewState {
-  return value === "needs_review" || value === "approved" ||
-    value === "rejected" || value === "needs_more_evidence";
-}
+/** A person's decision about a finding. Who made it and when is never taken from the request. */
+const REVIEW_FIELDS = { reviewState: oneOf(FINDING_REVIEW_STATES), reviewRationale: text };
 
 /** Findings and evidence of one engagement. */
 export async function findingRoutes(ctx: EngagementRouteContext): Promise<Response | null> {
@@ -28,41 +25,16 @@ export async function findingRoutes(ctx: EngagementRouteContext): Promise<Respon
   }
 
   if (sub === "findings" && method === "POST") {
-    const body = await readJsonBody<{
-      title?: string;
-      severity?: FindingSeverity;
-      confidence?: FindingConfidence;
-      status?: FindingStatus;
-      description?: string;
-      endpoint?: string;
-      steps?: string[];
-      impact?: string;
-      remediation?: string;
-      cvss?: string;
-      cwe?: string;
-      references?: string[];
-      tags?: string[];
-      assetIds?: string[];
-      evidenceIds?: string[];
-      reviewState?: FindingReviewState;
-      reviewRationale?: string;
-      reviewedBy?: string;
-      reviewedAt?: string;
-      createdBySessionId?: string;
-    }>(req);
-    if (!body.title) return errJson("title is required");
-    const createdBySessionId = sessionCtx?.sessionId ?? body.createdBySessionId;
+    const { reviewState, reviewRationale, ...findingInput } = await readBody(req, {
+      ...FINDING_FIELDS,
+      ...REVIEW_FIELDS,
+      title: requiredText,
+      createdBySessionId: text,
+    });
+    const createdBySessionId = sessionCtx?.sessionId ?? findingInput.createdBySessionId;
     const isAgentCreated = Boolean(sessionCtx || createdBySessionId);
-    if (!isAgentCreated && body.reviewState !== undefined && !isFindingReviewState(body.reviewState)) {
-      return errJson("Invalid reviewState");
-    }
-    const { reviewState, reviewRationale, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingInput } = body;
-    if (!isAgentCreated && reviewRationale !== undefined && typeof reviewRationale !== "string") {
-      return errJson("reviewRationale must be a string");
-    }
     const res = stores.addFinding(engId, {
       ...findingInput,
-      title: body.title,
       createdBySessionId,
       reviewState: isAgentCreated ? "needs_review" : reviewState ?? "approved",
       ...(isAgentCreated
@@ -84,10 +56,7 @@ export async function findingRoutes(ctx: EngagementRouteContext): Promise<Respon
       return errJson("Forbidden: operator or admin token required to merge findings", 403);
     }
     const canonicalId = decodeURIComponent(findingMergeMatch[1]!);
-    const body = await readJsonBody<{ duplicateId?: unknown }>(req);
-    if (typeof body.duplicateId !== "string" || !body.duplicateId.trim()) {
-      return errJson("duplicateId is required", 400);
-    }
+    const body = await readBody(req, { duplicateId: requiredText });
     try {
       const { canonical, duplicate } = mergeDuplicateFinding(
         stores,
@@ -111,18 +80,11 @@ export async function findingRoutes(ctx: EngagementRouteContext): Promise<Respon
   if (findingIdMatch) {
     const fId = decodeURIComponent(findingIdMatch[1]!);
     if (method === "PATCH") {
-      const body = await readJsonBody<Record<string, unknown>>(req);
-      if (sessionCtx && (body.reviewState !== undefined || body.reviewRationale !== undefined)) {
+      const { reviewState, reviewRationale, ...findingPatch } = await readBody(req, { ...FINDING_FIELDS, ...REVIEW_FIELDS });
+      const reviewRequested = reviewState !== undefined || reviewRationale !== undefined;
+      if (sessionCtx && reviewRequested) {
         return errJson("Forbidden: session tokens cannot make human review decisions", 403);
       }
-      const { reviewState, reviewRationale, reviewedBy: _reviewedBy, reviewedAt: _reviewedAt, ...findingPatch } = body;
-      if (reviewState !== undefined && !isFindingReviewState(reviewState)) {
-        return errJson("Invalid reviewState");
-      }
-      if (reviewRationale !== undefined && typeof reviewRationale !== "string") {
-        return errJson("reviewRationale must be a string");
-      }
-      const reviewRequested = reviewState !== undefined || reviewRationale !== undefined;
       const current = stores.getFinding(fId, engId);
       if (!current) return errJson("Finding not found", 404);
       if (sessionCtx) {
@@ -185,26 +147,22 @@ export async function findingRoutes(ctx: EngagementRouteContext): Promise<Respon
   }
 
   if (sub === "evidence" && method === "POST") {
-    const body = await readJsonBody<{
-      findingId?: string;
-      assetId?: string;
-      kind?: EvidenceKind;
-      title?: string;
-      filename?: string;
-      filePath?: string;
-      caidoRequestId?: string;
-      rawRequest?: string;
-      rawResponse?: string;
-      curlCommand?: string;
-      content?: string;
-      createdBySessionId?: string;
-      machineId?: string;
-      source?: EvidenceSource;
-    }>(req);
-    if (!body.title || !body.kind) return errJson("kind and title are required");
-    if (body.source !== undefined && !["caido", "http", "agent", "manual"].includes(body.source)) {
-      return errJson("Invalid evidence source");
-    }
+    const body = await readBody(req, {
+      kind: required(oneOf(EVIDENCE_KINDS)),
+      title: requiredText,
+      findingId: text,
+      assetId: text,
+      filename: text,
+      filePath: text,
+      caidoRequestId: text,
+      rawRequest: text,
+      rawResponse: text,
+      curlCommand: text,
+      content: text,
+      createdBySessionId: text,
+      machineId: text,
+      source: oneOf(EVIDENCE_SOURCES),
+    });
     if (body.findingId) {
       const finding = stores.getFinding(body.findingId, engId);
       if (!finding) return errJson("Finding not found in this engagement", 404);
@@ -218,8 +176,6 @@ export async function findingRoutes(ctx: EngagementRouteContext): Promise<Respon
     }
     const evidence = stores.addEvidence(engId, {
       ...body,
-      kind: body.kind,
-      title: body.title,
       createdBySessionId: sessionCtx?.sessionId ?? body.createdBySessionId,
       machineId: sessionCtx?.machineId ?? body.machineId,
       // Agents cannot label their own receipts as human or proxy captures.

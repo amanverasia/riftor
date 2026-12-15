@@ -3,7 +3,8 @@ import { burpToolRequiresDestination, inspectBurpCallArguments } from "../../bur
 import { buildCurlFromCaido } from "../../caido/caidoClient.ts";
 import { saveSecrets } from "../../config.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import { object, readBody, requiredText, text } from "../requestBody.ts";
 import type { RouteContext } from "./context.ts";
 
 function extractHostForScope(target: string): string {
@@ -40,17 +41,9 @@ export async function integrationRoutes(ctx: RouteContext): Promise<Response | n
     if (principal?.role === "viewer") {
       return errJson("Forbidden: viewer token is read-only", 403);
     }
-    const body = await readJsonBody<{ name?: string; arguments?: Record<string, unknown>; engagementId?: string }>(req);
-    if (!body.name) return errJson("name is required");
-    if (
-      body.arguments !== undefined &&
-      (!body.arguments || typeof body.arguments !== "object" || Array.isArray(body.arguments))
-    ) {
-      return errJson("arguments must be a JSON object");
-    }
+    const body = await readBody(req, { name: requiredText, arguments: object, engagementId: text });
     const args = body.arguments ?? {};
-    const requestedEngId =
-      typeof body.engagementId === "string" && body.engagementId.trim() ? body.engagementId.trim() : undefined;
+    const requestedEngId = body.engagementId?.trim() || undefined;
     const pinnedEngagementId = sessionCtx?.engagementId || principal?.engagementId;
     if (pinnedEngagementId && requestedEngId && requestedEngId !== pinnedEngagementId) {
       return errJson("Forbidden: token restricted to another engagement", 403);
@@ -92,7 +85,7 @@ export async function integrationRoutes(ctx: RouteContext): Promise<Response | n
     return json(await caido.getStatus());
   }
   if (path === "/api/caido/config" && method === "PUT") {
-    const body = await readJsonBody<{ url?: string; token?: string }>(req);
+    const body = await readBody(req, { url: text, token: text });
     const updated = saveSecrets(config.dataDir, {
       ...(body.url !== undefined ? { caidoUrl: body.url } : {}),
       ...(body.token !== undefined ? { caidoToken: body.token } : {}),
@@ -122,8 +115,7 @@ export async function integrationRoutes(ctx: RouteContext): Promise<Response | n
       return json(redactForViewer(principal, { request: detail, curl: buildCurlFromCaido(detail) }));
     }
     if (sub === "attach" && method === "POST") {
-      const body = await readJsonBody<{ engagementId?: string; findingId?: string; title?: string }>(req);
-      if (!body.engagementId) return errJson("engagementId required");
+      const body = await readBody(req, { engagementId: requiredText, findingId: text, title: text });
       const scopedEng = sessionCtx?.engagementId ?? principal?.engagementId;
       if (scopedEng && body.engagementId !== scopedEng) {
         return errJson("Forbidden: token restricted to another engagement", 403);

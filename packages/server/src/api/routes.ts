@@ -10,6 +10,7 @@ import { RIFTOR_VERSION } from "../version.ts";
 import { compressResponse } from "./compression.ts";
 import { errJson, json } from "./http.ts";
 import { internalError } from "./internalError.ts";
+import { InvalidBodyError } from "./requestBody.ts";
 import { RequestMetrics, routeLabel } from "./requestMetrics.ts";
 import { accessRoutes } from "./routes/access.ts";
 import { agentRoutes } from "./routes/agent.ts";
@@ -262,6 +263,9 @@ export function createHttpHandler(deps: RouteDeps) {
 
       return errJson(`Not found: ${method} ${path}`, 404);
     } catch (err) {
+      if (err instanceof InvalidBodyError) {
+        return errJson(err.message, 400);
+      }
       if (err instanceof OrchestrationInputError) {
         return errJson(err.message, err.statusCode);
       }

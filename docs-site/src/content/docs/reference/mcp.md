@@ -24,7 +24,7 @@ curl -s http://127.0.0.1:4777/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-Tool failures come back as a normal result with `isError: true` and the message in `content`.
+Tool failures come back as a normal result with `isError: true` and the message in `content`. A wrong argument is named there, and nothing is saved.
 
 ## Tools
 
@@ -44,7 +44,7 @@ Tool failures come back as a normal result with `isError: true` and the message 
 | `riftor_list_machines` | none | List machines and capabilities. |
 | `riftor_delegate` | `engagementId`, `role`, `task` | Start a session on a machine. Optional `machineId` and `title`. |
 
-Evidence `kind` is one of `http_exchange`, `command_output`, `caido_request`, `poc_script`, `screenshot` or `file`.
+`tools/list` has the allowed values of every `kind`, `severity`, `role` and `reviewState`.
 
 ## MCP tools versus agent tools
 

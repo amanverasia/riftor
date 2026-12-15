@@ -1,11 +1,17 @@
 import {
+  AGENT_ROLES,
+  ASSET_KINDS,
   evaluateScopeHost,
-  type AssetKind,
+  EVIDENCE_KINDS,
   type EvidenceKind,
+  FINDING_REVIEW_STATES,
+  FINDING_SEVERITIES,
   type FindingReviewState,
   type FindingSeverity,
   type Scope,
 } from "@riftor/contracts";
+import { assetItems, FINDING_FIELDS } from "../api/recordFields.ts";
+import { fields, oneOf, required, requiredText, text } from "../api/requestBody.ts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import type { SessionManager } from "../runtime/sessionManager.ts";
@@ -77,7 +83,7 @@ const MCP_TOOLS: McpToolDef[] = [
           items: {
             type: "object",
             properties: {
-              kind: { type: "string" },
+              kind: { type: "string", enum: ASSET_KINDS },
               value: { type: "string" },
               parentValue: { type: "string" },
             },
@@ -96,7 +102,7 @@ const MCP_TOOLS: McpToolDef[] = [
       properties: {
         engagementId: { type: "string" },
         title: { type: "string" },
-        severity: { type: "string" },
+        severity: { type: "string", enum: FINDING_SEVERITIES },
         description: { type: "string" },
         endpoint: { type: "string" },
         impact: { type: "string" },
@@ -112,8 +118,8 @@ const MCP_TOOLS: McpToolDef[] = [
       type: "object",
       properties: {
         engagementId: { type: "string" },
-        reviewState: { type: "string", enum: ["needs_review", "approved", "rejected", "needs_more_evidence"] },
-        severity: { type: "string", enum: ["critical", "high", "medium", "low", "info"] },
+        reviewState: { type: "string", enum: FINDING_REVIEW_STATES },
+        severity: { type: "string", enum: FINDING_SEVERITIES },
       },
       required: ["engagementId"],
     },
@@ -151,7 +157,7 @@ const MCP_TOOLS: McpToolDef[] = [
       type: "object",
       properties: {
         engagementId: { type: "string" },
-        kind: { type: "string", enum: ["http_exchange", "command_output", "caido_request", "poc_script", "screenshot", "file"] },
+        kind: { type: "string", enum: EVIDENCE_KINDS },
         title: { type: "string" },
         findingId: { type: "string" },
         rawRequest: { type: "string" },
@@ -211,7 +217,7 @@ const MCP_TOOLS: McpToolDef[] = [
       type: "object",
       properties: {
         engagementId: { type: "string" },
-        role: { type: "string" },
+        role: { type: "string", enum: AGENT_ROLES },
         task: { type: "string" },
         machineId: { type: "string" },
         title: { type: "string" },
@@ -316,11 +322,8 @@ export class RiftorMcpServer {
 
     if (name === "riftor_asset_bulk_add") {
       const engId = resolveEngagementId(args, boundEngagementId);
-      const items = (Array.isArray(args.items) ? args.items : []) as Array<{
-        kind: AssetKind;
-        value: string;
-        parentValue?: string;
-      }>;
+      if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
+      const { items } = fields({ items: required(assetItems) })(args, "");
       const res = this.stores.bulkAddAssets(engId, items);
       for (const a of res.assets) {
         this.wsHub.broadcast({ type: "asset.upserted", asset: a });
@@ -331,13 +334,11 @@ export class RiftorMcpServer {
     if (name === "riftor_finding_add") {
       const engId = resolveEngagementId(args, boundEngagementId);
       if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
+      const { title, severity, description, endpoint, impact, remediation } = FINDING_FIELDS;
+      const input = fields({ title, severity, description, endpoint, impact, remediation })(args, "");
       const res = this.stores.addFinding(engId, {
-        title: String(args.title || "Untitled Finding"),
-        severity: (args.severity as FindingSeverity) ?? "info",
-        description: args.description ? String(args.description) : undefined,
-        endpoint: args.endpoint ? String(args.endpoint) : undefined,
-        impact: args.impact ? String(args.impact) : undefined,
-        remediation: args.remediation ? String(args.remediation) : undefined,
+        ...input,
+        title: input.title || "Untitled Finding",
         reviewState: "needs_review",
       });
       this.wsHub.broadcast({ type: "finding.upserted", finding: res.finding });
@@ -386,18 +387,8 @@ export class RiftorMcpServer {
     if (name === "riftor_evidence_add") {
       const engId = resolveEngagementId(args, boundEngagementId);
       if (!this.stores.getEngagement(engId)) throw new Error("Engagement not found");
-      const allowedKinds = new Set<EvidenceKind>([
-        "http_exchange",
-        "command_output",
-        "caido_request",
-        "poc_script",
-        "screenshot",
-        "file",
-      ]);
-      const rawKind = String(args.kind || "command_output") as EvidenceKind;
-      const kind: EvidenceKind = allowedKinds.has(rawKind) ? rawKind : "command_output";
       const evidence = this.stores.addEvidence(engId, {
-        kind,
+        kind: EVIDENCE_KINDS.includes(args.kind as EvidenceKind) ? (args.kind as EvidenceKind) : "command_output",
         title: String(args.title || "MCP Evidence"),
         findingId: args.findingId ? String(args.findingId) : undefined,
         rawRequest: args.rawRequest ? String(args.rawRequest) : undefined,
@@ -472,13 +463,14 @@ export class RiftorMcpServer {
     }
 
     if (name === "riftor_delegate") {
-      const session = await this.sessionManager.createSession({
-        engagementId: resolveEngagementId(args, boundEngagementId),
-        role: (args.role as "operator" | "planner" | "recon" | "tester" | "analyst") ?? "recon",
-        machineId: args.machineId ? String(args.machineId) : undefined,
-        title: args.title ? String(args.title) : undefined,
-        initialPrompt: String(args.task),
-      });
+      const engagementId = resolveEngagementId(args, boundEngagementId);
+      const { task, role = "recon", ...input } = fields({
+        task: requiredText,
+        role: oneOf(AGENT_ROLES),
+        machineId: text,
+        title: text,
+      })(args, "");
+      const session = await this.sessionManager.createSession({ ...input, engagementId, role, initialPrompt: task });
       return JSON.stringify(session);
     }
 

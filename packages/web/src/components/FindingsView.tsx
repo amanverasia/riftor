@@ -1,12 +1,22 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
-import type { AgentSession, Asset, AuthPrincipal, Engagement, EvidenceSummary, Finding, FindingSeverity, Machine } from "@riftor/contracts";
+import {
+  type AgentSession,
+  type Asset,
+  type AuthPrincipal,
+  type Engagement,
+  type EvidenceSummary,
+  type Finding,
+  FINDING_STATUSES,
+  type FindingSeverity,
+  type Machine,
+} from "@riftor/contracts";
 import { Download, FileCheck2, GitMerge, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import type { FindingsFilter } from "../lib/attentionQueue.ts";
 import { AddFindingModal } from "./AddFindingModal.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { EvidenceComparePanel } from "./EvidenceComparePanel.tsx";
-import { FINDING_STATUSES, FindingReviewPanel, REVIEW_LABELS } from "./FindingReviewPanel.tsx";
+import { FindingReviewPanel, REVIEW_LABELS } from "./FindingReviewPanel.tsx";
 import { ReportPreviewModal } from "./ReportPreviewModal.tsx";
 
 interface Props {

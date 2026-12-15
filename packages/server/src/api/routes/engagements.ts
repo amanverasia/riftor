@@ -1,11 +1,13 @@
 import {
   ACTIVITY_TYPES,
   type ActivityType,
+  ENGAGEMENT_STATUSES,
   evaluateScopeHost,
-  type NoiseProfile,
+  NOISE_PROFILES,
   omitUndefined,
-  type ProviderKind,
+  PROVIDER_KINDS,
   type Scope,
+  SCOPE_MODES,
   validateScopeEntries,
 } from "@riftor/contracts";
 import { exportEngagementArchive, importEngagementArchive } from "../../db/archive.ts";
@@ -15,11 +17,34 @@ import { generateReport, type ReportFormat, type ReviewFilter } from "../../secu
 import { redactForViewer } from "../../security/viewerRedaction.ts";
 import { recordReportGenerated } from "../../telemetry/rollup.ts";
 import { resolveTelemetryStatus } from "../../telemetry/settings.ts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import {
+  fields,
+  flag,
+  list,
+  number,
+  oneOf,
+  orNull,
+  readBody,
+  readJson,
+  required,
+  requiredText,
+  text,
+} from "../requestBody.ts";
 import { assetRoutes } from "./assets.ts";
 import { engagementBrowserRoutes } from "./browser.ts";
 import type { EngagementRouteContext, RouteContext } from "./context.ts";
 import { findingRoutes } from "./findings.ts";
+
+const SCOPE_FIELDS = {
+  target: text,
+  platform: text,
+  bountyRange: text,
+  inScope: list(text),
+  outOfScope: list(text),
+  mode: oneOf(SCOPE_MODES),
+  notes: text,
+};
 
 /** The engagement list, and everything below one engagement. */
 export async function engagementRoutes(ctx: RouteContext): Promise<Response | null> {
@@ -41,7 +66,7 @@ export async function engagementRoutes(ctx: RouteContext): Promise<Response | nu
     if (!principal || principal.engagementId || (principal.role !== "admin" && principal.role !== "operator")) {
       return errJson("Forbidden: unscoped operator or admin required to import engagement", 403);
     }
-    const body = await readJsonBody<unknown>(req);
+    const body = await readJson(req);
     try {
       const result = importEngagementArchive(stores, body);
       wsHub.broadcast({ type: "engagement.updated", engagement: result.engagement });
@@ -51,14 +76,13 @@ export async function engagementRoutes(ctx: RouteContext): Promise<Response | nu
     }
   }
   if (path === "/api/engagements" && method === "POST") {
-    const body = await readJsonBody<{
-      name?: string;
-      workdir?: string;
-      scope?: Partial<Scope>;
-      noiseProfile?: NoiseProfile;
-      budgetUsd?: number;
-    }>(req);
-    if (!body.name) return errJson("name is required");
+    const body = await readBody(req, {
+      name: requiredText,
+      workdir: text,
+      scope: fields(SCOPE_FIELDS),
+      noiseProfile: oneOf(NOISE_PROFILES),
+      budgetUsd: number,
+    });
     const scope = omitUndefined<Scope>({
       target: body.scope?.target || body.name,
       platform: body.scope?.platform,
@@ -107,13 +131,20 @@ async function engagementDetailRoutes(ctx: EngagementRouteContext): Promise<Resp
     if (sessionCtx) {
       return errJson("Forbidden: session tokens cannot modify engagement settings", 403);
     }
-    const body = await readJsonBody<{
-      name?: string;
-      noiseProfile?: NoiseProfile;
-      budgetUsd?: number | null;
-      status?: "active" | "paused" | "archived";
-      scope?: Scope;
-    }>(req);
+    const body = await readBody(req, {
+      name: text,
+      noiseProfile: oneOf(NOISE_PROFILES),
+      budgetUsd: orNull(number),
+      status: oneOf(ENGAGEMENT_STATUSES),
+      // Replaces the whole scope, so a forgotten rule or mode must not go unnoticed.
+      scope: fields({
+        ...SCOPE_FIELDS,
+        target: requiredText,
+        inScope: required(SCOPE_FIELDS.inScope),
+        outOfScope: required(SCOPE_FIELDS.outOfScope),
+        mode: required(SCOPE_FIELDS.mode),
+      }),
+    });
     if (body.scope) {
       const scopeWarnings = validateScopeEntries(body.scope);
       if (scopeWarnings.length) {
@@ -156,13 +187,8 @@ async function engagementDetailRoutes(ctx: EngagementRouteContext): Promise<Resp
     if (sessionCtx) {
       return errJson("Forbidden: session tokens cannot modify engagement scope", 403);
     }
-    const body = await readJsonBody<Partial<Scope>>(req);
-    const nextScope: Scope = {
-      ...eng.scope,
-      ...body,
-      inScope: body.inScope ?? eng.scope.inScope,
-      outOfScope: body.outOfScope ?? eng.scope.outOfScope,
-    };
+    const body = await readBody(req, SCOPE_FIELDS);
+    const nextScope: Scope = { ...eng.scope, ...body };
     const scopeWarnings = validateScopeEntries(nextScope);
     if (scopeWarnings.length) {
       return errJson(`Invalid scope: ${scopeWarnings.map((w) => w.message).join("; ")}`, 400);
@@ -174,8 +200,7 @@ async function engagementDetailRoutes(ctx: EngagementRouteContext): Promise<Resp
   }
 
   if (sub === "scope/check" && method === "POST") {
-    const body = await readJsonBody<{ host?: string }>(req);
-    if (!body.host) return errJson("host is required");
+    const body = await readBody(req, { host: requiredText });
     return json(evaluateScopeHost(body.host, eng.scope));
   }
 
@@ -213,8 +238,7 @@ async function engagementDetailRoutes(ctx: EngagementRouteContext): Promise<Resp
   }
 
   if (sub === "methodology/toggle" && method === "POST") {
-    const body = await readJsonBody<{ item?: string; checked?: boolean; notes?: string }>(req);
-    if (!body.item) return errJson("item is required");
+    const body = await readBody(req, { item: requiredText, checked: flag, notes: text });
     const item = stores.toggleMethodology(engId, body.item, body.checked, body.notes);
     if (!item) return errJson(`Methodology item not found: ${body.item}`, 404);
     wsHub.broadcast({ type: "methodology.updated", item });
@@ -226,8 +250,7 @@ async function engagementDetailRoutes(ctx: EngagementRouteContext): Promise<Resp
   }
 
   if (sub === "notes" && method === "POST") {
-    const body = await readJsonBody<{ text?: string; author?: string }>(req);
-    if (!body.text) return errJson("text is required");
+    const body = await readBody(req, { text: requiredText, author: text });
     // Session tokens always author as themselves so authorship can't be forged (#137).
     const note = stores.addNote(
       engId, body.text, sessionCtx?.sessionId ?? (body.author || "operator"), sessionCtx?.sessionId,
@@ -312,16 +335,16 @@ async function engagementDetailRoutes(ctx: EngagementRouteContext): Promise<Resp
     if (sessionCtx) {
       return errJson("Forbidden: session tokens cannot start scans", 403);
     }
-    const body = await readJsonBody<{
-      target?: string;
-      scanType?: "quick" | "baseline" | "full";
-      goal?: string;
-      autonomous?: boolean;
-      machineId?: string;
-      provider?: ProviderKind;
-      model?: string;
-      customInstructions?: string;
-    }>(req);
+    const body = await readBody(req, {
+      target: text,
+      scanType: oneOf(["quick", "baseline", "full"]),
+      goal: text,
+      autonomous: flag,
+      machineId: text,
+      provider: oneOf(PROVIDER_KINDS),
+      model: text,
+      customInstructions: text,
+    });
     if (body.autonomous && body.goal) {
       const res = await orchestrator.startAutonomousGoal({
         engagementId: engId,
@@ -349,27 +372,25 @@ async function engagementDetailRoutes(ctx: EngagementRouteContext): Promise<Resp
     if (sessionCtx) {
       return errJson("Forbidden: session tokens cannot start orchestrators", 403);
     }
-    const body = await readJsonBody<{
-      role?: "orchestrator" | "red_teamer" | "report_maker" | "planner";
-      target?: string;
-      goal?: string;
-      title?: string;
-      parentSessionId?: string;
-      machineId?: string;
-      provider?: ProviderKind;
-      model?: string;
-    }>(req);
+    const body = await readBody(req, {
+      role: oneOf(["orchestrator", "red_teamer", "report_maker", "planner"]),
+      target: text,
+      goal: text,
+      title: text,
+      parentSessionId: text,
+      machineId: text,
+      provider: oneOf(PROVIDER_KINDS),
+      model: text,
+    });
     if (body.parentSessionId) {
       const parent = stores.getSession(body.parentSessionId);
       if (!parent || parent.engagementId !== engId) {
         return errJson("parentSessionId must be an existing session in the same engagement", 400);
       }
     }
-    const allowed = new Set(["orchestrator", "red_teamer", "report_maker", "planner"]);
-    const role = body.role && allowed.has(body.role) ? body.role : "orchestrator";
     const res = await orchestrator.startOrchestratorTeam({
       engagementId: engId,
-      role,
+      role: body.role ?? "orchestrator",
       target: body.target,
       goal: body.goal,
       title: body.title,

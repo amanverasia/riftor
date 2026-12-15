@@ -29,6 +29,11 @@ history, release artifacts and checksums.
   `GET /api/engagements/<id>/evidence?ids=<id>` or the new `riftor_evidence_get`
   tool. `GET /api/sessions/<id>/messages` returns one page and a `nextBefore`
   cursor. See the new [REST API reference](https://docs.riftor.dev/reference/rest-api/).
+- **API and MCP change:** a field of the wrong type, an unknown value or broken JSON
+  is now refused with a message that names the field. Some were accepted before:
+  `"approved": "false"` as text approved a request, and `"mode": "Strict"` turned
+  strict scope off.
+- Reports work again for findings that were saved with text in place of a list.
 - A pending approval no longer drops out of Mission Control after 100 newer ones.
 - Saving evidence or a large batch of assets no longer fails now and then in big
   databases. Two ids could be the same, so new ones are four digits longer.

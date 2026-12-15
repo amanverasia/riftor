@@ -1,4 +1,4 @@
-import type { Loose, Machine, MachineKind, ProviderKind, SessionProviderBinary } from "@riftor/contracts";
+import type { Loose, Machine, ProviderKind, SessionProviderBinary } from "@riftor/contracts";
 import { classifySessionError } from "../../runtime/errorClassifier.ts";
 import {
   assessMachineReadiness,
@@ -8,7 +8,8 @@ import {
 } from "../../runtime/readiness.ts";
 import { probeLocalMachine, probeSshMachine } from "../../runtime/sshTransport.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import { flag, oneOf, port, readBody, requiredText, text } from "../requestBody.ts";
 import type { RouteContext } from "./context.ts";
 
 /** Machines, their probes and their models. */
@@ -19,23 +20,16 @@ export async function machineRoutes(ctx: RouteContext): Promise<Response | null>
     return json(redactForViewer(principal, { machines: stores.listMachines() }));
   }
   if (path === "/api/machines" && method === "POST") {
-    const body = await readJsonBody<{
-      name?: string;
-      kind?: MachineKind;
-      sshTarget?: string;
-      sshPort?: number;
-      sshIdentityFile?: string;
-      remoteWorkdir?: string;
-    }>(req);
-    if (typeof body.name !== "string" || !body.name.trim()) return errJson("name is required");
-    const machine = stores.addMachine({
-      name: body.name,
-      kind: body.kind ?? "ssh",
-      sshTarget: body.sshTarget,
-      sshPort: body.sshPort,
-      sshIdentityFile: body.sshIdentityFile,
-      remoteWorkdir: body.remoteWorkdir,
+    const body = await readBody(req, {
+      name: requiredText,
+      // The local machine always exists, and nodes add themselves when they join.
+      kind: oneOf(["ssh"]),
+      sshTarget: text,
+      sshPort: port,
+      sshIdentityFile: text,
+      remoteWorkdir: text,
     });
+    const machine = stores.addMachine({ ...body, kind: "ssh" });
     wsHub.broadcast({ type: "machine.updated", machine });
     return json({ machine }, 201);
   }
@@ -81,7 +75,7 @@ export async function machineRoutes(ctx: RouteContext): Promise<Response | null>
     }
 
     if (sub === "readiness" && method === "POST") {
-      const body = await readJsonBody<{ checkAuth?: boolean; refresh?: boolean }>(req);
+      const body = await readBody(req, { checkAuth: flag, refresh: flag });
       const probed = await runProbe();
       const authChecks: Partial<Record<SessionProviderBinary, ProviderModelCheck>> = {};
       if (probed.online && body.checkAuth !== false) {

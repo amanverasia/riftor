@@ -1,6 +1,7 @@
 import { parseScopeText } from "../../security/scopeParser.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import { readBody, readJson, text } from "../requestBody.ts";
 import type { RouteContext } from "./context.ts";
 
 /** Workspace state, scope text parsing, metrics and the global MCP endpoint. */
@@ -22,7 +23,7 @@ export async function workspaceRoutes(ctx: RouteContext): Promise<Response | nul
   }
 
   if (path === "/mcp" && method === "POST") {
-    const body = await readJsonBody(req);
+    const body = await readJson(req);
     // Defense in depth: an engagement-scoped principal is pinned to its engagement
     // inside every MCP tool, even though /mcp is already operator-only above.
     const rpcRes = await mcpServer.handleJsonRpc(body, { engagementId: principal?.engagementId });
@@ -45,8 +46,8 @@ export async function workspaceRoutes(ctx: RouteContext): Promise<Response | nul
   }
 
   if (path === "/api/scope/parse" && method === "POST") {
-    const body = await readJsonBody<{ text?: string }>(req);
-    return json(parseScopeText(String(body.text ?? "")));
+    const body = await readBody(req, { text });
+    return json(parseScopeText(body.text ?? ""));
   }
 
   return null;

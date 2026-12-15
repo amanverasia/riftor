@@ -18,7 +18,7 @@ import { omitUndefined } from "@riftor/contracts";
 import { computeEvidenceSha256 } from "./evidenceChain.ts";
 import { newId } from "./ids.ts";
 import type { RiftorStores } from "./stores.ts";
-import { parseJson, slugify } from "./util.ts";
+import { parseJson, slugify, stringList } from "./util.ts";
 import { scaffoldEngagementWorkdir } from "./workdir.ts";
 
 export interface EngagementArchive {
@@ -407,7 +407,7 @@ export function importEngagementArchive(
         a.normalizedValue,
         mapId(assetMap, a.parentAssetId) ?? null,
         a.coverageStatus,
-        JSON.stringify(a.tags ?? []),
+        JSON.stringify(stringList(a.tags)),
         JSON.stringify(a.metadata ?? {}),
         mapId(sessionMap, a.discoveredBySessionId) ?? null,
         a.machineId ?? null,
@@ -430,7 +430,7 @@ export function importEngagementArchive(
         e.status,
         mapId(expMap, e.parentId) ?? null,
         mapId(sessionMap, e.assignedSessionId) ?? null,
-        JSON.stringify((e.anchorAssetIds ?? []).map((id) => mapId(assetMap, id)!)),
+        JSON.stringify(stringList(e.anchorAssetIds).map((id) => mapId(assetMap, id)!)),
         e.createdAt,
         e.updatedAt,
       );
@@ -451,15 +451,15 @@ export function importEngagementArchive(
         f.status,
         f.description ?? "",
         f.endpoint ?? null,
-        JSON.stringify(f.steps ?? []),
+        JSON.stringify(stringList(f.steps)),
         f.impact ?? "",
         f.remediation ?? null,
         f.cvss ?? null,
         f.cwe ?? null,
-        JSON.stringify(f.references ?? []),
-        JSON.stringify(f.tags ?? []),
-        JSON.stringify((f.assetIds ?? []).map((id) => mapId(assetMap, id)!)),
-        JSON.stringify((f.evidenceIds ?? []).map((id) => mapId(evidenceMap, id)!)),
+        JSON.stringify(stringList(f.references)),
+        JSON.stringify(stringList(f.tags)),
+        JSON.stringify(stringList(f.assetIds).map((id) => mapId(assetMap, id)!)),
+        JSON.stringify(stringList(f.evidenceIds).map((id) => mapId(evidenceMap, id)!)),
         f.reviewState ?? "needs_review",
         f.reviewRationale ?? null,
         f.reviewedBy ?? null,
