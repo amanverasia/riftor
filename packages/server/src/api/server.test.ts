@@ -886,7 +886,8 @@ describe("Riftor P0 Fixes & Tailscale Multi-User Access", () => {
       method: "POST",
       body: JSON.stringify({ parentSessionId: analyst.id }),
     });
-    expect(cycleReject.status).toBe(500);
+    expect(cycleReject.status).toBe(400);
+    expect(await cycleReject.json()).toEqual({ error: "Cannot create reporting cycle" });
 
     const archiveRes = await apiWithToken(`/api/agent/sessions/${analyst.id}/archive`, srv.config.authToken, {
       method: "POST",

@@ -36,6 +36,9 @@ riftor machines probe <machineId> --refresh
 | Message | Cause and fix |
 | --- | --- |
 | `No agent runtime installed` | Neither `omp` nor `pi` is on the `PATH` of that machine. Install one of them, then probe again. |
+| `Executable not found in $PATH`, `no such file or directory` | The agent isn't installed on that machine, or the user who runs Riftor there can't find it. Install it, or correct the `PATH`, then probe again. |
+| `Remote node "…" is offline` | The control plane has no connection to that machine. See [A node doesn't connect](#a-node-doesnt-connect). |
+| `Machine not found` | The machine was removed, so its sessions can't continue. Start a new session on another machine. |
 | `… has no working model credentials` | The agent is installed but not signed in. Run `omp` or `pi` on that machine and use `/login`, or set a provider API key where the agent runs. |
 | `… credentials have expired`, `Provider authentication failed` | Sign in again in the same way, probe with `--refresh`, then select **Resume** in the session. |
 | `Engagement budget exceeded` | The session waits for your decision. See [Budgets](/guides/budgets/). |

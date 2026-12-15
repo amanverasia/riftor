@@ -5,7 +5,7 @@ import {
   FINDING_REVIEW_STATES,
   omitUndefined,
 } from "@riftor/contracts";
-import { findCandidateDuplicates, FindingMergeError, mergeDuplicateFinding } from "../../db/findingDedup.ts";
+import { findCandidateDuplicates, mergeDuplicateFinding } from "../../db/findingDedup.ts";
 import { sessionFindingWriteError } from "../../security/sessionAuthority.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
 import { errJson, json } from "../http.ts";
@@ -57,23 +57,16 @@ export async function findingRoutes(ctx: EngagementRouteContext): Promise<Respon
     }
     const canonicalId = decodeURIComponent(findingMergeMatch[1]!);
     const body = await readBody(req, { duplicateId: requiredText });
-    try {
-      const { canonical, duplicate } = mergeDuplicateFinding(
-        stores,
-        engId,
-        canonicalId,
-        body.duplicateId.trim(),
-        principal.label,
-      );
-      wsHub.broadcast({ type: "finding.upserted", finding: canonical });
-      wsHub.broadcast({ type: "finding.upserted", finding: duplicate });
-      return json({ canonical, duplicate });
-    } catch (err) {
-      if (err instanceof FindingMergeError) {
-        return errJson(err.message, err.statusCode);
-      }
-      throw err;
-    }
+    const { canonical, duplicate } = mergeDuplicateFinding(
+      stores,
+      engId,
+      canonicalId,
+      body.duplicateId.trim(),
+      principal.label,
+    );
+    wsHub.broadcast({ type: "finding.upserted", finding: canonical });
+    wsHub.broadcast({ type: "finding.upserted", finding: duplicate });
+    return json({ canonical, duplicate });
   }
 
   const findingIdMatch = sub.match(/^findings\/([^/]+)$/);

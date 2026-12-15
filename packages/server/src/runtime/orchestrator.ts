@@ -9,37 +9,32 @@ import {
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { ExpectedError, notFound } from "../expectedError.ts";
 import type { CreateSessionInput, SessionManager } from "./sessionManager.ts";
 
 const promptControlCharacters = /[\p{Cc}\u2028\u2029]/u;
 
-export class OrchestrationInputError extends Error {
-  constructor(message: string, readonly statusCode: 400 | 403) {
-    super(message);
-  }
-}
-
 function scopedTarget(target: unknown, scope: Scope): string {
   if (typeof target !== "string" || promptControlCharacters.test(target)) {
-    throw new OrchestrationInputError("Target must be a string without control characters or line breaks", 400);
+    throw new ExpectedError("Target must be a string without control characters or line breaks", 400);
   }
   const host = normalizeHost(target).replace(/^\*\./, "");
   const verdict = evaluateScopeHost(host, scope);
   if (verdict.verdict === "out_of_scope") {
-    throw new OrchestrationInputError(verdict.message, 403);
+    throw new ExpectedError(verdict.message, 403);
   }
   if (!isPlausibleHost(host) && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host)) {
-    throw new OrchestrationInputError("Target must identify a valid host", 400);
+    throw new ExpectedError("Target must identify a valid host", 400);
   }
   if (verdict.verdict === "unlisted" && scope.mode === "strict") {
-    throw new OrchestrationInputError(verdict.message, 403);
+    throw new ExpectedError(verdict.message, 403);
   }
   return host;
 }
 
 function cleanGoal(goal: unknown): string {
   if (typeof goal !== "string") {
-    throw new OrchestrationInputError("Goal must be a string", 400);
+    throw new ExpectedError("Goal must be a string", 400);
   }
   return goal.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim().slice(0, 2_000).trimEnd();
 }
@@ -81,7 +76,7 @@ export class EngagementOrchestrator {
     const local = machines.find((m) => m.kind === "local");
     if (local) return local.id;
     if (machines[0]) return machines[0].id;
-    throw new Error("No machines available");
+    throw new ExpectedError("No machines available", 409);
   }
 
   async startScanPipeline(input: Loose<{
@@ -94,7 +89,7 @@ export class EngagementOrchestrator {
     customInstructions?: string;
   }>): Promise<{ goalId: string; reconSession: AgentSession }> {
     const engagement = this.stores.getEngagement(input.engagementId);
-    if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
+    if (!engagement) throw notFound("Engagement", input.engagementId);
 
     const cleanTarget = scopedTarget(input.target, engagement.scope);
     const quotedTarget = JSON.stringify(cleanTarget);
@@ -242,12 +237,12 @@ export class EngagementOrchestrator {
     model?: string;
   }>): Promise<{ goalId: string; plannerSession: AgentSession }> {
     const engagement = this.stores.getEngagement(input.engagementId);
-    if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
+    if (!engagement) throw notFound("Engagement", input.engagementId);
 
     scopedTarget(engagement.scope.target, engagement.scope);
     if (input.target !== undefined) scopedTarget(input.target, engagement.scope);
     const mission = cleanGoal(input.goal);
-    if (!mission) throw new OrchestrationInputError("Goal must contain text", 400);
+    if (!mission) throw new ExpectedError("Goal must contain text", 400);
 
     const goalNode = this.stores.addExplorationNode(engagement.id, {
       kind: "goal",
@@ -291,7 +286,7 @@ export class EngagementOrchestrator {
     model?: string;
   }>): Promise<{ goalId: string; session: AgentSession }> {
     const engagement = this.stores.getEngagement(input.engagementId);
-    if (!engagement) throw new Error(`Engagement not found: ${input.engagementId}`);
+    if (!engagement) throw notFound("Engagement", input.engagementId);
 
     const cleanTarget = scopedTarget(engagement.scope.target, engagement.scope);
     if (input.target !== undefined) scopedTarget(input.target, engagement.scope);

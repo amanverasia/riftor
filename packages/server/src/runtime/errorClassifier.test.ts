@@ -34,6 +34,7 @@ describe("classifySessionError", () => {
   test("classifies machine offline and node connectivity failures accurately", () => {
     const offlineMessages = [
       'Remote node "mch_kali" is offline',
+      'Remote node "oauth-401" is offline',
       "Remote node offline",
       'Remote node "mch_kali" disconnected',
       "Node RPC timeout after 15000ms (mch_kali)",

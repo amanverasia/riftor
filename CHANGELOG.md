@@ -34,6 +34,11 @@ history, release artifacts and checksums.
   `"approved": "false"` as text approved a request, and `"mode": "Strict"` turned
   strict scope off.
 - Reports work again for findings that were saved with text in place of a list.
+- A session no longer starts or resumes on the local machine when its own machine was
+  removed. It now says that the machine wasn't found.
+- Failures such as an agent that isn't installed, a node that is offline or a session
+  that isn't running no longer count as server errors. They have the HTTP status `502`,
+  `503` or `409` instead of `500`.
 - A pending approval no longer drops out of Mission Control after 100 newer ones.
 - Saving evidence or a large batch of assets no longer fails now and then in big
   databases. Two ids could be the same, so new ones are four digits longer.
