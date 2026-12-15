@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Scope } from "@riftor/contracts";
 import { openDatabase } from "./database.ts";
 import {
   exportEngagementArchive,
@@ -134,46 +135,26 @@ describe("archive import security (#136)", () => {
     }
   });
 
-  test("throws on an unknown evidence reference when remapping and rolls back", () => {
+  test("throws on a message of an unknown session when remapping and rolls back", () => {
     const dst = fixture();
     try {
       importEngagementArchive(dst.stores, baseArchive());
       expect(dst.stores.listEngagements()).toHaveLength(1);
 
       const archive = baseArchive();
-      archive.findings = [
-        {
-          id: "fnd_abcd1234",
-          engagementId: "eng_abcd1234",
-          number: 1,
-          title: "Dangling finding",
-          severity: "high",
-          confidence: "high",
-          status: "open",
-          description: "",
-          steps: [],
-          impact: "",
-          references: [],
-          tags: [],
-          assetIds: [],
-          evidenceIds: ["ev_missing1"],
-          createdAt: TS,
-          updatedAt: TS,
-        },
-      ];
+      archive.sessionMessages[0]!.sessionId = "ses_missing1";
 
-      expect(() => importEngagementArchive(dst.stores, archive)).toThrow(/unknown reference "ev_missing1"/);
+      expect(() => importEngagementArchive(dst.stores, archive)).toThrow(/message of unknown session "ses_missing1"/);
       // Nothing from the failed remapped import survived: no new engagement,
       // and the original engagement/session are untouched.
       expect(dst.stores.listEngagements()).toHaveLength(1);
       expect(dst.stores.listSessions("eng_abcd1234")).toHaveLength(1);
-      expect(dst.stores.listFindings("eng_abcd1234")).toHaveLength(0);
     } finally {
       dst.cleanup();
     }
   });
 
-  test("throws on unknown activity targets, and drops approval targets not in the archive", () => {
+  test("throws on unknown kinds of activity targets, and drops approval targets not in the archive", () => {
     const dst = fixture();
     try {
       const bad = baseArchive();
@@ -184,13 +165,13 @@ describe("archive import security (#136)", () => {
           type: "session.started",
           actor: "Fixture",
           actorKind: "session",
-          targetId: "ses_missing1",
-          targetKind: "session",
+          targetId: "ses_abcd1234",
+          targetKind: "mystery" as never,
           summary: "Started",
           createdAt: TS,
         },
       ];
-      expect(() => importEngagementArchive(dst.stores, bad)).toThrow(/unknown reference "ses_missing1"/);
+      expect(() => importEngagementArchive(dst.stores, bad)).toThrow(/unknown activity target reference "ses_abcd1234"/);
       expect(dst.stores.getEngagement("eng_abcd1234")).toBeNull();
 
       const withApproval = baseArchive();
@@ -296,36 +277,69 @@ describe("archive import security (#136)", () => {
     }
   });
 
-  test("rejects dangling references even when nothing is remapped", () => {
+  test("throws on a message of an unknown session even when nothing is remapped", () => {
     const dst = fixture();
     try {
       const archive = baseArchive();
-      archive.findings = [
-        {
-          id: "fnd_abcd1234",
-          engagementId: "eng_abcd1234",
-          number: 1,
-          title: "Dangling asset",
-          severity: "high",
-          confidence: "high",
-          status: "open",
-          description: "",
-          steps: [],
-          impact: "",
-          references: [],
-          tags: [],
-          assetIds: ["ast_missing1"],
-          evidenceIds: [],
-          createdAt: TS,
-          updatedAt: TS,
-        },
-      ];
+      archive.sessionMessages[0]!.sessionId = "ses_missing1";
 
-      expect(() => importEngagementArchive(dst.stores, archive)).toThrow(/unknown reference "ast_missing1"/);
+      expect(() => importEngagementArchive(dst.stores, archive)).toThrow(/message of unknown session "ses_missing1"/);
       // The failed non-remapped import must not leave the engagement or its anchor.
       expect(dst.stores.getEngagement(archive.engagement.id)).toBeNull();
       expect(dst.stores.getEvidenceAnchor(archive.engagement.id)).toBeNull();
     } finally {
+      dst.cleanup();
+    }
+  });
+
+  test("a reference never points to a record of another engagement on the target", () => {
+    const src = fixture();
+    const dst = fixture();
+    try {
+      const scope: Scope = { target: "fixture.test", inScope: [], outOfScope: [], mode: "strict" };
+      const session = (stores: RiftorStores, engagementId: string) => stores.createSessionRecord({
+        engagementId, machineId: "mch_local", provider: "omp", role: "recon", title: "Recon", workdir: "/tmp",
+      }).id;
+      const other = dst.stores.createEngagement({ name: "Other", scope }).id;
+      const theirs = {
+        session: session(dst.stores, other),
+        asset: dst.stores.bulkAddAssets(other, [{ kind: "ip", value: "192.0.2.7" }]).assets[0]!.id,
+        goal: dst.stores.addExplorationNode(other, { kind: "goal", title: "Goal" }).id,
+        finding: dst.stores.addFinding(other, { title: "Private" }).finding.id,
+        receipt: dst.stores.addEvidence(other, { kind: "file", title: "Private" }).id,
+      };
+
+      // Names every one of them, wherever a record can refer to another.
+      const id = src.stores.createEngagement({ name: "Crafted", scope }).id;
+      const own = session(src.stores, id);
+      src.stores.updateSessionState(own, { parentSessionId: theirs.session });
+      src.stores.bulkAddAssets(id, [{ kind: "ip", value: "192.0.2.1", discoveredBySessionId: theirs.session }]);
+      src.stores.addExplorationNode(id, {
+        kind: "fact", title: "Fact", parentId: theirs.goal, assignedSessionId: theirs.session, anchorAssetIds: [theirs.asset],
+      });
+      src.stores.addFinding(id, {
+        title: "Finding", createdBySessionId: theirs.session, assetIds: [theirs.asset], evidenceIds: [theirs.receipt],
+      });
+      src.stores.addEvidence(id, { kind: "file", title: "Receipt", createdBySessionId: theirs.session });
+      src.stores.addOrchestrationEvent({ engagementId: id, kind: "delegate", fromSessionId: theirs.session, label: "From theirs" });
+      src.stores.addOrchestrationEvent({ engagementId: id, kind: "delegate", fromSessionId: own, toSessionId: theirs.session, label: "To theirs" });
+      src.stores.appendActivity({
+        engagementId: id, type: "finding.created", actor: "Agent", actorKind: "session", sessionId: theirs.session,
+        targetId: theirs.finding, targetKind: "finding", summary: "Created",
+      });
+      const archive = exportEngagementArchive(src.stores, id);
+      for (const foreign of Object.values(theirs)) expect(JSON.stringify(archive)).toContain(foreign);
+
+      // The receipt's hash covers its reference, so it can only be dropped from a copy with new hashes.
+      const imported = importEngagementArchive(dst.stores, archive);
+      expect(imported).toMatchObject({ remapped: true, chainValid: true });
+      const copy = exportEngagementArchive(dst.stores, imported.engagement.id);
+      for (const foreign of Object.values(theirs)) expect(JSON.stringify(copy)).not.toContain(foreign);
+      expect([copy.findings.length, copy.evidence.length, copy.exploration.length, copy.assets.length]).toEqual([1, 1, 1, 1]);
+      expect(copy.orchestrationEvents.map((event) => event.label)).toEqual(["To theirs"]);
+      expect(copy.activityEvents[0]).not.toHaveProperty("targetKind");
+    } finally {
+      src.cleanup();
       dst.cleanup();
     }
   });

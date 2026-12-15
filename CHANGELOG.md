@@ -33,6 +33,9 @@ history, release artifacts and checksums.
   is now refused with a message that names the field. Some were accepted before:
   `"approved": "false"` as text approved a request, and `"mode": "Strict"` turned
   strict scope off.
+- An engagement can be imported again if a session or finding was deleted before the
+  export. Such archives were rejected with `unknown reference`. Archives made with
+  earlier versions work too.
 - Reports work again for findings that were saved with text in place of a list.
 - A session no longer starts or resumes on the local machine when its own machine was
   removed. It now says that the machine wasn't found.
