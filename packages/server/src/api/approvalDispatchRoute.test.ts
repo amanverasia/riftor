@@ -7,7 +7,6 @@ import type { ServerWebSocket } from "bun";
 import type { ServerWsData } from "./wsHub.ts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
 import type { NodeHub } from "../runtime/nodeHub.ts";
-import type { PiRpcClient } from "../runtime/piRpcClient.ts";
 
 const REMOTE_CAPS: MachineCapabilities = {
   hostname: "kali-route-test",
@@ -201,10 +200,9 @@ describe("POST /api/approvals/:id/resolve dispatch failure responses", () => {
     await waitForCondition(() => srv.stores.listApprovals("pending").some((a) => a.sessionId === ses.id));
     const apr = srv.stores.listApprovals("pending").find((a) => a.sessionId === ses.id)!;
 
-    const internals = srv.sessionManager as unknown as {
-      runtimes: Map<string, { piClient?: PiRpcClient }>;
-    };
-    internals.runtimes.get(ses.id)?.piClient?.stop();
+    // Only the connection, because an approval is closed as soon as the process itself ends.
+    const internals = srv.sessionManager as unknown as { runtimes: Map<string, { piClient: { closed: boolean } }> };
+    internals.runtimes.get(ses.id)!.piClient.closed = true;
 
     const failRes = await resolveRoute(apr.id, { approved: true, allowHostForEngagement: true });
     expect(failRes.status).toBe(409);
