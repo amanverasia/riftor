@@ -61,10 +61,12 @@ Riftor stores two structures in SQLite:
 
 The orchestrator uses both:
 
-- **Pipeline scans** (`quick`, `baseline`, `full`) spawn a `recon` session, chain a `tester` when recon goes idle, then an `analyst` that deduplicates findings and writes reports. If an upstream phase ends in error, the downstream phases do not run and the goal is marked `blocked`.
+- **Pipelines** have different stopping points. A completed pipeline does not necessarily include an analysis phase or produce a report. If an upstream phase ends in error, the downstream phases do not run and the goal is marked `blocked`.
 - **Autonomous goal loop.** A `planner` session reads both graphs, creates `intent` nodes and delegates parallel workers with `riftor_delegate` until the goal is proven.
 
 ## Trust boundaries and guardrails
+
+The [security model](/concepts/security-model/) explains what these controls protect and where their guarantees end.
 
 1. **Scope matching.** Boundary-anchored, with exclusions evaluated first. See [Scope and approvals](/guides/scope-and-approvals/).
 2. **Approval bridge.** When the extension finds an out-of-scope host, an unlisted host in strict mode or a dangerous command in a shell, Caido or probe call, it asks for confirmation (the network tools refuse such hosts outright). The session manager intercepts the request, marks the session `blocked`, stores an approval and broadcasts it. Resolving it allows once, allows the host for the engagement, or denies.

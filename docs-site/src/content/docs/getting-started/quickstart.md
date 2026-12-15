@@ -58,7 +58,7 @@ If you leave out `--in-scope`, the target itself is the only in-scope entry. `--
 
 ## 4. Launch a session
 
-In Mission Control, start a scan or a session from the engagement. A scan pipeline starts a recon session. `quick` stops there; `baseline` and `full` then chain a tester session and an analyst session that deduplicates findings and writes reports. You can also start an autonomous goal loop, where a planner session delegates parallel workers.
+In Mission Control, start a scan or a session from the engagement. A completed scan does not guarantee a written report. Check the [review state](/guides/findings-review/) before sharing any results.
 
 Check on things from a terminal:
 

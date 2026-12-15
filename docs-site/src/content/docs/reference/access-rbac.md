@@ -5,6 +5,11 @@ description: The master token, access tokens with admin, operator and viewer rol
 
 Every API, WebSocket and MCP request needs a token, except `GET /api/health` and the static Web UI files. REST routes (`/api/*`, `/mcp`) accept the token **only** as an `Authorization: Bearer <token>` header — `?token=` query parameters are rejected there so tokens stay out of logs and browser history. For WebSocket upgrades the web UI still uses `?token=` (browsers cannot set an `Authorization` header on a WebSocket handshake), a `#token=` link can sign the web UI in, and node daemons should send the join token in the handshake `Authorization` header (the legacy `?token=` form is still accepted on `/ws/node` so older deployed daemons keep connecting). Requests with no valid token get `401`.
 
+The web UI asks for confirmation before a link replaces a different stored token.
+Cancelling keeps the previous identity. In either case the UI removes the token
+from the URL while retaining other navigation parameters. For access errors,
+see [Access and privacy troubleshooting](/guides/access-troubleshooting/).
+
 ## Token types
 
 | Token | Created by | Power |

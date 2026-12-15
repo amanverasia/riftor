@@ -6,6 +6,8 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 
 **Full documentation: [https://docs.riftor.dev](https://docs.riftor.dev)**
 
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Report a security issue privately](SECURITY.md)
+
 ---
 
 ## Core Capabilities
@@ -41,7 +43,7 @@ Local URL: http://127.0.0.1:4777/#token=<operator-token>
 
 When stdout is not a TTY (piped, logged, CI, tmux capture, detached), the token is **not** printed. You get bare URLs plus a hint pointing at `~/.riftor/config.json`; open Mission Control and paste the token on the sign-in screen, or run `riftor status` after signing in. On a git source checkout `riftor start` first checks the tracked upstream, applies any update, rebuilds, and relaunches before boot; pass `--no-auto-update` or set `RIFTOR_AUTO_UPDATE=0` to opt out.
 
-The Web UI strips the `#token=` fragment immediately via `history.replaceState` after saving it locally.
+The Web UI strips the token from the address bar while preserving other navigation parameters. If the link contains a different token from the one already saved in this browser, it asks before replacing it. Cancelling keeps the current token and still removes the token from the URL.
 
 ### Standalone Install (macOS & Linux)
 
@@ -79,7 +81,7 @@ bun run riftor share revoke <tok_id>
 bun run riftor tailscale
 ```
 
-Online Tailscale peers also appear inside the **Machines** tab with one-click `+ Add SSH` worker prefill.
+Online Tailscale peers appear in **Node Fleet**.
 
 ---
 
@@ -127,16 +129,19 @@ Telemetry is on by default. Turn it off via `riftor telemetry off`, in **Setting
 
 ## CLI Reference
 
+This is a summary. The [full CLI reference](https://docs.riftor.dev/reference/cli/) also covers `doctor`, `browser`, `sessions` and command-specific flags. Access and node tokens have no automatic expiry unless one is explicitly set.
+
 ```text
 riftor start [--port 4777] [--host 127.0.0.1] [--tailscale] [--serve] [--data-dir ~/.riftor] [--no-open] [--no-auto-update]
 riftor update [--check] [--no-build] [--dir <path>]
+riftor telemetry [status | on | off | preview] [--data-dir <dir>] [--json]
 riftor status
 riftor tailscale
-riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours 24]
+riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours <hours>]
 riftor share list
 riftor share revoke <tokenId>
 riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node]   (or RIFTOR_NODE_TOKEN env)
-riftor node token create <label> [--expires-hours 168]
+riftor node token create <label> [--expires-hours <hours>]
 riftor node token list
 riftor node token revoke <tokenId>
 riftor engagements list
@@ -149,7 +154,6 @@ riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] 
 riftor machines probe <machineId> [--no-auth] [--refresh] [--json]
 riftor attach <sessionId>
 riftor approvals [approve <id> | deny <id>]
-riftor telemetry [status|on|off|preview] [--json]
 ```
 
 ---

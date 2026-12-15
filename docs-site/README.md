@@ -19,6 +19,9 @@ npm run build    # writes dist/ and fails on broken internal links
 ```
 
 Pages are Markdown in `src/content/docs/`. The sidebar is defined in `astro.config.mjs`.
+Pages track `main`. Starlight uses each page's most recent Git commit for its
+last-updated date, so use a full checkout when validating dates. The Project
+sidebar links to the changelog and tagged releases.
 Do not name test files `*.test.ts` or `*.test.js` here, because the root `bun test` would pick them up.
 
 ## Static assets and appearance

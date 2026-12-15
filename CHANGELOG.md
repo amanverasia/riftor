@@ -1,0 +1,25 @@
+# Changelog
+
+This page highlights changes that affect users and contributors. See
+[GitHub Releases](https://github.com/amanverasia/riftor/releases) for the full
+history, release artifacts and checksums.
+
+## Unreleased
+
+- The public sites serve fonts locally and improve keyboard navigation,
+  contrast and theme selection. The docs theme can follow the system again.
+- The docs clarify telemetry opt-out, token lifetimes and which reports show
+  evidence integrity. Pages now show the date of the last committed edit.
+- Security and privacy issues can be [reported privately](SECURITY.md).
+- The configuration error message now explains that replacing the master token
+  does not revoke separately issued access tokens.
+- The workspace typecheck includes repository scripts and Playwright tests.
+  The site workflows check Astro pages before building.
+- `bun run test` isolates test files and cleans up temporary files after the run.
+  CI now runs the suite on macOS as well as Linux.
+
+## [1.11.0](https://github.com/amanverasia/riftor/releases/tag/v1.11.0) — 2026-12-09
+
+See the [release notes](https://github.com/amanverasia/riftor/releases/tag/v1.11.0)
+for the changes shipped in this version. The entries above describe work on
+`main` since that tag.

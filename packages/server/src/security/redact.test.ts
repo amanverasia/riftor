@@ -1,9 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { startRiftorServer } from "../index.ts";
 import { SAMPLE_JWT, seedSampleEngagement } from "../db/sampleEngagement.ts";
+import { tempDirectory } from "../test/tempDirectory.ts";
 import { ReportRedactor } from "./redact.ts";
 
 test("redacts supported credential classes, quoted cURL flags, and operator paths", () => {
@@ -229,9 +227,9 @@ test("keeps one placeholder per known secret across fields and does not mutate t
 });
 
 test("redacts by default on all formats, enforces the viewer opt-out rule, and preserves stored evidence", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "riftor-redaction-http-"));
+  using directory = tempDirectory("redaction-http");
   const authToken = "local-test-fixture-admin-token";
-  const server = await startRiftorServer({ dataDir, host: "127.0.0.1", port: 0, authToken });
+  const server = await startRiftorServer({ dataDir: directory.path, host: "127.0.0.1", port: 0, authToken });
   try {
     const sample = seedSampleEngagement(server.stores);
     const viewer = server.stores.createAccessToken({ label: "Fixture viewer", role: "viewer" });
