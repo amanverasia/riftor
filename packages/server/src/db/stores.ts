@@ -83,6 +83,28 @@ export interface EvidenceChainAnchor {
   updatedAt: string;
 }
 
+interface EvidenceVerifyCacheEntry {
+  dataVersion: number;
+  inserts: number;
+  mutations: number;
+  anchorTip: string | null;
+  anchorCount: number | null;
+  count: number;
+  lastRowid: number;
+  lastSha256: string;
+  lastId?: string;
+  prefixValid: boolean;
+  valid: boolean;
+  brokenAtId?: string;
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = err instanceof Error ? err.message : "";
+  return code === "SQLITE_CONSTRAINT_UNIQUE" || msg.includes("UNIQUE constraint failed");
+}
+
 /**
  * Hash one evidence receipt into the per-engagement chain.
  *
@@ -186,10 +208,38 @@ export async function scaffoldEngagementWorkdir(
 }
 
 export class RiftorStores {
+  private evidenceCacheEnabled = false;
+  private readonly evidenceVerifyCache = new Map<string, EvidenceVerifyCacheEntry>();
+  private readonly lastTokenTouchAt = new Map<string, number>();
+
   constructor(
     public readonly db: Database,
     public readonly defaultWorkdirRoot: string,
-  ) {}
+  ) {
+    try {
+      this.db.exec(`
+        CREATE TEMP TABLE IF NOT EXISTS _riftor_ev_gen (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          inserts INTEGER NOT NULL DEFAULT 0,
+          mutations INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO _riftor_ev_gen (id, inserts, mutations) VALUES (1, 0, 0);
+        CREATE TEMP TRIGGER IF NOT EXISTS _riftor_ev_ai AFTER INSERT ON main.evidence BEGIN
+          UPDATE _riftor_ev_gen SET inserts = inserts + 1 WHERE id = 1;
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS _riftor_ev_au AFTER UPDATE ON main.evidence BEGIN
+          UPDATE _riftor_ev_gen SET mutations = mutations + 1 WHERE id = 1;
+        END;
+        CREATE TEMP TRIGGER IF NOT EXISTS _riftor_ev_ad AFTER DELETE ON main.evidence BEGIN
+          UPDATE _riftor_ev_gen SET mutations = mutations + 1 WHERE id = 1;
+        END;
+      `);
+      this.evidenceCacheEnabled = true;
+    } catch {
+      // Read-only connections (e.g. `riftor doctor`) cannot create temp tables.
+      this.evidenceCacheEnabled = false;
+    }
+  }
 
   // ─── Engagements ──────────────────────────────────────────────────────────
 
@@ -207,71 +257,98 @@ export class RiftorStores {
     return row ? this.mapEngagement(row) : null;
   }
 
-  createEngagement(input: {
-    name: string;
-    workdir?: string;
-    scope: Scope;
-    noiseProfile?: NoiseProfile;
-    budgetUsd?: number;
-  }): Engagement {
-    const id = `eng_${randomUUID().slice(0, 8)}`;
-    const baseSlug = slugify(input.name);
-    let slug = baseSlug;
-    let suffix = 2;
-    while (this.db.query("SELECT 1 FROM engagements WHERE slug = ?").get(slug)) {
-      slug = `${baseSlug}-${suffix++}`;
+  createEngagement(
+    input: {
+      name: string;
+      workdir?: string;
+      scope: Scope;
+      noiseProfile?: NoiseProfile;
+      budgetUsd?: number;
+    },
+    options?: { skipScaffold?: boolean },
+  ): Engagement {
+    const eng = this.db
+      .transaction(() => {
+        const id = `eng_${randomUUID().slice(0, 8)}`;
+        const baseSlug = slugify(input.name);
+        let slug = baseSlug;
+        let suffix = 2;
+        const slugStmt = this.db.query("SELECT 1 FROM engagements WHERE slug = ?");
+        while (slugStmt.get(slug)) {
+          slug = `${baseSlug}-${suffix++}`;
+        }
+        const workdir = input.workdir || join(this.defaultWorkdirRoot, "engagements", slug);
+        const ts = nowIso();
+        const noiseProfile = input.noiseProfile ?? "balanced";
+        const scope: Scope = {
+          target: input.scope.target,
+          platform: input.scope.platform,
+          bountyRange: input.scope.bountyRange,
+          inScope: input.scope.inScope ?? [],
+          outOfScope: input.scope.outOfScope ?? [],
+          mode: input.scope.mode ?? "strict",
+          notes: input.scope.notes,
+        };
+
+        this.db
+          .query(
+            `INSERT INTO engagements (id, name, slug, workdir, scope_json, noise_profile, budget_usd, status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+          )
+          .run(
+            id,
+            input.name,
+            slug,
+            workdir,
+            JSON.stringify(scope),
+            noiseProfile,
+            input.budgetUsd ?? null,
+            ts,
+            ts,
+          );
+
+        // Seed OWASP methodology checklist via chunked multi-row inserts.
+        this.insertMethodologyRows(id, DEFAULT_METHODOLOGY_ITEMS, ts);
+
+        // Seed initial in-scope assets into Asset Graph.
+        const seedAssets = scope.inScope.map((entry) => ({
+          kind: (entry.includes("/") ? "cidr" : entry.startsWith("*.") ? "root_domain" : "subdomain") as AssetKind,
+          value: entry.replace(/^\*\./, ""),
+        }));
+        if (seedAssets.length > 0) {
+          this.bulkAddAssets(id, seedAssets);
+        }
+
+        return this.getEngagement(id)!;
+      })
+      .immediate();
+
+    if (!options?.skipScaffold) {
+      void scaffoldEngagementWorkdir(eng.workdir, eng.scope);
     }
-    const workdir = input.workdir || join(this.defaultWorkdirRoot, "engagements", slug);
-    const ts = nowIso();
-    const noiseProfile = input.noiseProfile ?? "balanced";
-    const scope: Scope = {
-      target: input.scope.target,
-      platform: input.scope.platform,
-      bountyRange: input.scope.bountyRange,
-      inScope: input.scope.inScope ?? [],
-      outOfScope: input.scope.outOfScope ?? [],
-      mode: input.scope.mode ?? "strict",
-      notes: input.scope.notes,
-    };
-
-    this.db
-      .query(
-        `INSERT INTO engagements (id, name, slug, workdir, scope_json, noise_profile, budget_usd, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-      )
-      .run(
-        id,
-        input.name,
-        slug,
-        workdir,
-        JSON.stringify(scope),
-        noiseProfile,
-        input.budgetUsd ?? null,
-        ts,
-        ts,
-      );
-
-    // Seed OWASP methodology checklist
-    const insertMeth = this.db.query(
-      `INSERT INTO methodology_items (id, engagement_id, category, name, checked, notes, updated_at)
-       VALUES (?, ?, ?, ?, 0, '', ?)`,
-    );
-    for (const item of DEFAULT_METHODOLOGY_ITEMS) {
-      insertMeth.run(`meth_${randomUUID().slice(0, 8)}`, id, item.category, item.name, ts);
-    }
-
-    // Seed initial in-scope assets into Asset Graph
-    const seedAssets = scope.inScope.map((entry) => ({
-      kind: (entry.includes("/") ? "cidr" : entry.startsWith("*.") ? "root_domain" : "subdomain") as AssetKind,
-      value: entry.replace(/^\*\./, ""),
-    }));
-    if (seedAssets.length > 0) {
-      this.bulkAddAssets(id, seedAssets);
-    }
-
-    const eng = this.getEngagement(id)!;
-    void scaffoldEngagementWorkdir(workdir, scope);
     return eng;
+  }
+
+  private insertMethodologyRows(
+    engagementId: string,
+    items: ReadonlyArray<{ category: string; name: string }>,
+    ts: string,
+  ): void {
+    const CHUNK_SIZE = 100;
+    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+      const chunk = items.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "(?, ?, ?, ?, 0, '', ?)").join(", ");
+      const params: string[] = [];
+      for (const item of chunk) {
+        params.push(`meth_${randomUUID().slice(0, 8)}`, engagementId, item.category, item.name, ts);
+      }
+      this.db
+        .query(
+          `INSERT INTO methodology_items (id, engagement_id, category, name, checked, notes, updated_at)
+           VALUES ${placeholders}`,
+        )
+        .run(...params);
+    }
   }
 
   updateEngagement(
@@ -369,59 +446,85 @@ export class RiftorStores {
       machineId?: string;
     }>,
   ): { assets: Asset[]; createdCount: number } {
-    const ts = nowIso();
-    let createdCount = 0;
-    const out: Asset[] = [];
+    if (items.length === 0) return { assets: [], createdCount: 0 };
 
-    for (const item of items) {
-      const value = item.value.trim();
-      if (!value) continue;
-      const normalized = item.kind === "endpoint" || item.kind === "parameter" ? value : normalizeHost(value) || value.toLowerCase();
+    return this.db
+      .transaction(() => {
+        const ts = nowIso();
+        let createdCount = 0;
+        const out: Asset[] = [];
+        const parentCache = new Map<string, string | null>();
 
-      const existing = this.db
-        .query("SELECT * FROM assets WHERE engagement_id = ? AND kind = ? AND normalized_value = ?")
-        .get(engagementId, item.kind, normalized) as Record<string, unknown> | null;
-
-      if (existing) {
-        out.push(this.mapAsset(existing));
-        continue;
-      }
-
-      let parentAssetId: string | null = null;
-      if (item.parentValue) {
-        const parentNorm = normalizeHost(item.parentValue) || item.parentValue.toLowerCase();
-        const pRow = this.db
-          .query("SELECT id FROM assets WHERE engagement_id = ? AND normalized_value = ? LIMIT 1")
-          .get(engagementId, parentNorm) as { id: string } | null;
-        parentAssetId = pRow?.id ?? null;
-      }
-
-      const id = `ast_${randomUUID().slice(0, 8)}`;
-      this.db
-        .query(
+        const insertAssetStmt = this.db.query(
           `INSERT INTO assets (id, engagement_id, kind, value, normalized_value, parent_asset_id, coverage_status, tags_json, metadata_json, discovered_by_session_id, machine_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'untested', ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          id,
-          engagementId,
-          item.kind,
-          value,
-          normalized,
-          parentAssetId,
-          JSON.stringify(item.tags ?? []),
-          JSON.stringify(item.metadata ?? {}),
-          item.discoveredBySessionId ?? null,
-          item.machineId ?? null,
-          ts,
-          ts,
+           VALUES (?, ?, ?, ?, ?, ?, 'untested', ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(engagement_id, kind, normalized_value) DO NOTHING
+           RETURNING *`,
         );
-      createdCount += 1;
-      const inserted = this.db.query("SELECT * FROM assets WHERE id = ?").get(id) as Record<string, unknown>;
-      out.push(this.mapAsset(inserted));
-    }
+        const selectExistingStmt = this.db.query(
+          "SELECT * FROM assets WHERE engagement_id = ? AND kind = ? AND normalized_value = ?",
+        );
+        const selectParentStmt = this.db.query(
+          "SELECT id FROM assets WHERE engagement_id = ? AND normalized_value = ? LIMIT 1",
+        );
 
-    return { assets: out, createdCount };
+        for (const item of items) {
+          const value = item.value.trim();
+          if (!value) continue;
+          const normalized =
+            item.kind === "endpoint" || item.kind === "parameter" ? value : normalizeHost(value) || value.toLowerCase();
+
+          let parentAssetId: string | null = null;
+          if (item.parentValue) {
+            const parentNorm = normalizeHost(item.parentValue) || item.parentValue.toLowerCase();
+            if (parentCache.has(parentNorm)) {
+              parentAssetId = parentCache.get(parentNorm) ?? null;
+            } else {
+              const pRow = selectParentStmt.get(engagementId, parentNorm) as { id: string } | null;
+              parentAssetId = pRow?.id ?? null;
+              parentCache.set(parentNorm, parentAssetId);
+            }
+          }
+
+          const id = `ast_${randomUUID().slice(0, 8)}`;
+          const inserted = insertAssetStmt.get(
+            id,
+            engagementId,
+            item.kind,
+            value,
+            normalized,
+            parentAssetId,
+            JSON.stringify(item.tags ?? []),
+            JSON.stringify(item.metadata ?? {}),
+            item.discoveredBySessionId ?? null,
+            item.machineId ?? null,
+            ts,
+            ts,
+          ) as Record<string, unknown> | null;
+
+          if (inserted) {
+            createdCount += 1;
+            if (!parentCache.get(normalized)) {
+              parentCache.set(normalized, id);
+            }
+            out.push(this.mapAsset(inserted));
+          } else {
+            const existing = selectExistingStmt.get(engagementId, item.kind, normalized) as Record<
+              string,
+              unknown
+            > | null;
+            if (existing) {
+              if (!parentCache.get(normalized)) {
+                parentCache.set(normalized, String(existing.id));
+              }
+              out.push(this.mapAsset(existing));
+            }
+          }
+        }
+
+        return { assets: out, createdCount };
+      })
+      .immediate();
   }
 
   updateAssetCoverage(assetId: string, coverageStatus: AssetCoverageStatus): Asset | null {
@@ -567,57 +670,80 @@ export class RiftorStores {
       createdBySessionId?: string;
     },
   ): { finding: Finding; possibleDuplicates: Finding[] } {
-    const existing = this.listFindings(engagementId);
     const titleNorm = input.title.trim().toLowerCase();
-    const epNorm = input.endpoint?.trim().toLowerCase();
-    const possibleDuplicates = existing.filter(
-      (f) =>
-        f.title.trim().toLowerCase() === titleNorm ||
-        (epNorm && f.endpoint?.trim().toLowerCase() === epNorm && f.title.toLowerCase().includes(titleNorm.split(" ")[0] ?? "")),
-    );
+    const epNorm = input.endpoint?.trim().toLowerCase() ?? null;
+    const firstWord = titleNorm.split(" ")[0] ?? "";
 
-    const maxRow = this.db
-      .query("SELECT COALESCE(MAX(number), 0) AS m FROM findings WHERE engagement_id = ?")
-      .get(engagementId) as { m: number };
-    const number = (maxRow?.m ?? 0) + 1;
-    const id = `fnd_${randomUUID().slice(0, 8)}`;
-    const ts = nowIso();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        return this.db
+          .transaction(() => {
+            const candidateRows = this.db
+              .query(
+                `SELECT * FROM findings
+                 WHERE engagement_id = ?
+                   AND (
+                     LOWER(TRIM(title)) = ?
+                     OR (? IS NOT NULL AND ? != '' AND LOWER(TRIM(COALESCE(endpoint, ''))) = ?)
+                   )
+                 ORDER BY number ASC
+                 LIMIT 20`,
+              )
+              .all(engagementId, titleNorm, epNorm, epNorm, epNorm) as Array<Record<string, unknown>>;
 
-    this.db
-      .query(
-        `INSERT INTO findings (id, engagement_id, number, title, severity, confidence, status, description, endpoint, steps_json, impact, remediation, cvss, cwe, references_json, tags_json, asset_ids_json, evidence_ids_json, review_state, review_rationale, reviewed_by, reviewed_at, created_by_session_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        engagementId,
-        number,
-        input.title,
-        input.severity ?? "info",
-        input.confidence ?? "medium",
-        input.status ?? "open",
-        input.description ?? "",
-        input.endpoint ?? null,
-        JSON.stringify(input.steps ?? []),
-        input.impact ?? "",
-        input.remediation ?? null,
-        input.cvss ?? null,
-        input.cwe ?? null,
-        JSON.stringify(input.references ?? []),
-        JSON.stringify(input.tags ?? []),
-        JSON.stringify(input.assetIds ?? []),
-        JSON.stringify(input.evidenceIds ?? []),
-        input.reviewState ?? "needs_review",
-        input.reviewRationale ?? null,
-        input.reviewedBy ?? null,
-        input.reviewedAt ?? null,
-        input.createdBySessionId ?? null,
-        ts,
-        ts,
-      );
+            const possibleDuplicates = candidateRows
+              .map((r) => this.mapFinding(r))
+              .filter(
+                (f) =>
+                  f.title.trim().toLowerCase() === titleNorm ||
+                  (Boolean(epNorm) && f.endpoint?.trim().toLowerCase() === epNorm && f.title.toLowerCase().includes(firstWord)),
+              );
 
-    const row = this.db.query("SELECT * FROM findings WHERE id = ?").get(id) as Record<string, unknown>;
-    return { finding: this.mapFinding(row), possibleDuplicates };
+            const id = `fnd_${randomUUID().slice(0, 8)}`;
+            const ts = nowIso();
+
+            const insertedRow = this.db
+              .query(
+                `INSERT INTO findings (id, engagement_id, number, title, severity, confidence, status, description, endpoint, steps_json, impact, remediation, cvss, cwe, references_json, tags_json, asset_ids_json, evidence_ids_json, review_state, review_rationale, reviewed_by, reviewed_at, created_by_session_id, created_at, updated_at)
+                 VALUES (?, ?, COALESCE((SELECT MAX(number) FROM findings WHERE engagement_id = ?), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 RETURNING *`,
+              )
+              .get(
+                id,
+                engagementId,
+                engagementId,
+                input.title,
+                input.severity ?? "info",
+                input.confidence ?? "medium",
+                input.status ?? "open",
+                input.description ?? "",
+                input.endpoint ?? null,
+                JSON.stringify(input.steps ?? []),
+                input.impact ?? "",
+                input.remediation ?? null,
+                input.cvss ?? null,
+                input.cwe ?? null,
+                JSON.stringify(input.references ?? []),
+                JSON.stringify(input.tags ?? []),
+                JSON.stringify(input.assetIds ?? []),
+                JSON.stringify(input.evidenceIds ?? []),
+                input.reviewState ?? "needs_review",
+                input.reviewRationale ?? null,
+                input.reviewedBy ?? null,
+                input.reviewedAt ?? null,
+                input.createdBySessionId ?? null,
+                ts,
+                ts,
+              ) as Record<string, unknown>;
+
+            return { finding: this.mapFinding(insertedRow), possibleDuplicates };
+          })
+          .immediate();
+      } catch (err) {
+        if (!isUniqueConstraintError(err) || attempt === 4) throw err;
+      }
+    }
+    throw new Error("Failed to allocate finding number");
   }
 
   updateFinding(
@@ -860,12 +986,42 @@ export class RiftorStores {
    * no anchor until the first verification bootstraps one.
    */
   getEvidenceAnchor(engagementId: string): EvidenceChainAnchor | null {
-    const row = this.db
-      .query("SELECT tip_hash, evidence_count, updated_at FROM evidence_chain_anchors WHERE engagement_id = ?")
-      .get(engagementId) as { tip_hash: string; evidence_count: number; updated_at: string } | null;
-    return row
-      ? { engagementId, tipHash: String(row.tip_hash), count: Number(row.evidence_count), updatedAt: String(row.updated_at) }
-      : null;
+    try {
+      const row = this.db
+        .query("SELECT tip_hash, evidence_count, updated_at FROM evidence_chain_anchors WHERE engagement_id = ?")
+        .get(engagementId) as { tip_hash: string; evidence_count: number; updated_at: string } | null;
+      return row
+        ? { engagementId, tipHash: String(row.tip_hash), count: Number(row.evidence_count), updatedAt: String(row.updated_at) }
+        : null;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("no such table")) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Bootstrap missing anchors for legacy engagements that already have rows in
+   * `evidence`, without modifying empty engagements or mutating during reads (#144).
+   */
+  bootstrapEvidenceAnchors(): number {
+    const res = this.db
+      .query(
+        `INSERT INTO evidence_chain_anchors (engagement_id, tip_hash, evidence_count, updated_at)
+         SELECT e.engagement_id,
+                (SELECT e2.sha256 FROM evidence e2 WHERE e2.engagement_id = e.engagement_id ORDER BY e2.rowid DESC LIMIT 1),
+                COUNT(*),
+                COALESCE(MAX(e.created_at), ?)
+         FROM evidence e
+         WHERE NOT EXISTS (
+           SELECT 1 FROM evidence_chain_anchors a WHERE a.engagement_id = e.engagement_id
+         )
+         GROUP BY e.engagement_id
+         ON CONFLICT(engagement_id) DO NOTHING`,
+      )
+      .run(nowIso());
+    return res.changes;
   }
 
   /**
@@ -909,33 +1065,163 @@ export class RiftorStores {
       .run(engagementId, tipHash, Number(row.total), updatedAt);
   }
 
-  verifyEvidenceChain(engagementId: string): { valid: boolean; count: number; brokenAtId?: string } {
-    const list = this.listEvidence(engagementId);
-    let expectedPrev = "GENESIS";
-    for (const ev of list) {
-      if (ev.prevHash !== expectedPrev || (ev.hashVersion !== undefined && ev.hashVersion !== 1 && ev.hashVersion !== 2)) {
-        return { valid: false, count: list.length, brokenAtId: ev.id };
+  private setEvidenceVerifyCache(engagementId: string, entry: EvidenceVerifyCacheEntry): void {
+    if (this.evidenceVerifyCache.has(engagementId)) {
+      this.evidenceVerifyCache.delete(engagementId);
+    } else if (this.evidenceVerifyCache.size >= 256) {
+      const oldestKey = this.evidenceVerifyCache.keys().next().value;
+      if (oldestKey !== undefined) this.evidenceVerifyCache.delete(oldestKey);
+    }
+    this.evidenceVerifyCache.set(engagementId, entry);
+  }
+
+  verifyEvidenceChain(
+    engagementId: string,
+    _options?: { verifyOnly?: boolean },
+  ): { valid: boolean; count: number; brokenAtId?: string } {
+    const anchor = this.getEvidenceAnchor(engagementId);
+    const anchorTip = anchor?.tipHash ?? null;
+    const anchorCount = anchor?.count ?? null;
+
+    let dataVersion = 0;
+    let inserts = 0;
+    let mutations = 0;
+    let cached: EvidenceVerifyCacheEntry | undefined;
+
+    if (this.evidenceCacheEnabled) {
+      dataVersion = Number(
+        (this.db.query("PRAGMA data_version").get() as { data_version?: number } | null)?.data_version ?? 0,
+      );
+      const gen = this.db.query("SELECT inserts, mutations FROM _riftor_ev_gen WHERE id = 1").get() as {
+        inserts?: number;
+        mutations?: number;
+      } | null;
+      inserts = Number(gen?.inserts ?? 0);
+      mutations = Number(gen?.mutations ?? 0);
+      cached = this.evidenceVerifyCache.get(engagementId);
+
+      if (
+        cached &&
+        cached.dataVersion === dataVersion &&
+        cached.mutations === mutations &&
+        cached.inserts === inserts &&
+        cached.anchorTip === anchorTip &&
+        cached.anchorCount === anchorCount
+      ) {
+        return {
+          valid: cached.valid,
+          count: cached.count,
+          ...(cached.brokenAtId ? { brokenAtId: cached.brokenAtId } : {}),
+        };
       }
-      const recomputed = computeEvidenceSha256(ev.prevHash, ev);
-      if (recomputed !== ev.sha256) {
-        return { valid: false, count: list.length, brokenAtId: ev.id };
+
+      // Incremental verification for append-only additions on this connection.
+      if (
+        cached &&
+        cached.dataVersion === dataVersion &&
+        cached.mutations === mutations &&
+        cached.prefixValid &&
+        inserts > cached.inserts
+      ) {
+        let count = cached.count;
+        let lastRowid = cached.lastRowid;
+        let expectedPrev = cached.lastSha256;
+        let lastId = cached.lastId;
+        let firstBrokenId: string | undefined;
+
+        const stmt = this.db.query(
+          "SELECT rowid AS _rowid, * FROM evidence WHERE engagement_id = ? AND rowid > ? ORDER BY rowid ASC",
+        );
+        for (const rawRow of stmt.iterate(engagementId, cached.lastRowid) as Iterable<Record<string, unknown>>) {
+          count += 1;
+          lastRowid = Number(rawRow._rowid);
+          const ev = this.mapEvidence(rawRow);
+          lastId = ev.id;
+          if (!firstBrokenId) {
+            if (
+              ev.prevHash !== expectedPrev ||
+              (ev.hashVersion !== undefined && ev.hashVersion !== 1 && ev.hashVersion !== 2) ||
+              computeEvidenceSha256(ev.prevHash, ev) !== ev.sha256
+            ) {
+              firstBrokenId = ev.id;
+            }
+          }
+          expectedPrev = ev.sha256;
+        }
+
+        const prefixValid = !firstBrokenId;
+        const anchorMismatch = Boolean(anchor && (anchor.tipHash !== expectedPrev || anchor.count !== count));
+        const valid = prefixValid && !anchorMismatch;
+        const brokenAtId = firstBrokenId ?? (anchorMismatch ? lastId : undefined);
+
+        this.setEvidenceVerifyCache(engagementId, {
+          dataVersion,
+          inserts,
+          mutations,
+          anchorTip,
+          anchorCount,
+          count,
+          lastRowid,
+          lastSha256: expectedPrev,
+          lastId,
+          prefixValid,
+          valid,
+          brokenAtId,
+        });
+
+        return { valid, count, ...(brokenAtId ? { brokenAtId } : {}) };
+      }
+    }
+
+    // Full streaming verification (never writes on read paths and avoids buffering
+    // every raw request/response body in memory).
+    let expectedPrev = "GENESIS";
+    let count = 0;
+    let lastRowid = 0;
+    let lastId: string | undefined;
+    let firstBrokenId: string | undefined;
+
+    const stmt = this.db.query("SELECT rowid AS _rowid, * FROM evidence WHERE engagement_id = ? ORDER BY rowid ASC");
+    for (const rawRow of stmt.iterate(engagementId) as Iterable<Record<string, unknown>>) {
+      count += 1;
+      lastRowid = Number(rawRow._rowid);
+      const ev = this.mapEvidence(rawRow);
+      lastId = ev.id;
+      if (!firstBrokenId) {
+        if (
+          ev.prevHash !== expectedPrev ||
+          (ev.hashVersion !== undefined && ev.hashVersion !== 1 && ev.hashVersion !== 2) ||
+          computeEvidenceSha256(ev.prevHash, ev) !== ev.sha256
+        ) {
+          firstBrokenId = ev.id;
+        }
       }
       expectedPrev = ev.sha256;
     }
 
-    const anchor = this.getEvidenceAnchor(engagementId);
-    if (!anchor) {
-      // Backwards-compatible bootstrap (issue #70): on the first verification
-      // after migration, anchor the chain as it exists now. Truncation that
-      // happened before this point cannot be detected retroactively, but every
-      // later append and verification is checked against the stored tip.
-      this.setEvidenceAnchor(engagementId, expectedPrev, list.length);
-      return { valid: true, count: list.length };
+    const prefixValid = !firstBrokenId;
+    const anchorMismatch = Boolean(anchor && (anchor.tipHash !== expectedPrev || anchor.count !== count));
+    const valid = prefixValid && !anchorMismatch;
+    const brokenAtId = firstBrokenId ?? (anchorMismatch ? lastId : undefined);
+
+    if (this.evidenceCacheEnabled) {
+      this.setEvidenceVerifyCache(engagementId, {
+        dataVersion,
+        inserts,
+        mutations,
+        anchorTip,
+        anchorCount,
+        count,
+        lastRowid,
+        lastSha256: expectedPrev,
+        lastId,
+        prefixValid,
+        valid,
+        brokenAtId,
+      });
     }
-    if (anchor.tipHash !== expectedPrev || anchor.count !== list.length) {
-      return { valid: false, count: list.length, brokenAtId: list[list.length - 1]?.id };
-    }
-    return { valid: true, count: list.length };
+
+    return { valid, count, ...(brokenAtId ? { brokenAtId } : {}) };
   }
 
   private mapEvidence(r: Record<string, unknown>): Evidence {
@@ -969,17 +1255,16 @@ export class RiftorStores {
    * Idempotent: existing items keep their checked state and notes.
    */
   syncMethodologyDefaults(engagementId: string): number {
-    const existing = new Set(this.listMethodology(engagementId).map((item) => item.name));
+    const rows = this.db
+      .query("SELECT name FROM methodology_items WHERE engagement_id = ?")
+      .all(engagementId) as Array<{ name: string }>;
+    const existing = new Set(rows.map((item) => item.name));
     const missing = DEFAULT_METHODOLOGY_ITEMS.filter((item) => !existing.has(item.name));
     if (missing.length === 0) return 0;
     const ts = nowIso();
-    const insert = this.db.query(
-      `INSERT INTO methodology_items (id, engagement_id, category, name, checked, notes, updated_at)
-       VALUES (?, ?, ?, ?, 0, '', ?)`,
-    );
-    for (const item of missing) {
-      insert.run(`meth_${randomUUID().slice(0, 8)}`, engagementId, item.category, item.name, ts);
-    }
+    this.db.transaction(() => {
+      this.insertMethodologyRows(engagementId, missing, ts);
+    }).immediate();
     return missing.length;
   }
 
@@ -1395,43 +1680,52 @@ export class RiftorStores {
     toolInput?: Record<string, unknown>;
     isError?: boolean;
   }): SessionMessage {
-    const maxSeq = this.db
-      .query("SELECT COALESCE(MAX(seq), 0) AS m FROM session_messages WHERE session_id = ?")
-      .get(input.sessionId) as { m: number };
-    const seq = (maxSeq?.m ?? 0) + 1;
-    const id = `msg_${randomUUID().slice(0, 8)}`;
-    const ts = nowIso();
-    this.db
-      .query(
-        `INSERT INTO session_messages (id, session_id, seq, role, kind, content, tool_name, tool_call_id, tool_input_json, is_error, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.sessionId,
-        seq,
-        input.role,
-        input.kind,
-        input.content,
-        input.toolName ?? null,
-        input.toolCallId ?? null,
-        input.toolInput ? JSON.stringify(input.toolInput) : null,
-        input.isError ? 1 : 0,
-        ts,
-      );
-    return {
-      id,
-      sessionId: input.sessionId,
-      seq,
-      role: input.role,
-      kind: input.kind,
-      content: input.content,
-      toolName: input.toolName,
-      toolCallId: input.toolCallId,
-      toolInput: input.toolInput,
-      isError: input.isError,
-      createdAt: ts,
-    };
+    const toolInputJson = input.toolInput ? JSON.stringify(input.toolInput) : null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        return this.db
+          .transaction(() => {
+            const id = `msg_${randomUUID().slice(0, 8)}`;
+            const ts = nowIso();
+            const row = this.db
+              .query(
+                `INSERT INTO session_messages (id, session_id, seq, role, kind, content, tool_name, tool_call_id, tool_input_json, is_error, created_at)
+                 VALUES (?, ?, COALESCE((SELECT MAX(seq) FROM session_messages WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?)
+                 RETURNING seq`,
+              )
+              .get(
+                id,
+                input.sessionId,
+                input.sessionId,
+                input.role,
+                input.kind,
+                input.content,
+                input.toolName ?? null,
+                input.toolCallId ?? null,
+                toolInputJson,
+                input.isError ? 1 : 0,
+                ts,
+              ) as { seq: number };
+            return {
+              id,
+              sessionId: input.sessionId,
+              seq: Number(row.seq),
+              role: input.role,
+              kind: input.kind,
+              content: input.content,
+              toolName: input.toolName,
+              toolCallId: input.toolCallId,
+              toolInput: input.toolInput,
+              isError: input.isError,
+              createdAt: ts,
+            };
+          })
+          .immediate();
+      } catch (err) {
+        if (!isUniqueConstraintError(err) || attempt === 4) throw err;
+      }
+    }
+    throw new Error("Failed to allocate session message seq");
   }
 
   // ─── Activity timeline (append-only) ──────────────────────────────────────
@@ -1782,6 +2076,30 @@ export class RiftorStores {
     return { record: this.mapAccessToken(row), rawToken };
   }
 
+  private maybeTouchToken(
+    table: "access_tokens" | "node_tokens",
+    id: string,
+    currentLastUsedAt: unknown,
+  ): void {
+    const key = `${table}:${id}`;
+    const now = Date.now();
+    const lastTouched = this.lastTokenTouchAt.get(key);
+    const dbTouchMs =
+      typeof currentLastUsedAt === "string" && currentLastUsedAt ? Date.parse(currentLastUsedAt) : Number.NaN;
+    const effectiveLastMs = lastTouched ?? (Number.isFinite(dbTouchMs) ? dbTouchMs : undefined);
+    if (effectiveLastMs !== undefined && now - effectiveLastMs < 60_000) {
+      return;
+    }
+    this.db.query(`UPDATE ${table} SET last_used_at = ? WHERE id = ?`).run(new Date(now).toISOString(), id);
+    if (this.lastTokenTouchAt.has(key)) {
+      this.lastTokenTouchAt.delete(key);
+    } else if (this.lastTokenTouchAt.size >= 2048) {
+      const oldestKey = this.lastTokenTouchAt.keys().next().value;
+      if (oldestKey !== undefined) this.lastTokenTouchAt.delete(oldestKey);
+    }
+    this.lastTokenTouchAt.set(key, now);
+  }
+
   verifyAccessToken(rawToken: string): AuthPrincipal | null {
     if (!rawToken || !rawToken.startsWith("rft_")) return null;
     const tokenHash = createHash("sha256").update(rawToken, "utf8").digest("hex");
@@ -1793,9 +2111,7 @@ export class RiftorStores {
     const expiresAt = row.expires_at ? String(row.expires_at) : undefined;
     if (expiresAt && !(Date.parse(expiresAt) > Date.now())) return null;
 
-    this.db
-      .query("UPDATE access_tokens SET last_used_at = ? WHERE id = ?")
-      .run(nowIso(), String(row.id));
+    this.maybeTouchToken("access_tokens", String(row.id), row.last_used_at);
 
     return {
       isMaster: false,
@@ -1881,7 +2197,7 @@ export class RiftorStores {
       return null;
     }
 
-    this.db.query("UPDATE node_tokens SET last_used_at = ? WHERE id = ?").run(nowIso(), String(row.id));
+    this.maybeTouchToken("node_tokens", String(row.id), row.last_used_at);
     return {
       tokenId: String(row.id),
       label: String(row.label),

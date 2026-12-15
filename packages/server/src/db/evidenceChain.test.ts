@@ -114,11 +114,12 @@ test("bootstraps a missing anchor on first verify for legacy databases, then det
     ).run("ev_legacy_2", engagement.id, h2, h1, ts2);
 
     expect(stores.getEvidenceAnchor(engagement.id)).toBeNull();
-    // Documented bootstrap: the first verification after migration trusts the
-    // chain as it stands. Truncation that happened before this point cannot be
+    // Documented bootstrap: migration bootstraps anchors for existing receipts
+    // without mutating on read paths. Truncation before this point cannot be
     // detected retroactively; everything after it is anchored.
-    expect(stores.verifyEvidenceChain(engagement.id)).toEqual({ valid: true, count: 2 });
+    expect(migrateSchema(db)).toBeUndefined();
     expect(stores.getEvidenceAnchor(engagement.id)).toMatchObject({ tipHash: h2, count: 2 });
+    expect(stores.verifyEvidenceChain(engagement.id)).toEqual({ valid: true, count: 2 });
     expect(stores.verifyEvidenceChain(engagement.id)).toEqual({ valid: true, count: 2 });
 
     db.query("DELETE FROM evidence WHERE id = 'ev_legacy_2'").run();
@@ -207,10 +208,10 @@ test("migrateSchema re-runs are idempotent and preserve existing anchors", () =>
     expect(stores.verifyEvidenceChain(engagement.id)).toEqual({ valid: true, count: 1 });
 
     // Simulate a database created before the anchor table existed: re-running
-    // the migration recreates it and the next verification bootstraps.
+    // the migration recreates it and bootstraps anchors for existing rows.
     db.exec("DROP TABLE evidence_chain_anchors");
     migrateSchema(db);
-    expect(stores.getEvidenceAnchor(engagement.id)).toBeNull();
+    expect(stores.getEvidenceAnchor(engagement.id)?.count).toBe(1);
     expect(stores.verifyEvidenceChain(engagement.id)).toEqual({ valid: true, count: 1 });
     expect(stores.getEvidenceAnchor(engagement.id)?.count).toBe(1);
   } finally {
