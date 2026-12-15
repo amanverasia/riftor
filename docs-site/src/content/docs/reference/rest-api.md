@@ -47,7 +47,8 @@ Errors have a JSON body with an `error` message.
 
 | Request | Returns |
 | --- | --- |
-| `GET /api/health` | `ok`, `version` and `bindMode`. |
+| `GET /api/health` | `ok`, `version`, `bindMode`, `database` and `uptimeSec`. |
+| `GET /api/metrics` | **unscoped** Requests and durations per route, and counts of sessions, pending approvals, nodes and live connections. |
 | `GET /api/auth/me` | `principal`: the role, label, expiry and engagement limit of your token. |
 | `GET /api/state` | `engagements`, `machines`, `sessions` and `approvals`: what Mission Control loads first. |
 
