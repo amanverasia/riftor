@@ -262,6 +262,10 @@ export function migrateSchema(db: Database): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS session_tokens (
+      session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE
+    );
     CREATE TABLE IF NOT EXISTS session_token_watermarks (
       session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
       input_tokens INTEGER NOT NULL DEFAULT 0,

@@ -333,6 +333,10 @@ async function cmdStart(flags: Record<string, string | boolean>) {
   const { promise: shutdownDone, resolve: resolveShutdown } = Promise.withResolvers<void>();
   const shutdown = () => {
     stopUpdateCheck();
+    const remote = srv.sessionManager.remoteAgentCount;
+    if (remote > 0) {
+      console.log(`\n  Still running on remote nodes: ${remote === 1 ? "1 agent" : `${remote} agents`}. Start Riftor again to reconnect, or stop the nodes.`);
+    }
     srv.stop();
     resolveShutdown();
   };
