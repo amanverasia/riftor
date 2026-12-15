@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { Engagement, MethodologyItem } from "@riftor/contracts";
 import { CheckSquare, Square } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { useAsyncAction } from "../lib/asyncAction.ts";
+import { ActionError } from "./ActionError.tsx";
 
 interface Props {
   engagement: Engagement;
@@ -21,6 +23,7 @@ export function MethodologyView({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [onlyRemaining, setOnlyRemaining] = useState(initialOnlyRemaining);
+  const updates = useAsyncAction();
 
   useEffect(() => {
     setOnlyRemaining(initialOnlyRemaining);
@@ -31,23 +34,17 @@ export function MethodologyView({
   const visibleItems = onlyRemaining ? items.filter((i) => !i.checked) : items;
   const categories = [...new Set(visibleItems.map((i) => i.category))];
 
-  async function toggle(item: MethodologyItem) {
+  function update(item: MethodologyItem, change: { checked: boolean } | { notes: string }) {
     if (readOnly) return;
-    const res = await apiFetch<{ item: MethodologyItem }>(
-      `/api/engagements/${engagement.id}/methodology/toggle`,
-      { method: "POST", body: JSON.stringify({ item: item.id, checked: !item.checked }) },
-    );
-    onUpdated(res.item);
-  }
-
-  async function saveNote(item: MethodologyItem) {
-    if (readOnly) return;
-    const res = await apiFetch<{ item: MethodologyItem }>(
-      `/api/engagements/${engagement.id}/methodology/toggle`,
-      { method: "POST", body: JSON.stringify({ item: item.id, notes: noteDraft }) },
-    );
-    onUpdated(res.item);
-    setEditingNoteId(null);
+    void updates.run(async () => {
+      const res = await apiFetch<{ item: MethodologyItem }>(
+        `/api/engagements/${engagement.id}/methodology/toggle`,
+        { method: "POST", body: JSON.stringify({ item: item.id, ...change }) },
+      );
+      onUpdated(res.item);
+      // Leave a note that was opened on another item meanwhile alone.
+      if ("notes" in change) setEditingNoteId((open) => (open === item.id ? null : open));
+    }, item.id);
   }
 
   return (
@@ -146,8 +143,9 @@ export function MethodologyView({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => toggle(item)}
-                            className="flex flex-1 items-start gap-2 text-left text-xs"
+                            disabled={updates.isBusy(item.id)}
+                            onClick={() => update(item, { checked: !item.checked })}
+                            className="flex flex-1 items-start gap-2 text-left text-xs disabled:opacity-50"
                           >
                             {item.checked ? (
                               <CheckSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
@@ -185,11 +183,17 @@ export function MethodologyView({
                           />
                           <button
                             type="button"
-                            onClick={() => saveNote(item)}
-                            className="rounded bg-accent px-2 py-1 text-[10px] font-semibold text-accent-fg"
+                            disabled={updates.isBusy(item.id)}
+                            onClick={() => update(item, { notes: noteDraft })}
+                            className="rounded bg-accent px-2 py-1 text-[10px] font-semibold text-accent-fg disabled:opacity-50"
                           >
                             Save
                           </button>
+                        </div>
+                      )}
+                      {updates.errorFor(item.id) && (
+                        <div className="mt-2 pl-5">
+                          <ActionError prefix="Not saved" message={updates.errorFor(item.id)} />
                         </div>
                       )}
                     </div>

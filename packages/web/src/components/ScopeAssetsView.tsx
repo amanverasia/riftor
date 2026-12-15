@@ -9,6 +9,8 @@ import type {
 } from "@riftor/contracts";
 import { CheckCircle2, Globe, Network, ShieldCheck } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { useAsyncAction } from "../lib/asyncAction.ts";
+import { ActionError } from "./ActionError.tsx";
 
 interface Props {
   engagement: Engagement;
@@ -41,6 +43,10 @@ export function ScopeAssetsView({
   const [assetFilter, setAssetFilter] = useState<"all" | AssetCoverageStatus>(
     initialAssetFilter ?? "all",
   );
+  const saving = useAsyncAction();
+  const parsing = useAsyncAction();
+  const checking = useAsyncAction();
+  const coverage = useAsyncAction();
 
   useEffect(() => {
     if (initialAssetFilter) {
@@ -48,57 +54,69 @@ export function ScopeAssetsView({
     }
   }, [initialAssetFilter]);
 
-  async function saveScope(e: React.FormEvent) {
+  function saveScope(e: React.FormEvent) {
     e.preventDefault();
     if (readOnly) return;
-    const inScope = inScopeText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const outOfScope = outScopeText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const res = await apiFetch<{ engagement: Engagement }>(`/api/engagements/${engagement.id}/scope`, {
-      method: "PUT",
-      body: JSON.stringify({ target, inScope, outOfScope, mode }),
-    });
-    if (noise !== engagement.noiseProfile) {
-      await apiFetch(`/api/engagements/${engagement.id}`, {
+    void saving.run(async () => {
+      // One request, so scope and noise profile are saved together or not at all.
+      const res = await apiFetch<{ engagement: Engagement }>(`/api/engagements/${engagement.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ noiseProfile: noise }),
+        body: JSON.stringify({
+          noiseProfile: noise,
+          scope: {
+            ...engagement.scope,
+            target,
+            mode,
+            inScope: inScopeText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+            outOfScope: outScopeText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+          },
+        }),
       });
-    }
-    onUpdated({ ...res.engagement, noiseProfile: noise });
-    setSavedMsg("Scope & policy saved.");
-    setTimeout(() => setSavedMsg(null), 2500);
-  }
-
-  async function parsePaste() {
-    if (readOnly || !pasteRaw.trim()) return;
-    const res = await apiFetch<{ inScope: string[]; outOfScope: string[] }>("/api/scope/parse", {
-      method: "POST",
-      body: JSON.stringify({ text: pasteRaw }),
+      onUpdated(res.engagement);
+      setSavedMsg("Scope & policy saved.");
+      setTimeout(() => setSavedMsg(null), 2500);
     });
-    const mergedIn = [...new Set([...inScopeText.split(/\r?\n/).filter(Boolean), ...res.inScope])];
-    const mergedOut = [...new Set([...outScopeText.split(/\r?\n/).filter(Boolean), ...res.outOfScope])];
-    setInScopeText(mergedIn.join("\n"));
-    setOutScopeText(mergedOut.join("\n"));
-    setPasteRaw("");
   }
 
-  async function runScopeCheck() {
+  function parsePaste() {
+    if (readOnly || !pasteRaw.trim()) return;
+    void parsing.run(async () => {
+      const res = await apiFetch<{ inScope: string[]; outOfScope: string[] }>("/api/scope/parse", {
+        method: "POST",
+        body: JSON.stringify({ text: pasteRaw }),
+      });
+      // Merge into the current text: the rules may have been edited meanwhile.
+      const merge = (rules: string[]) => (text: string) =>
+        [...new Set([...text.split(/\r?\n/).filter(Boolean), ...rules])].join("\n");
+      setInScopeText(merge(res.inScope));
+      setOutScopeText(merge(res.outOfScope));
+      setPasteRaw("");
+    });
+  }
+
+  function runScopeCheck() {
     if (!checkHost.trim()) return;
-    const res = await apiFetch<{ verdict: string; message: string }>(
-      `/api/engagements/${engagement.id}/scope/check`,
-      { method: "POST", body: JSON.stringify({ host: checkHost.trim() }) },
-    );
-    setCheckResult(`${res.verdict.toUpperCase()}: ${res.message}`);
+    setCheckResult(null);
+    void checking.run(async () => {
+      const res = await apiFetch<{ verdict: string; message: string }>(
+        `/api/engagements/${engagement.id}/scope/check`,
+        { method: "POST", body: JSON.stringify({ host: checkHost.trim() }) },
+      );
+      setCheckResult(`${res.verdict.toUpperCase()}: ${res.message}`);
+    });
   }
 
-  async function cycleAssetCoverage(asset: Asset) {
+  function cycleAssetCoverage(asset: Asset) {
     if (readOnly) return;
     const order: AssetCoverageStatus[] = ["untested", "in_progress", "tested", "out_of_scope"];
     const next = order[(order.indexOf(asset.coverageStatus) + 1) % order.length]!;
-    const res = await apiFetch<{ asset: Asset }>(
-      `/api/engagements/${engagement.id}/assets/${asset.id}`,
-      { method: "PATCH", body: JSON.stringify({ coverageStatus: next }) },
-    );
-    onAssetUpdated(res.asset);
+    void coverage.run(async () => {
+      const res = await apiFetch<{ asset: Asset }>(
+        `/api/engagements/${engagement.id}/assets/${asset.id}`,
+        { method: "PATCH", body: JSON.stringify({ coverageStatus: next }) },
+      );
+      onAssetUpdated(res.asset);
+    }, asset.id);
   }
 
   const filteredAssets = assets.filter((a) => assetFilter === "all" || a.coverageStatus === assetFilter);
@@ -183,12 +201,14 @@ export function ScopeAssetsView({
           </label>
         </div>
 
+        <ActionError prefix="Could not save scope" message={saving.error} />
         {!readOnly && (
           <button
             type="submit"
-            className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
+            disabled={saving.busy}
+            className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
           >
-            Save Scope & Noise Profile
+            {saving.busy ? "Saving..." : "Save Scope & Noise Profile"}
           </button>
         )}
 
@@ -206,12 +226,14 @@ export function ScopeAssetsView({
               />
               <button
                 type="button"
+                disabled={parsing.busy}
                 onClick={parsePaste}
-                className="rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-hover"
+                className="rounded-lg border border-border bg-canvas px-3 text-xs font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
               >
                 Extract
               </button>
             </div>
+            <ActionError prefix="Could not read the policy text" message={parsing.error} />
           </div>
         )}
 
@@ -227,13 +249,15 @@ export function ScopeAssetsView({
             />
             <button
               type="button"
+              disabled={checking.busy}
               onClick={runScopeCheck}
-              className="rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover"
+              className="rounded-lg border border-border bg-canvas px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover disabled:opacity-50"
             >
               Check
             </button>
           </div>
           {checkResult && <div className="font-mono text-xs text-warn">{checkResult}</div>}
+          <ActionError prefix="Could not check the host" message={checking.error} />
         </div>
       </form>
 
@@ -279,10 +303,8 @@ export function ScopeAssetsView({
                         ? "bg-danger-surface text-danger"
                         : "bg-surface-hover text-ink-2";
                 return (
-                  <div
-                    key={a.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs"
-                  >
+                  <div key={a.id} className="space-y-1.5 rounded-lg border border-border-soft bg-canvas px-3 py-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="rounded border border-border-soft bg-surface px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
                         {a.kind}
@@ -296,13 +318,16 @@ export function ScopeAssetsView({
                     ) : (
                       <button
                         type="button"
+                        disabled={coverage.isBusy(a.id)}
                         onClick={() => cycleAssetCoverage(a)}
                         title="Click to cycle coverage status"
-                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${badgeClass}`}
+                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold disabled:opacity-50 ${badgeClass}`}
                       >
                         {a.coverageStatus}
                       </button>
                     )}
+                  </div>
+                  <ActionError prefix="Could not change coverage" message={coverage.errorFor(a.id)} />
                   </div>
                 );
               })

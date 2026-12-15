@@ -15,6 +15,7 @@ import {
   Network,
   ShieldAlert,
 } from "lucide-react";
+import type { LiveDeltaStore } from "../../lib/liveDeltas.ts";
 import { getOrchestrationEventVisual } from "../../lib/orchestrationEdges.ts";
 import { OrchestrationNodeCard } from "./OrchestrationNodeCard.tsx";
 import type { MeasuredEdge } from "./types.ts";
@@ -33,7 +34,7 @@ interface OrchestrationCanvasProps {
     byPair: ReadonlyMap<string, OrchestrationEvent>;
     activeNodeIds: ReadonlySet<string>;
   };
-  liveDeltas: Record<string, { text: string; thinking: string }>;
+  liveDeltas: LiveDeltaStore;
   readOnly: boolean;
   actionBusy: boolean;
   machineName: (id: string) => string;
@@ -42,6 +43,11 @@ interface OrchestrationCanvasProps {
   onLaunchPreset: (role: "red_teamer" | "report_maker") => void;
   onOpenSpawnModal: () => void;
   onReparent: (sessionId: string, parentSessionId: string) => void;
+}
+
+/** The path holds every coordinate, so equal paths mean nothing moved. */
+function sameEdges(a: MeasuredEdge[], b: MeasuredEdge[]): boolean {
+  return a.length === b.length && a.every((edge, i) => edge.key === b[i]!.key && edge.dDown === b[i]!.dDown);
 }
 
 /**
@@ -97,11 +103,12 @@ export function OrchestrationCanvas({
   const measureEdges = useCallback(() => {
     const stage = stageRef.current;
     if (!stage) {
-      setEdges([]);
+      setEdges((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const sRect = stage.getBoundingClientRect();
-    setStageSize({ w: stage.scrollWidth, h: stage.scrollHeight });
+    const size = { w: stage.scrollWidth, h: stage.scrollHeight };
+    setStageSize((prev) => (prev.w === size.w && prev.h === size.h ? prev : size));
 
     const next: MeasuredEdge[] = [];
     for (const { parent, child } of expectedEdges) {
@@ -134,7 +141,7 @@ export function OrchestrationCanvas({
         my: (py + cy) / 2,
       });
     }
-    setEdges(next);
+    setEdges((prev) => (sameEdges(prev, next) ? prev : next));
   }, [expectedEdges]);
 
   useLayoutEffect(() => {
@@ -169,7 +176,7 @@ export function OrchestrationCanvas({
         inChain={inChain}
         dimmed={dimmed}
         hasPulse={activeEdgeEvents.activeNodeIds.has(s.id)}
-        liveDelta={liveDeltas[s.id]}
+        liveDeltas={liveDeltas}
         kidsCount={(childrenByParent.get(s.id) ?? []).length}
         onToggleSelect={onToggleSelectSession}
         onOpenSession={onOpenSession}

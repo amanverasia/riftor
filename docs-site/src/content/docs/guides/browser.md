@@ -7,7 +7,11 @@ The Riftor Browser gives agents a real browser for single-page apps and authenti
 
 When the viewport has keyboard focus, `Tab` and `Shift+Tab` move to the next
 or previous control in Mission Control. `Escape` returns focus to the mirror
-controls. These keys stay local.
+controls. These keys stay local. Other input reaches the page in the order you
+made it.
+
+The mirror refreshes about once a second and pauses while its tab is in the
+background.
 
 ## What it does
 

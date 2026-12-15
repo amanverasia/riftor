@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import { formatElapsed } from "../lib/attentionQueue.ts";
+import { InputQueue, repeatWhileVisible, sameBrowserContext } from "../lib/browserMirror.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 interface Props {
@@ -44,6 +45,8 @@ interface Props {
   onContextClosed: (contextId: string) => void;
   onEvidenceCreated?: (ev: Evidence) => void;
 }
+
+const FRAME_INTERVAL_MS = 1000;
 
 const RUNTIME_BADGE: Record<
   BrowserRuntimeStatus["state"],
@@ -156,18 +159,26 @@ export function BrowserView({
     [engagementContexts],
   );
 
+  // A deep link picks its context once, as soon as that context is listed. After
+  // that the choice is the operator's, however often the list changes.
+  const linkedContextId = useRef(initialContextId ?? null);
   useEffect(() => {
-    if (initialContextId && engagementContexts.some((c) => c.contextId === initialContextId)) {
-      setSelectedContextId(initialContextId);
+    linkedContextId.current = initialContextId ?? null;
+  }, [initialContextId]);
+  useEffect(() => {
+    const listed = (contextId: string | null) => engagementContexts.some((c) => c.contextId === contextId);
+    if (listed(linkedContextId.current)) {
+      setSelectedContextId(linkedContextId.current);
+      linkedContextId.current = null;
+    } else if (!listed(selectedContextId)) {
+      setSelectedContextId(engagementContexts[0]?.contextId ?? null);
     }
-  }, [initialContextId, engagementContexts]);
+  }, [initialContextId, engagementContexts, selectedContextId]);
 
-  useEffect(() => {
-    if (selectedContextId && engagementContexts.some((c) => c.contextId === selectedContextId)) {
-      return;
-    }
-    setSelectedContextId(engagementContexts[0]?.contextId ?? null);
-  }, [engagementContexts, selectedContextId]);
+  function selectContext(contextId: string) {
+    linkedContextId.current = null;
+    setSelectedContextId(contextId);
+  }
 
   const activeContext = useMemo(
     () => engagementContexts.find((c) => c.contextId === selectedContextId) ?? null,
@@ -197,35 +208,71 @@ export function BrowserView({
     void refreshStatusAndLists();
   }, [refreshStatusAndLists]);
 
-  const fetchLiveFrame = useCallback(
-    async (contextId: string) => {
-      try {
-        const res = await apiFetch<{ context: BrowserContextSummary; frame: BrowserFramePayload | null }>(
-          `/api/engagements/${engagement.id}/browser/contexts/${encodeURIComponent(contextId)}/frame?format=json`,
-        );
-        callbacksRef.current.onContextUpserted(res.context);
-        if (res.frame) {
-          setFrame(res.frame);
-        }
-      } catch {
-        // context may have closed concurrently
-      }
-    },
-    [engagement.id],
-  );
+  const contextsRef = useRef(contexts);
+  contextsRef.current = contexts;
+  /** Tell the app about a context only when something it shows has changed. */
+  const reportContext = useCallback((next: BrowserContextSummary) => {
+    if (!sameBrowserContext(contextsRef.current.find((c) => c.contextId === next.contextId), next)) {
+      callbacksRef.current.onContextUpserted(next);
+    }
+  }, []);
+
+  const activeContextId = activeContext?.contextId ?? null;
+  const mirrorRef = useRef<ReturnType<typeof repeatWhileVisible> | null>(null);
 
   useEffect(() => {
     setFrame(null);
-  }, [activeContext?.contextId]);
+  }, [activeContextId]);
 
   useEffect(() => {
-    if (!activeContext || mirrorPaused) return;
-    void fetchLiveFrame(activeContext.contextId);
-    const id = setInterval(() => {
-      void fetchLiveFrame(activeContext.contextId);
-    }, 1000);
-    return () => clearInterval(id);
-  }, [activeContext?.contextId, mirrorPaused, fetchLiveFrame]);
+    if (!activeContextId || mirrorPaused) return;
+    const path = `/api/engagements/${engagement.id}/browser/contexts/${encodeURIComponent(activeContextId)}/frame?format=json`;
+    const mirror = repeatWhileVisible(async (signal) => {
+      const res = await apiFetch<{ context: BrowserContextSummary; frame: BrowserFramePayload | null }>(path, { signal });
+      if (signal.aborted) return;
+      reportContext(res.context);
+      const next = res.frame;
+      if (next) setFrame((prev) => (prev?.seq === next.seq ? prev : next));
+    }, FRAME_INTERVAL_MS);
+    mirrorRef.current = mirror;
+    return () => {
+      mirrorRef.current = null;
+      mirror.stop();
+    };
+  }, [engagement.id, activeContextId, mirrorPaused, reportContext]);
+
+  const inputRef = useRef<InputQueue | null>(null);
+  useEffect(() => {
+    if (!activeContextId || readOnly) return;
+    const path = `/api/engagements/${engagement.id}/browser/contexts/${encodeURIComponent(activeContextId)}/input`;
+    const queue = new InputQueue({
+      send: async (event) => {
+        setErrorMsg(null);
+        const res = await apiFetch<{ context: BrowserContextSummary }>(path, {
+          method: "POST",
+          body: JSON.stringify(
+            event.type === "scroll"
+              ? { ...event, deltaX: Math.round(event.deltaX), deltaY: Math.round(event.deltaY) }
+              : event,
+          ),
+        });
+        reportContext(res.context);
+        mirrorRef.current?.now();
+      },
+      onError: (err) => setErrorMsg(err instanceof Error ? err.message : String(err)),
+      onBusy: setInputBusy,
+    });
+    inputRef.current = queue;
+    return () => {
+      inputRef.current = null;
+      queue.close();
+      setInputBusy(false);
+    };
+  }, [engagement.id, activeContextId, readOnly, reportContext]);
+
+  function sendInput(event: BrowserInputEvent) {
+    inputRef.current?.push(event);
+  }
 
   const selectedStatus = useMemo(
     () =>
@@ -284,11 +331,10 @@ export function BrowserView({
         },
       );
       onContextUpserted(res.context);
-      setSelectedContextId(res.context.contextId);
+      selectContext(res.context.contextId);
       setMirrorPaused(false);
       setLaunchUrl("");
       setLaunchLabel("");
-      void fetchLiveFrame(res.context.contextId);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -296,30 +342,7 @@ export function BrowserView({
     }
   }
 
-  async function sendInput(event: BrowserInputEvent) {
-    if (readOnly || !activeContext) return;
-    setInputBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await apiFetch<{ context: BrowserContextSummary }>(
-        `/api/engagements/${engagement.id}/browser/contexts/${encodeURIComponent(activeContext.contextId)}/input`,
-        {
-          method: "POST",
-          body: JSON.stringify(event),
-        },
-      );
-      onContextUpserted(res.context);
-      if (!mirrorPaused) {
-        void fetchLiveFrame(activeContext.contextId);
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInputBusy(false);
-    }
-  }
-
-  async function handleCanvasClick(e: React.MouseEvent<HTMLDivElement>) {
+  function handleCanvasClick(e: React.MouseEvent<HTMLDivElement>) {
     if (readOnly || !activeContext) return;
     viewportCanvasRef.current?.focus();
     const rect = e.currentTarget.getBoundingClientRect();
@@ -328,10 +351,10 @@ export function BrowserView({
     const targetH = frame?.height || activeContext.viewport.height || 800;
     const x = Math.max(0, Math.min(targetW, Math.round(((e.clientX - rect.left) / rect.width) * targetW)));
     const y = Math.max(0, Math.min(targetH, Math.round(((e.clientY - rect.top) / rect.height) * targetH)));
-    await sendInput({ type: "click", x, y, button: "left", clickCount: 1 });
+    sendInput({ type: "click", x, y, button: "left", clickCount: 1 });
   }
 
-  async function handleCanvasKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+  function handleCanvasKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if (readOnly || !activeContext) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     // Keep navigation keys local, including Shift+Tab.
@@ -342,23 +365,23 @@ export function BrowserView({
     }
     if (e.key === "Enter" || e.key === "Backspace" || e.key.startsWith("Arrow")) {
       e.preventDefault();
-      await sendInput({ type: "key", key: e.key });
+      sendInput({ type: "key", key: e.key });
       return;
     }
     if (e.key.length === 1) {
       e.preventDefault();
-      await sendInput({ type: "type", text: e.key });
+      sendInput({ type: "type", text: e.key });
     }
   }
 
-  async function handleCanvasWheel(e: React.WheelEvent<HTMLDivElement>) {
+  function handleCanvasWheel(e: React.WheelEvent<HTMLDivElement>) {
     if (readOnly || !activeContext) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const targetW = frame?.width || activeContext.viewport.width || 1280;
     const targetH = frame?.height || activeContext.viewport.height || 800;
     const x = rect.width > 0 ? Math.round(((e.clientX - rect.left) / rect.width) * targetW) : 640;
     const y = rect.height > 0 ? Math.round(((e.clientY - rect.top) / rect.height) * targetH) : 400;
-    await sendInput({ type: "scroll", x, y, deltaX: Math.round(e.deltaX), deltaY: Math.round(e.deltaY) });
+    sendInput({ type: "scroll", x, y, deltaX: e.deltaX, deltaY: e.deltaY });
   }
 
   async function captureScreenshot() {
@@ -692,7 +715,7 @@ export function BrowserView({
                       <button
                         key={c.contextId}
                         type="button"
-                        onClick={() => setSelectedContextId(c.contextId)}
+                        onClick={() => selectContext(c.contextId)}
                         className={`w-full rounded-lg border px-2.5 py-2 text-left transition ${
                           selected
                             ? "border-accent bg-accent-surface text-accent-ink"
@@ -732,7 +755,7 @@ export function BrowserView({
                       <button
                         key={c.contextId}
                         type="button"
-                        onClick={() => setSelectedContextId(c.contextId)}
+                        onClick={() => selectContext(c.contextId)}
                         className={`w-full rounded-lg border px-2.5 py-2 text-left transition ${
                           selected
                             ? "border-accent bg-accent-surface text-accent-ink"
@@ -914,7 +937,7 @@ export function BrowserView({
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (urlBar.trim()) {
-                      void sendInput({ type: "navigate", url: urlBar.trim() });
+                      sendInput({ type: "navigate", url: urlBar.trim() });
                     }
                   }}
                   className="flex flex-wrap items-center gap-1.5"
@@ -923,7 +946,7 @@ export function BrowserView({
                     type="button"
                     aria-label="Back"
                     disabled={inputBusy}
-                    onClick={() => void sendInput({ type: "back" })}
+                    onClick={() => sendInput({ type: "back" })}
                     className="rounded-lg border border-border bg-canvas p-1.5 text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-50"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
@@ -932,7 +955,7 @@ export function BrowserView({
                     type="button"
                     aria-label="Forward"
                     disabled={inputBusy}
-                    onClick={() => void sendInput({ type: "forward" })}
+                    onClick={() => sendInput({ type: "forward" })}
                     className="rounded-lg border border-border bg-canvas p-1.5 text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-50"
                   >
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -941,7 +964,7 @@ export function BrowserView({
                     type="button"
                     aria-label="Reload"
                     disabled={inputBusy}
-                    onClick={() => void sendInput({ type: "reload" })}
+                    onClick={() => sendInput({ type: "reload" })}
                     className="rounded-lg border border-border bg-canvas p-1.5 text-ink-2 hover:bg-surface-hover hover:text-ink disabled:opacity-50"
                   >
                     <RotateCw className="h-3.5 w-3.5" />
@@ -981,9 +1004,9 @@ export function BrowserView({
                 tabIndex={readOnly ? -1 : 0}
                 aria-label={readOnly ? "Live browser viewport mirror" : "Interactive browser viewport"}
                 aria-describedby={readOnly ? undefined : "viewport-keyboard-help"}
-                onClick={!readOnly ? (e) => void handleCanvasClick(e) : undefined}
-                onKeyDown={!readOnly ? (e) => void handleCanvasKeyDown(e) : undefined}
-                onWheel={!readOnly ? (e) => void handleCanvasWheel(e) : undefined}
+                onClick={readOnly ? undefined : handleCanvasClick}
+                onKeyDown={readOnly ? undefined : handleCanvasKeyDown}
+                onWheel={readOnly ? undefined : handleCanvasWheel}
                 className={`relative aspect-[16/10] w-full max-w-full overflow-hidden rounded-xl border border-border bg-canvas ${
                   !readOnly ? "cursor-crosshair focus-visible:ring-2 focus-visible:ring-accent" : ""
                 }`}
@@ -1015,7 +1038,7 @@ export function BrowserView({
                     if (!textInput) return;
                     const value = textInput;
                     setTextInput("");
-                    void sendInput({ type: "type", text: value });
+                    sendInput({ type: "type", text: value });
                   }}
                   className="flex flex-wrap items-center gap-1.5"
                 >
@@ -1037,7 +1060,7 @@ export function BrowserView({
                   <button
                     type="button"
                     disabled={inputBusy}
-                    onClick={() => void sendInput({ type: "key", key: "Enter" })}
+                    onClick={() => sendInput({ type: "key", key: "Enter" })}
                     className="rounded-lg border border-border bg-canvas px-2 py-1.5 font-mono text-[11px] text-ink-2 hover:bg-surface-hover"
                   >
                     Enter
@@ -1045,7 +1068,7 @@ export function BrowserView({
                   <button
                     type="button"
                     disabled={inputBusy}
-                    onClick={() => void sendInput({ type: "key", key: "Tab" })}
+                    onClick={() => sendInput({ type: "key", key: "Tab" })}
                     className="rounded-lg border border-border bg-canvas px-2 py-1.5 font-mono text-[11px] text-ink-2 hover:bg-surface-hover"
                   >
                     Tab
@@ -1053,7 +1076,7 @@ export function BrowserView({
                   <button
                     type="button"
                     disabled={inputBusy}
-                    onClick={() => void sendInput({ type: "key", key: "Escape" })}
+                    onClick={() => sendInput({ type: "key", key: "Escape" })}
                     className="rounded-lg border border-border bg-canvas px-2 py-1.5 font-mono text-[11px] text-ink-2 hover:bg-surface-hover"
                   >
                     Esc

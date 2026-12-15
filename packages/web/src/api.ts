@@ -76,6 +76,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Limit for saves a dialog waits on, so a dead connection can't keep it open. */
+export const SAVE_TIMEOUT_MS = 30_000;
+
 export async function apiFetch<T = unknown>(
   path: string,
   init: RequestInit = {},

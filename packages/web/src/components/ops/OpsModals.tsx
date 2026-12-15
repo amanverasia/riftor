@@ -9,6 +9,8 @@ import type {
 } from "@riftor/contracts";
 import { Sparkles } from "lucide-react";
 import { apiFetch } from "../../api.ts";
+import { useAsyncAction } from "../../lib/asyncAction.ts";
+import { ActionError } from "../ActionError.tsx";
 import { Modal } from "../Modal.tsx";
 import { THINKING_LEVELS, type ScanType } from "./types.ts";
 
@@ -17,9 +19,6 @@ interface OpsModalsProps {
   machines: Machine[];
   orchestratorCandidates: AgentSession[];
   readOnly: boolean;
-  sending: boolean;
-  setSending: (busy: boolean) => void;
-  onError: (msg: string | null) => void;
   showNewSession: boolean;
   showScanModal: boolean;
   onCloseNewSession: () => void;
@@ -37,9 +36,6 @@ export function OpsModals({
   machines,
   orchestratorCandidates,
   readOnly,
-  sending,
-  setSending,
-  onError,
   showNewSession,
   showScanModal,
   onCloseNewSession,
@@ -47,6 +43,8 @@ export function OpsModals({
   onSessionCreated,
   onSelectSession,
 }: OpsModalsProps) {
+  const spawning = useAsyncAction();
+  const launching = useAsyncAction();
   const [machineModels, setMachineModels] = useState<AvailableModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
 
@@ -88,12 +86,20 @@ export function OpsModals({
       .finally(() => setLoadingModels(false));
   }, [readOnly, showNewSession, showScanModal, newMachineId, newProvider]);
 
-  async function handleCreateSession(e: FormEvent) {
+  function closeNewSession() {
+    spawning.clearError();
+    onCloseNewSession();
+  }
+
+  function closeScanModal() {
+    launching.clearError();
+    onCloseScanModal();
+  }
+
+  function handleCreateSession(e: FormEvent) {
     e.preventDefault();
     if (readOnly) return;
-    setSending(true);
-    onError(null);
-    try {
+    void spawning.run(async () => {
       const res = await apiFetch<{ session: AgentSession }>("/api/sessions", {
         method: "POST",
         body: JSON.stringify({
@@ -112,19 +118,13 @@ export function OpsModals({
       onCloseNewSession();
       setNewInitialPrompt("");
       setNewParentSessionId("");
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
-    }
+    });
   }
 
-  async function handleLaunchScan(e: FormEvent) {
+  function handleLaunchScan(e: FormEvent) {
     e.preventDefault();
     if (readOnly) return;
-    setSending(true);
-    onError(null);
-    try {
+    void launching.run(async () => {
       const res = await apiFetch<{
         reconSession?: AgentSession;
         plannerSession?: AgentSession;
@@ -154,17 +154,13 @@ export function OpsModals({
         onSelectSession(created.id);
       }
       onCloseScanModal();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSending(false);
-    }
+    });
   }
 
   return (
     <>
       {!readOnly && showNewSession && (
-        <Modal aria-labelledby="new-session-title" onDismiss={onCloseNewSession}>
+        <Modal aria-labelledby="new-session-title" onDismiss={closeNewSession}>
           <form
             onSubmit={handleCreateSession}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
@@ -289,20 +285,21 @@ export function OpsModals({
                 className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
               />
             </label>
+            <ActionError prefix="Could not start the session" message={spawning.error} />
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={onCloseNewSession}
+                onClick={closeNewSession}
                 className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={sending}
+                disabled={spawning.busy}
                 className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
               >
-                {sending ? "Spawning..." : "Spawn"}
+                {spawning.busy ? "Spawning..." : "Spawn"}
               </button>
             </div>
           </form>
@@ -310,7 +307,7 @@ export function OpsModals({
       )}
 
       {!readOnly && showScanModal && (
-        <Modal aria-labelledby="scan-modal-title" onDismiss={onCloseScanModal}>
+        <Modal aria-labelledby="scan-modal-title" onDismiss={closeScanModal}>
           <form
             onSubmit={handleLaunchScan}
             className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
@@ -413,20 +410,21 @@ export function OpsModals({
               </label>
             )}
 
+            <ActionError prefix="Could not start the run" message={launching.error} />
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={onCloseScanModal}
+                onClick={closeScanModal}
                 className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={sending}
+                disabled={launching.busy}
                 className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
               >
-                {sending ? "Starting..." : "Start"}
+                {launching.busy ? "Starting..." : "Start"}
               </button>
             </div>
           </form>

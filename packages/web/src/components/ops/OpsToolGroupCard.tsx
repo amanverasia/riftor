@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, Terminal } from "lucide-react";
-import type { ToolRunGroup } from "../../lib/transcriptGrouping.ts";
+import { memo } from "react";
+import { sameToolGroup, type ToolRunGroup } from "../../lib/transcriptGrouping.ts";
 
 interface OpsToolGroupCardProps {
   entry: ToolRunGroup;
@@ -15,7 +16,7 @@ interface OpsToolGroupCardProps {
  * Collapsible tool-call batch entry in the Ops transcript feed, showing group
  * summary badges, bulk Expand/Collapse controls, and per-invocation I/O details.
  */
-export function OpsToolGroupCard({
+export const OpsToolGroupCard = memo(function OpsToolGroupCard({
   entry,
   defaultOpen,
   groupOpen,
@@ -176,4 +177,13 @@ export function OpsToolGroupCard({
       )}
     </div>
   );
-}
+}, (prev, next) =>
+  // Every new message regroups the transcript, so compare what the group holds.
+  sameToolGroup(prev.entry, next.entry) &&
+  prev.defaultOpen === next.defaultOpen &&
+  prev.groupOpen === next.groupOpen &&
+  prev.expandedTools === next.expandedTools &&
+  prev.onToggleGroup === next.onToggleGroup &&
+  prev.onSetAllTools === next.onSetAllTools &&
+  prev.onToggleTool === next.onToggleTool,
+);
