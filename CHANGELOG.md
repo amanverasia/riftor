@@ -42,6 +42,9 @@ history, release artifacts and checksums.
 - **Stop** now always ends an agent on a remote node. If the node was offline at that
   moment, the agent used to keep running unnoticed after the node came back. The same
   applies to settling, archiving and deleting a session.
+- **Stop** also ends the commands that the agent is running. Some used to go on without
+  anyone seeing it, such as a scan in the background. Quitting Riftor with Ctrl+C left
+  them running as well. Closing its terminal now works the same way as Ctrl+C.
 - An approval is closed when its session is stopped, settled, archived or deleted, or
   when its agent crashes. It used to stay open, asking for a decision that nobody was
   waiting for. Aborting a turn now also releases an agent that waits for one.

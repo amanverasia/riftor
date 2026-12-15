@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { ApprovalRequest } from "@riftor/contracts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
@@ -29,6 +29,10 @@ describe("nothing keeps waiting for a session that ended", () => {
       name: "kali", workdir: join(dir.path, "node"),
     });
     remoteId = await node.waitConnected();
+  });
+
+  // Every time, because the node regularly reports the agents that are really installed.
+  beforeEach(() => {
     for (const { id, capabilities } of srv.stores.listMachines()) {
       srv.stores.updateMachineProbe(id, "online", { ...capabilities, providers: { omp: agent.path } });
     }
@@ -61,12 +65,13 @@ describe("nothing keeps waiting for a session that ended", () => {
       ["settled", "settled", (id: string) => request("POST", `${id}/settle`)],
       ["archived", "archived", (id: string) => request("POST", `${id}/archive`)],
       ["deleted", undefined, (id: string) => request("DELETE", id)],
-    ] as const)("an approval is closed when its session is %s", async (_what, status, act) => {
+    ] as const)("an approval is closed and all commands end when a session is %s", async (_what, status, act) => {
       const id = await startWaitingAgent(machine());
+      expect(agent.runningCommands(id)).toBe(2);
       expect((await act(id)).status).toBe(200);
       expect(approvalOf(id)).toMatchObject({ status: "expired", decisionNote: "The session ended" });
       expect(srv.stores.getSession(id)?.status).toBe(status);
-      await until(() => !agent.isRunning(id));
+      await until(() => !agent.isRunning(id) && agent.runningCommands(id) === 0);
     });
 
     test("an approval is closed when its agent crashes", async () => {
@@ -74,6 +79,7 @@ describe("nothing keeps waiting for a session that ended", () => {
       process.kill(agent.of(id).pid, "SIGKILL");
       await until(() => approvalOf(id)?.status !== "pending");
       expect(approvalOf(id)).toMatchObject({ status: "expired", decisionNote: "The agent's process ended" });
+      for (const pid of agent.of(id).commands) process.kill(pid);
     });
 
     test("aborting a turn also releases an agent that waits for an answer", async () => {

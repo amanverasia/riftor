@@ -60,6 +60,8 @@ On a git source checkout, `start` checks the tracked upstream before boot, fast-
 
 It warns if Tailscale is requested but not installed or not running, and still starts.
 
+It runs until you press Ctrl+C or close its terminal. That also ends the agents on this machine with the commands they're running, while agents on [remote nodes](/guides/remote-nodes/#network-drops) keep running. Use `nohup riftor start &` to keep it running without a terminal.
+
 ## `riftor doctor`
 
 ```text
@@ -211,7 +213,7 @@ riftor node token revoke <tokenId>
 
 Node tokens have **no automatic expiry** unless you specify a positive integer with `--expires-hours`.
 
-`join` runs the node daemon in the foreground until you press Ctrl+C. It stops with an error if its token is revoked or another node connects with it. The URL can also be passed as `--url`. The join token is resolved from `--token-stdin` (first line of stdin), else the `RIFTOR_NODE_TOKEN` environment variable, else `--token` — prefer stdin or the environment so the token never appears in `ps` output or shell history. The daemon sends it in the WebSocket `Authorization` header, never in the URL. See [Remote nodes](/guides/remote-nodes/).
+`join` runs the node daemon in the foreground until you press Ctrl+C or close its terminal, which also ends its agents. It stops with an error if its token is revoked or another node connects with it. The URL can also be passed as `--url`. The join token is resolved from `--token-stdin` (first line of stdin), else the `RIFTOR_NODE_TOKEN` environment variable, else `--token` — prefer stdin or the environment so the token never appears in `ps` output or shell history. The daemon sends it in the WebSocket `Authorization` header, never in the URL. See [Remote nodes](/guides/remote-nodes/).
 
 ## Exit status
 

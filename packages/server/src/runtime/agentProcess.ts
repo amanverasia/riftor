@@ -1,12 +1,17 @@
 import { existsSync } from "node:fs";
 import { ExpectedError } from "../expectedError.ts";
 
+/** How long a stopped agent and its commands get to end by themselves. */
+const KILL_AFTER_MS = 3_000;
+
 export interface AgentProcessOptions {
   command: string;
   args: string[];
   cwd?: string | undefined;
   env?: Record<string, string | undefined>;
 }
+
+export type AgentProcess = ReturnType<typeof startAgentProcess>;
 
 /** Starts an agent that is controlled through its standard input and output. */
 export function startAgentProcess({ command, args, cwd, env = process.env }: AgentProcessOptions) {
@@ -17,10 +22,85 @@ export function startAgentProcess({ command, args, cwd, env = process.env }: Age
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
+      // In its own group, so that Ctrl+C in Riftor's terminal doesn't end it before stopAgentProcess does.
+      detached: true,
     });
   } catch (error) {
     // Without the directory, the system says that the program is missing.
     if (cwd && !existsSync(cwd)) throw new ExpectedError(`Working directory not found: ${cwd}`, 502);
     throw new ExpectedError(error instanceof Error ? error.message : String(error), 502);
   }
+}
+
+interface RunningProcess {
+  pid: number;
+  parent: number;
+  /** The process that leads its group, which is usually the shell that started it. */
+  group: number;
+  /** Whether it inherited the environment of the session's agent. */
+  fromSession: boolean;
+}
+
+function listProcesses(sessionId: string | undefined): RunningProcess[] {
+  const marker = sessionId ? `RIFTOR_SESSION_ID=${sessionId}` : null;
+  // Adds the environment to the command, as far as this user may see it.
+  const withEnvironment = process.platform === "darwin" ? "-E" : "e";
+  try {
+    const { stdout } = Bun.spawnSync(["ps", "-A", "-ww", "-o", "pid=,ppid=,pgid=,command=", withEnvironment]);
+    return [...stdout.toString().matchAll(/^ *(\d+) +(\d+) +(\d+) (.*)$/gm)].map(([, pid, parent, group, command]) => ({
+      pid: Number(pid),
+      parent: Number(parent),
+      group: Number(group),
+      fromSession: marker !== null && command!.includes(marker),
+    }));
+  } catch {
+    return []; // Without `ps`, only the agent's own group is known.
+  }
+}
+
+/** The process groups of an agent and of everything it started. */
+function groupsOf(agentPid: number, sessionId: string | undefined): Set<number> {
+  const processes = listProcesses(sessionId);
+  const running = new Set(processes.map(({ pid }) => pid));
+  const family = new Set([agentPid]);
+  for (const parent of family) {
+    for (const child of processes) if (child.parent === parent) family.add(child.pid);
+  }
+  const groups = new Set([agentPid]);
+  for (const { pid, group, fromSession } of processes) {
+    // A command in the background outlives its shell, and then no longer descends from the agent.
+    // One that left the shell's group is spared: the user may share it, like a `tmux` server.
+    if (family.has(pid) || (fromSession && !running.has(group))) groups.add(group);
+  }
+  return groups;
+}
+
+/**
+ * Ends an agent together with every command it's running. Most agents leave some of them
+ * behind, and a scan would then go on without anyone seeing it.
+ */
+export function stopAgentProcess(agent: AgentProcess, sessionId: string | undefined): void {
+  if (agent.exitCode !== null || agent.signalCode !== null) return; // Its id may be in use again.
+  // Before the agent notices anything, because its commands lose their parent when it ends.
+  const groups = groupsOf(agent.pid, sessionId);
+  const signalAll = (signal: NodeJS.Signals | 0) => {
+    for (const group of groups) {
+      try {
+        process.kill(-group, signal);
+      } catch {
+        groups.delete(group); // It ended, or belongs to another user.
+      }
+    }
+  };
+
+  signalAll("SIGTERM");
+  void agent.stdin.end();
+
+  const deadline = Date.now() + KILL_AFTER_MS;
+  const timer = setInterval(() => {
+    signalAll(0);
+    if (groups.size > 0 && Date.now() < deadline) return;
+    clearInterval(timer);
+    signalAll("SIGKILL");
+  }, 100);
 }
