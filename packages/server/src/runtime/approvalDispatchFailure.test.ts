@@ -171,10 +171,10 @@ describe("Approval dispatch failures", () => {
     expect(messages.some((m) => m.role === "assistant" && m.content.includes('"confirmed":true'))).toBe(true);
   });
 
-  test("a torn-down runtime fails the approval clearly instead of stranding the session", async () => {
+  test("a missing runtime fails the approval clearly instead of stranding the session", async () => {
     const ses = await launchMockSession("Dead runtime approval");
     const apr = await raiseUiApproval(ses.id);
-    sessionManager.stopSession(ses.id);
+    (sessionManager as unknown as { runtimes: Map<string, unknown> }).runtimes.delete(ses.id);
 
     expect(() => sessionManager.resolveApproval(apr.id, { approved: true })).toThrow(
       /could not be delivered to the agent/,
@@ -183,8 +183,9 @@ describe("Approval dispatch failures", () => {
     const failed = stores.getApproval(apr.id)!;
     expect(failed.status).toBe("expired");
     expect(failed.decisionNote).toContain("Delivery to agent failed");
-    // The late approval must not resurrect or re-block the stopped session.
-    expect(stores.getSession(ses.id)?.status).toBe("stopped");
+    expect(stores.getSession(ses.id)).toMatchObject({
+      status: "error", statusDetail: expect.stringContaining("Approval could not be delivered"),
+    });
   });
 
   test("a closed RPC stdin fails the approval and unblocks the session", async () => {

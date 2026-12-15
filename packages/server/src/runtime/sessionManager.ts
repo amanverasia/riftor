@@ -318,18 +318,7 @@ export class SessionManager {
         const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
         for (const listener of listeners) listener({ ok: false, error: "machine_offline" });
       }
-
-      const pending = this.stores.listApprovals("pending").filter((a) => a.sessionId === sessionId);
-      for (const approval of pending) {
-        const resolved = this.stores.resolveApproval(
-          approval.id,
-          "expired",
-          "Session was lost after node reconnect",
-          undefined,
-          "System",
-        );
-        if (resolved) this.wsHub.broadcast({ type: "approval.resolved", approval: resolved });
-      }
+      this.expireApprovals(sessionId, "Session was lost after node reconnect");
 
       void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
     }
@@ -397,8 +386,23 @@ export class SessionManager {
     this.retiredRuntimeSessions.add(sessionId);
   }
 
+  /** Closes the open approvals of a session, because nobody waits for an answer anymore. */
+  private expireApprovals(sessionId: string, reason: string): void {
+    for (const approval of this.stores.listApprovals("pending")) {
+      if (approval.sessionId === sessionId) this.expireApproval(approval.id, reason);
+    }
+  }
+
+  private expireApproval(approvalId: string, reason: string): ApprovalRequest | null {
+    const expired = this.stores.resolveApproval(approvalId, "expired", reason);
+    if (expired) this.wsHub.broadcast({ type: "approval.resolved", approval: expired });
+    this.pendingUiToApproval.delete(approvalId);
+    return expired;
+  }
+
   private teardownRuntime(sessionId: string): void {
     this.stderr.flush(sessionId);
+    this.expireApprovals(sessionId, "The session ended");
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     rt.stopped = true;
@@ -411,6 +415,7 @@ export class SessionManager {
     rt.piClient?.stop();
     rt.acpClient?.stop();
     this.runtimes.delete(sessionId);
+    for (const listener of rt.idleListeners.splice(0)) listener({ ok: false, error: "the session was stopped" });
     void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
   }
 
@@ -1535,9 +1540,7 @@ export class SessionManager {
    * releases the session from its approval block so it is not stranded.
    */
   private failUndeliverableApproval(approvalId: string, sessionId: string, reason: string): never {
-    const failed = this.stores.resolveApproval(approvalId, "expired", `Delivery to agent failed: ${reason}`);
-    if (failed) this.wsHub.broadcast({ type: "approval.resolved", approval: failed });
-    this.pendingUiToApproval.delete(approvalId);
+    const failed = this.expireApproval(approvalId, `Delivery to agent failed: ${reason}`);
 
     const ses = this.stores.getSession(sessionId);
     if (ses && (ses.status === "blocked" || ses.errorCategory === "approval_blocked")) {
@@ -1591,6 +1594,7 @@ export class SessionManager {
     }
 
     try {
+      this.expireApprovals(sessionId, "The agent's process ended");
       const existing = this.stores.getSession(sessionId);
       if (existing && existing.status !== "stopped" && existing.status !== "error") {
         const nextStatus = code === 0 || code === null ? "stopped" : "error";
@@ -1623,8 +1627,7 @@ export class SessionManager {
   ): ApprovalRequest {
     for (const prior of this.stores.listApprovals("pending")) {
       if (prior.sessionId === session.id && prior.kind === "budget_limit") {
-        const expired = this.stores.resolveApproval(prior.id, "expired", "Superseded by newer prompt");
-        if (expired) this.wsHub.broadcast({ type: "approval.resolved", approval: expired });
+        this.expireApproval(prior.id, "Superseded by newer prompt");
       }
     }
 
@@ -1821,41 +1824,36 @@ export class SessionManager {
   async abortSession(sessionId: string): Promise<void> {
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
-    if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
-      await this.nodeHub.abortRemoteSession(rt.machineId, sessionId);
-      return;
-    }
-    if (rt.kind === "acp") {
-      this.abortAcpSession(sessionId, rt);
-      return;
-    }
-    if (!rt.piClient) return;
-    await rt.piClient.abort();
+    this.dismissAgentRequests(sessionId, rt);
+    if (rt.kind === "acp") rt.acpClient?.cancel();
+    else if (rt.kind === "pi_rpc") await rt.piClient?.abort();
+    else if (rt.machineId) await this.nodeHub?.abortRemoteSession(rt.machineId, sessionId);
   }
 
-  private abortAcpSession(sessionId: string, rt: LiveRuntime): void {
-    const current = this.stores.getSession(sessionId);
-    const wasApprovalBlocked =
-      current?.status === "blocked" && current.errorCategory === "approval_blocked";
-
-    // Expire permission gates first: an agent waiting for a permission
-    // response may otherwise ignore the cancel and stay blocked forever.
+  /**
+   * Answers everything the agent waits for with "cancelled". It may otherwise ignore that its
+   * turn is aborted, and stay blocked forever.
+   */
+  private dismissAgentRequests(sessionId: string, rt: LiveRuntime): void {
     for (const approval of this.stores.listApprovals("pending")) {
-      if (approval.sessionId !== sessionId || approval.details?.acp !== true) continue;
-      const rawId = approval.details?.acpRequestId;
-      const requestId =
-        typeof rawId === "number" || typeof rawId === "string"
-          ? rawId
-          : approval.rpcRequestId?.replace(/^acp:/, "");
-      if (requestId !== undefined) rt.acpClient?.respondPermission(requestId, null);
-      const expired = this.stores.resolveApproval(approval.id, "expired", "Session aborted");
-      if (expired) this.wsHub.broadcast({ type: "approval.resolved", approval: expired });
-      this.pendingUiToApproval.delete(approval.id);
+      const requestId = approval.rpcRequestId;
+      if (approval.sessionId !== sessionId || !requestId) continue;
+      if (rt.kind === "acp") {
+        const rawId = approval.details?.acpRequestId;
+        rt.acpClient?.respondPermission(
+          typeof rawId === "number" || typeof rawId === "string" ? rawId : requestId.replace(/^acp:/, ""),
+          null,
+        );
+      } else if (rt.kind === "pi_rpc") {
+        rt.piClient?.respondUiCancel(requestId);
+      } else if (rt.machineId) {
+        this.nodeHub?.sendRemoteUiResponse(rt.machineId, sessionId, requestId, { cancelled: true });
+      }
+      this.expireApproval(approval.id, "Session aborted");
     }
 
-    rt.acpClient?.cancel();
-
-    if (wasApprovalBlocked) {
+    const session = this.stores.getSession(sessionId);
+    if (session?.status === "blocked" && session.errorCategory === "approval_blocked") {
       const updated = this.stores.updateSessionState(sessionId, {
         status: "working",
         statusDetail: "Aborting turn…",

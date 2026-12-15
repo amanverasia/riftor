@@ -42,6 +42,11 @@ history, release artifacts and checksums.
 - **Stop** now always ends an agent on a remote node. If the node was offline at that
   moment, the agent used to keep running unnoticed after the node came back. The same
   applies to settling, archiving and deleting a session.
+- An approval is closed when its session is stopped, settled, archived or deleted, or
+  when its agent crashes. It used to stay open, asking for a decision that nobody was
+  waiting for. Aborting a turn now also releases an agent that waits for one.
+- If you stop the first agent of a scan, the goal of the scan shows as blocked. It
+  used to stay in progress.
 - Agents on remote nodes survive a normal restart of the control plane, including
   their approvals and tools. Their sessions used to be marked as stopped, while the
   agents kept running without anyone being able to see or control them.
