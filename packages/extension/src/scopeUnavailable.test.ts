@@ -24,7 +24,7 @@ interface ConfirmCall {
 }
 interface NotifyCall {
   message: string;
-  type?: string;
+  type?: string | undefined;
 }
 
 const VALID_SNAPSHOT = {

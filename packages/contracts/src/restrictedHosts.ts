@@ -235,7 +235,7 @@ export async function assessPrivateHost(
   rawHost: string,
   scope: Scope | null | undefined,
   resolver?: HostAddressResolver,
-  opts?: { timeoutMs?: number },
+  opts?: { timeoutMs?: number | undefined },
 ): Promise<PrivateHostAssessment> {
   const host = normalizeHost(rawHost);
   const base = {
