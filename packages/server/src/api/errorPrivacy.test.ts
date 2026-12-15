@@ -1,4 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { createHttpHandler } from "./routes.ts";
 import type { RouteDeps } from "./routes/context.ts";
 
@@ -55,6 +57,32 @@ describe("HTTP error privacy", () => {
       expect(log).toHaveBeenCalledTimes(2);
       expect(JSON.stringify(log.mock.calls)).not.toContain(sensitive);
       expect(JSON.stringify(log.mock.calls)).not.toContain(master);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("says which route file failed, for every file in routes/", async () => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    const locations = async (handle: ReturnType<typeof handler>) => {
+      await handle(new Request("http://localhost/api/engagements", { headers: { Authorization: `Bearer ${master}` } }));
+      return (JSON.parse(String(log.mock.calls.at(-1)?.[0])) as { locations: string[] }).locations;
+    };
+    try {
+      const thrownByRoute = createHttpHandler({
+        config: { authToken: master },
+        stores: { listEngagements: () => { throw new Error(sensitive); } },
+      } as unknown as RouteDeps);
+      expect((await locations(thrownByRoute))[0]).toMatch(/^routes\/engagements\.ts:\d+:\d+$/);
+
+      for (const file of readdirSync(join(import.meta.dir, "routes"))) {
+        const error = new Error(sensitive);
+        error.stack = `${sensitive}\n    at ${sensitive} (/Users/${sensitive}/api/routes/${file}:12:34)`;
+        expect(await locations(handler(error))).toEqual([`routes/${file}:12:34`]);
+      }
+      const unknown = new Error(sensitive);
+      unknown.stack = `${sensitive}\n    at x (/Users/${sensitive}/api/routes/${sensitive}.ts:12:34)`;
+      expect(await locations(handler(unknown))).toEqual([]);
     } finally {
       log.mockRestore();
     }
