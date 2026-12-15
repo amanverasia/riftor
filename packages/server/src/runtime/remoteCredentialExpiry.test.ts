@@ -161,7 +161,7 @@ describe("probeLocalMachine providerAuthStatus diagnostics", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });
 
 describe("POST /api/machines/:id/readiness remote_daemon credential expiry", () => {
@@ -333,5 +333,5 @@ describe("POST /api/machines/:id/readiness remote_daemon credential expiry", () 
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 });

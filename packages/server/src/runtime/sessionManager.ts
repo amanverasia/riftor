@@ -100,6 +100,8 @@ interface LiveRuntime {
   acpTurnText?: string;
   /** ACP only: prompts received while a turn was in flight. */
   acpQueuedPrompts?: string[];
+  /** Sequence watermark at `agent_start` so `agent_end` only checks this turn. */
+  turnStartSeq?: number;
 }
 
 function extractTextFromAgentMessage(msg: unknown): { text: string; thinking: string; role: string } {
@@ -178,12 +180,21 @@ function buildSessionBaseEnv(
 }
 
 export class SessionManager {
+  private static readonly STDERR_COALESCE_MS = 250;
+  private static readonly STDERR_FLUSH_CHARS = 8_192;
+  private static readonly MAX_ACP_TURN_TEXT_CHARS = 512_000;
+  private static readonly MAX_RETIRED_SESSIONS = 2_000;
+
   private readonly runtimes = new Map<string, LiveRuntime>();
   private readonly sessionTokens = new Map<string, SessionTokenContext>();
   private readonly pendingUiToApproval = new Map<string, string>();
   private readonly budgetTurnOverrides = new Set<string>();
   /** Sessions whose runtime was torn down; late frames from it must be ignored. */
   private readonly retiredRuntimeSessions = new Set<string>();
+  private readonly stderrBuffers = new Map<
+    string,
+    { chunks: string[]; chars: number; timer: ReturnType<typeof setTimeout> }
+  >();
   private readonly modelCache = new Map<string, { fetchedAt: number; models: AvailableModel[] }>();
   private readonly nodeDisconnectGraceMs: number;
   private readonly nodeDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -207,7 +218,7 @@ export class SessionManager {
     this.nodeHub?.setSessionEventHandlers({
       onFrame: (sessionId, frame) => this.handlePiFrame(sessionId, frame),
       onUiRequest: (sessionId, req) => this.handleUiRequest(sessionId, req),
-      onStderr: (sessionId, chunk) => this.recordDiagnostic(sessionId, chunk),
+      onStderr: (sessionId, chunk) => this.enqueueStderrDiagnostic(sessionId, chunk),
       onExit: (sessionId, code) => {
         const activeRt = this.runtimes.get(sessionId);
         if (activeRt && activeRt.kind === "remote_node") {
@@ -385,7 +396,7 @@ export class SessionManager {
       const rt = this.runtimes.get(sessionId);
       if (rt) {
         rt.stopped = true;
-        this.retiredRuntimeSessions.add(sessionId);
+        this.markSessionRetired(sessionId);
         this.sessionTokens.delete(rt.sessionToken);
         this.budgetTurnOverrides.delete(sessionId);
         rt.piClient?.stop();
@@ -451,11 +462,22 @@ export class SessionManager {
     return event;
   }
 
+  private markSessionRetired(sessionId: string): void {
+    if (this.retiredRuntimeSessions.has(sessionId)) {
+      this.retiredRuntimeSessions.delete(sessionId);
+    } else if (this.retiredRuntimeSessions.size >= SessionManager.MAX_RETIRED_SESSIONS) {
+      const oldest = this.retiredRuntimeSessions.values().next().value;
+      if (oldest !== undefined) this.retiredRuntimeSessions.delete(oldest);
+    }
+    this.retiredRuntimeSessions.add(sessionId);
+  }
+
   private teardownRuntime(sessionId: string): void {
+    this.flushStderrBuffer(sessionId);
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     rt.stopped = true;
-    this.retiredRuntimeSessions.add(sessionId);
+    this.markSessionRetired(sessionId);
     this.sessionTokens.delete(rt.sessionToken);
     this.budgetTurnOverrides.delete(sessionId);
     if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
@@ -677,7 +699,7 @@ export class SessionManager {
         return this.stores.getSession(session.id)!;
       } catch (err) {
         this.runtimes.delete(session.id);
-        this.retiredRuntimeSessions.add(session.id);
+        this.markSessionRetired(session.id);
         this.sessionTokens.delete(sessionToken);
         this.nodeHub.stopRemoteSession(machine.id, session.id);
         const errMsg = err instanceof Error ? err.message : String(err);
@@ -753,7 +775,7 @@ export class SessionManager {
           onRequest: (req) => this.handleAcpRequest(session.id, acpRt, req),
           onStderr: (chunk) => {
             if (!acpRt.stopped && this.runtimes.get(session.id) === acpRt) {
-              this.recordDiagnostic(session.id, chunk);
+              this.enqueueStderrDiagnostic(session.id, chunk);
             }
           },
           onExit: (code) => this.handleProcessExit(session.id, acpRt, code),
@@ -766,7 +788,7 @@ export class SessionManager {
       } catch (err) {
         acpRt.stopped = true;
         acpClient.stop();
-        this.retiredRuntimeSessions.add(session.id);
+        this.markSessionRetired(session.id);
         this.sessionTokens.delete(sessionToken);
         const errMsg = err instanceof Error ? err.message : String(err);
         const errored = this.stores.updateSessionState(session.id, {
@@ -813,7 +835,7 @@ export class SessionManager {
       handlers: {
         onFrame: (frame) => this.handlePiFrame(session.id, frame),
         onUiRequest: (req) => this.handleUiRequest(session.id, req),
-        onStderr: (chunk) => this.recordDiagnostic(session.id, chunk),
+        onStderr: (chunk) => this.enqueueStderrDiagnostic(session.id, chunk),
         onExit: (code) => this.handleProcessExit(session.id, piRt, code),
       },
     });
@@ -847,7 +869,7 @@ export class SessionManager {
       piRt.stopped = true;
       piClient.stop();
       if (this.runtimes.get(session.id) === piRt) this.runtimes.delete(session.id);
-      this.retiredRuntimeSessions.add(session.id);
+      this.markSessionRetired(session.id);
       this.sessionTokens.delete(sessionToken);
       const errMsg = err instanceof Error ? err.message : String(err);
       const errored = this.stores.updateSessionState(session.id, {
@@ -897,6 +919,13 @@ export class SessionManager {
     if (type === "agent_start") {
       if (!rt || rt.stopped) return;
       rt.lastTurnError = null;
+      rt.turnStartSeq = Number(
+        (
+          this.stores.db
+            .query("SELECT COALESCE(MAX(seq), 0) AS m FROM session_messages WHERE session_id = ?")
+            .get(sessionId) as { m: number } | null
+        )?.m ?? 0,
+      );
       const updated = this.stores.updateSessionState(sessionId, {
         status: "working",
         statusDetail: null,
@@ -911,11 +940,15 @@ export class SessionManager {
     if (type === "agent_end") {
       const turnError = rt?.lastTurnError ?? null;
       if (rt) rt.lastTurnError = null;
+      const afterSeq = rt?.turnStartSeq ?? 0;
+      if (rt) rt.turnStartSeq = undefined;
 
-      const msgs = this.stores.listSessionMessages(sessionId);
-      const latestAssistant = [...msgs]
-        .reverse()
-        .find((m) => m.role === "assistant" && !isMeaninglessAssistantFiller(m.content));
+      const candidateRows = this.stores.db
+        .query(
+          "SELECT content FROM session_messages WHERE session_id = ? AND role = 'assistant' AND seq > ? ORDER BY seq DESC LIMIT 20",
+        )
+        .all(sessionId, afterSeq) as Array<{ content: string }>;
+      const latestAssistant = candidateRows.find((m) => !isMeaninglessAssistantFiller(m.content));
       const latestText = latestAssistant?.content?.trim() ?? "";
 
       this.finishTurn(sessionId, rt, turnError, latestText);
@@ -1095,7 +1128,14 @@ export class SessionManager {
     if (kind === "agent_message_chunk") {
       const text = extractAcpContentText(u.content);
       if (!text) return;
-      rt.acpTurnText = (rt.acpTurnText ?? "") + text;
+      const cur = rt.acpTurnText ?? "";
+      if (cur.length < SessionManager.MAX_ACP_TURN_TEXT_CHARS) {
+        const remaining = SessionManager.MAX_ACP_TURN_TEXT_CHARS - cur.length;
+        rt.acpTurnText =
+          text.length <= remaining
+            ? cur + text
+            : `${cur}${text.slice(0, remaining)}\n[output truncated]`;
+      }
       this.wsHub.broadcast({ type: "session.delta", sessionId, kind: "text", delta: text });
       return;
     }
@@ -1306,6 +1346,28 @@ export class SessionManager {
     if (rt.stopped || this.runtimes.get(sessionId) !== rt) return;
     const next = rt.acpQueuedPrompts?.shift();
     if (next === undefined) return;
+    const session = this.stores.getSession(sessionId);
+    if (!session || isTerminalSessionStatus(session.status)) return;
+    const engagement = this.stores.getEngagement(session.engagementId);
+    if (engagement?.budgetUsd && engagement.budgetUsd > 0) {
+      const totalSpend = this.getEngagementSpend(engagement.id);
+      if (totalSpend >= engagement.budgetUsd) {
+        if (this.budgetTurnOverrides.has(sessionId)) {
+          this.budgetTurnOverrides.delete(sessionId);
+        } else {
+          this.blockSessionForBudget(session, engagement, totalSpend, next, false, {
+            alreadyLoggedUserMessage: true,
+          });
+          return;
+        }
+      }
+    }
+    const working = this.stores.updateSessionState(sessionId, {
+      status: "working",
+      statusDetail: null,
+      errorCategory: null,
+    });
+    if (working) this.wsHub.broadcast({ type: "session.updated", session: working });
     this.startAcpTurn(sessionId, rt, next);
   }
 
@@ -1478,10 +1540,13 @@ export class SessionManager {
             : undefined;
         const steer = Boolean(existing.details?.steer);
         if (pendingPrompt && hasLiveRt) {
-          void this.sendPrompt(existing.sessionId, pendingPrompt, steer).catch(() => {});
+          void this.sendPromptInternal(existing.sessionId, pendingPrompt, steer, {
+            skipUserMessage: Boolean(existing.details?.alreadyLoggedUserMessage),
+          }).catch(() => {});
         }
       } else {
         this.budgetTurnOverrides.delete(existing.sessionId);
+        if (rt?.acpQueuedPrompts) rt.acpQueuedPrompts.length = 0;
         const deniedDetail = decision.note?.trim()
           ? `Budget override denied: ${decision.note.trim()}`
           : "Budget override denied — engagement budget limit reached";
@@ -1631,7 +1696,49 @@ export class SessionManager {
     });
   }
 
+  private enqueueStderrDiagnostic(sessionId: string, chunk: string): void {
+    if (this.shuttingDown || !chunk.trim()) return;
+    const existing = this.stderrBuffers.get(sessionId);
+    if (existing) {
+      existing.chunks.push(chunk);
+      existing.chars += chunk.length;
+      if (existing.chars >= SessionManager.STDERR_FLUSH_CHARS) {
+        this.flushStderrBuffer(sessionId);
+      }
+      return;
+    }
+    const entry: { chunks: string[]; chars: number; timer: ReturnType<typeof setTimeout> } = {
+      chunks: [chunk],
+      chars: chunk.length,
+      timer: setTimeout(() => this.flushStderrBuffer(sessionId), SessionManager.STDERR_COALESCE_MS),
+    };
+    entry.timer.unref?.();
+    this.stderrBuffers.set(sessionId, entry);
+    if (entry.chars >= SessionManager.STDERR_FLUSH_CHARS) {
+      this.flushStderrBuffer(sessionId);
+    }
+  }
+
+  private flushStderrBuffer(sessionId: string): void {
+    const entry = this.stderrBuffers.get(sessionId);
+    if (!entry) return;
+    this.stderrBuffers.delete(sessionId);
+    clearTimeout(entry.timer);
+    if (this.shuttingDown) return;
+    const combined = entry.chunks
+      .map((c) => (c.endsWith("\n") ? c : `${c}\n`))
+      .join("")
+      .trim();
+    if (!combined) return;
+    try {
+      this.recordDiagnostic(sessionId, combined);
+    } catch {
+      // ignore if database closed concurrently during shutdown
+    }
+  }
+
   private recordDiagnostic(sessionId: string, text: string, isError = false): void {
+    if (this.shuttingDown) return;
     const trimmed = text.trim();
     if (!trimmed) return;
     const msg = this.stores.appendSessionMessage({
@@ -1650,8 +1757,9 @@ export class SessionManager {
     const activeRt = this.runtimes.get(sessionId);
     if (activeRt && activeRt !== exitedRt) return;
 
+    this.flushStderrBuffer(sessionId);
     if (activeRt === exitedRt) {
-      this.retiredRuntimeSessions.add(sessionId);
+      this.markSessionRetired(sessionId);
       this.sessionTokens.delete(exitedRt.sessionToken);
       this.budgetTurnOverrides.delete(sessionId);
       const listeners = exitedRt.idleListeners.splice(0, exitedRt.idleListeners.length);
@@ -1691,6 +1799,7 @@ export class SessionManager {
     totalSpend: number,
     pendingPrompt: string,
     steer: boolean,
+    opts?: { alreadyLoggedUserMessage?: boolean },
   ): ApprovalRequest {
     for (const prior of this.stores.listApprovals("pending")) {
       if (prior.sessionId === session.id && prior.kind === "budget_limit") {
@@ -1717,7 +1826,13 @@ export class SessionManager {
       kind: "budget_limit",
       title: `Engagement budget exceeded ($${totalSpend.toFixed(2)} / $${budgetUsd.toFixed(2)})`,
       message: approvalMessage,
-      details: { totalSpend, budgetUsd, pendingPrompt, steer },
+      details: {
+        totalSpend,
+        budgetUsd,
+        pendingPrompt,
+        steer,
+        ...(opts?.alreadyLoggedUserMessage ? { alreadyLoggedUserMessage: true } : {}),
+      },
     });
 
     const blocked = this.stores.updateSessionState(session.id, {
@@ -1739,6 +1854,7 @@ export class SessionManager {
     sessionId: string,
     message: string,
     steer = false,
+    opts?: { skipUserMessage?: boolean },
   ): Promise<{ dispatched: boolean }> {
     const rt = this.runtimes.get(sessionId);
     const session = this.stores.getSession(sessionId);
@@ -1752,19 +1868,23 @@ export class SessionManager {
         if (this.budgetTurnOverrides.has(sessionId)) {
           this.budgetTurnOverrides.delete(sessionId);
         } else {
-          this.blockSessionForBudget(session, engagement, totalSpend, message, steer);
+          this.blockSessionForBudget(session, engagement, totalSpend, message, steer, {
+            alreadyLoggedUserMessage: opts?.skipUserMessage,
+          });
           return { dispatched: false };
         }
       }
     }
 
-    const userMsg = this.stores.appendSessionMessage({
-      sessionId,
-      role: "user",
-      kind: "text",
-      content: message,
-    });
-    this.wsHub.broadcast({ type: "session.message", message: userMsg });
+    if (!opts?.skipUserMessage) {
+      const userMsg = this.stores.appendSessionMessage({
+        sessionId,
+        role: "user",
+        kind: "text",
+        content: message,
+      });
+      this.wsHub.broadcast({ type: "session.message", message: userMsg });
+    }
 
     const working = this.stores.updateSessionState(sessionId, {
       status: "working",
@@ -2298,6 +2418,10 @@ export class SessionManager {
 
   stopAll(): void {
     this.shuttingDown = true;
+    for (const entry of this.stderrBuffers.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.stderrBuffers.clear();
     for (const timer of this.nodeDisconnectTimers.values()) {
       clearTimeout(timer);
     }

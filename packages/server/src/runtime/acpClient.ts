@@ -33,6 +33,8 @@ interface PendingRpc {
  * agent→client requests (e.g. `session/request_permission`) which must be
  * answered via `respond`/`respondError` or the agent waits forever.
  */
+const MAX_STDOUT_LINE_CHARS = 4 * 1024 * 1024;
+
 export class AcpClient {
   private proc: ReturnType<typeof Bun.spawn> | null = null;
   private nextId = 1;
@@ -75,32 +77,90 @@ export class AcpClient {
     const reader = stream.getReader();
     const decoder = new TextDecoder("utf-8");
     let buf = "";
+    let droppingOversizedLine = false;
     try {
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
+
+        if (droppingOversizedLine) {
+          const nlIdx = buf.indexOf("\n");
+          if (nlIdx === -1) {
+            buf = "";
+            continue;
+          }
+          buf = buf.slice(nlIdx + 1);
+          droppingOversizedLine = false;
+        }
+
         const lines = buf.split("\n");
         buf = lines.pop() ?? "";
+        if (buf.length > MAX_STDOUT_LINE_CHARS) {
+          if (!this.closed) {
+            this.opts.handlers?.onStderr?.(
+              `[acp stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
+            );
+          }
+          buf = "";
+          droppingOversizedLine = true;
+        }
+
         for (const raw of lines) {
           const line = raw.replace(/\r$/, "").trim();
           if (!line) continue;
+          if (line.length > MAX_STDOUT_LINE_CHARS) {
+            if (!this.closed) {
+              this.opts.handlers?.onStderr?.(
+                `[acp stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
+              );
+            }
+            continue;
+          }
           let msg: Record<string, unknown>;
           try {
             msg = JSON.parse(line) as Record<string, unknown>;
           } catch {
-            this.opts.handlers?.onStderr?.(`[acp non-json] ${line}`);
+            if (!this.closed) {
+              this.opts.handlers?.onStderr?.(`[acp non-json] ${line}`);
+            }
             continue;
           }
           try {
             this.handleMessage(msg);
           } catch (err) {
-            this.opts.handlers?.onStderr?.(`[acp handler error] ${String(err)}`);
+            if (!this.closed) {
+              this.opts.handlers?.onStderr?.(`[acp handler error] ${String(err)}`);
+            }
+          }
+        }
+      }
+      const tail = decoder.decode();
+      if (!droppingOversizedLine && buf + tail) {
+        const line = (buf + tail).replace(/\r$/, "").trim();
+        if (line) {
+          if (line.length > MAX_STDOUT_LINE_CHARS) {
+            if (!this.closed) {
+              this.opts.handlers?.onStderr?.(
+                `[acp stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
+              );
+            }
+          } else {
+            try {
+              const msg = JSON.parse(line) as Record<string, unknown>;
+              this.handleMessage(msg);
+            } catch {
+              if (!this.closed) {
+                this.opts.handlers?.onStderr?.(`[acp non-json] ${line}`);
+              }
+            }
           }
         }
       }
     } catch (err) {
-      this.opts.handlers?.onStderr?.(String(err));
+      if (!this.closed) {
+        this.opts.handlers?.onStderr?.(String(err));
+      }
     }
   }
 
@@ -272,6 +332,14 @@ export class AcpClient {
       p.reject(new Error("ACP client stopped"));
     }
     this.pending.clear();
+    const stdin = this.proc?.stdin;
+    if (stdin && typeof stdin !== "number" && "end" in stdin && typeof stdin.end === "function") {
+      try {
+        stdin.end();
+      } catch {
+        // ignore if already closed
+      }
+    }
     try {
       this.proc?.kill();
     } catch {

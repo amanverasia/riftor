@@ -43,13 +43,25 @@ function clip(text: string | undefined, max = 160): string | undefined {
 }
 
 interface SessionSnapshot {
+  engagementId: string;
   status: AgentSession["status"];
   connectionWarning: boolean;
 }
 
 interface FindingSnapshot {
+  engagementId: string;
   reviewState?: Finding["reviewState"];
   status: Finding["status"];
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
 }
 
 /**
@@ -60,6 +72,10 @@ interface FindingSnapshot {
  * seeded from the database so a restart doesn't replay history as new events.
  */
 export class ActivityRecorder {
+  private static readonly MAX_SESSIONS = 4_000;
+  private static readonly MAX_FINDINGS = 4_000;
+  private static readonly MAX_ENGAGEMENTS = 1_000;
+
   private readonly sessions = new Map<string, SessionSnapshot>();
   private readonly findings = new Map<string, FindingSnapshot>();
   private readonly engagements = new Map<string, string>();
@@ -69,13 +85,18 @@ export class ActivityRecorder {
     private readonly publish: (event: ActivityEvent) => void,
   ) {
     for (const eng of stores.listEngagements()) {
-      this.engagements.set(eng.id, this.engagementFingerprint(eng));
+      setBoundedMap(this.engagements, eng.id, this.engagementFingerprint(eng), ActivityRecorder.MAX_ENGAGEMENTS);
       for (const f of stores.listFindings(eng.id)) {
-        this.findings.set(f.id, { reviewState: f.reviewState, status: f.status });
+        setBoundedMap(this.findings, f.id, { engagementId: eng.id, reviewState: f.reviewState, status: f.status }, ActivityRecorder.MAX_FINDINGS);
       }
     }
     for (const s of stores.listSessions()) {
-      this.sessions.set(s.id, { status: s.status, connectionWarning: Boolean(s.connectionWarning) });
+      setBoundedMap(
+        this.sessions,
+        s.id,
+        { engagementId: s.engagementId, status: s.status, connectionWarning: Boolean(s.connectionWarning) },
+        ActivityRecorder.MAX_SESSIONS,
+      );
     }
   }
 
@@ -97,6 +118,12 @@ export class ActivityRecorder {
         return this.onEngagement(event.engagement);
       case "engagement.deleted":
         this.engagements.delete(event.engagementId);
+        for (const [sid, snap] of this.sessions) {
+          if (snap.engagementId === event.engagementId) this.sessions.delete(sid);
+        }
+        for (const [fid, snap] of this.findings) {
+          if (snap.engagementId === event.engagementId) this.findings.delete(fid);
+        }
         return [];
       case "session.updated":
         return this.onSession(event.session);
@@ -134,7 +161,7 @@ export class ActivityRecorder {
   private onEngagement(eng: Engagement): ActivityInput[] {
     const prev = this.engagements.get(eng.id);
     const next = this.engagementFingerprint(eng);
-    this.engagements.set(eng.id, next);
+    setBoundedMap(this.engagements, eng.id, next, ActivityRecorder.MAX_ENGAGEMENTS);
     if (prev === next) return [];
     const base = { engagementId: eng.id, actor: "Operator", actorKind: "operator" as const, targetId: eng.id, targetKind: "engagement" as const };
     if (prev === undefined) {
@@ -162,10 +189,24 @@ export class ActivityRecorder {
 
   private seedEngagementContents(engagementId: string): void {
     for (const f of this.stores.listFindings(engagementId)) {
-      if (!this.findings.has(f.id)) this.findings.set(f.id, { reviewState: f.reviewState, status: f.status });
+      if (!this.findings.has(f.id)) {
+        setBoundedMap(
+          this.findings,
+          f.id,
+          { engagementId, reviewState: f.reviewState, status: f.status },
+          ActivityRecorder.MAX_FINDINGS,
+        );
+      }
     }
     for (const s of this.stores.listSessions(engagementId)) {
-      if (!this.sessions.has(s.id)) this.sessions.set(s.id, { status: s.status, connectionWarning: Boolean(s.connectionWarning) });
+      if (!this.sessions.has(s.id)) {
+        setBoundedMap(
+          this.sessions,
+          s.id,
+          { engagementId, status: s.status, connectionWarning: Boolean(s.connectionWarning) },
+          ActivityRecorder.MAX_SESSIONS,
+        );
+      }
     }
   }
 
@@ -173,11 +214,21 @@ export class ActivityRecorder {
     const prev = this.sessions.get(ses.id);
     // First sighting of an old session (written without a broadcast): baseline it silently.
     if (!prev && Date.now() - Date.parse(ses.createdAt) > FRESH_SESSION_MS) {
-      this.sessions.set(ses.id, { status: ses.status, connectionWarning: Boolean(ses.connectionWarning) });
+      setBoundedMap(
+        this.sessions,
+        ses.id,
+        { engagementId: ses.engagementId, status: ses.status, connectionWarning: Boolean(ses.connectionWarning) },
+        ActivityRecorder.MAX_SESSIONS,
+      );
       return [];
     }
     const warning = Boolean(ses.connectionWarning);
-    this.sessions.set(ses.id, { status: ses.status, connectionWarning: warning });
+    setBoundedMap(
+      this.sessions,
+      ses.id,
+      { engagementId: ses.engagementId, status: ses.status, connectionWarning: warning },
+      ActivityRecorder.MAX_SESSIONS,
+    );
     const base = {
       engagementId: ses.engagementId,
       actor: ses.title,
@@ -305,7 +356,12 @@ export class ActivityRecorder {
 
   private onFinding(f: Finding): ActivityInput[] {
     const prev = this.findings.get(f.id);
-    this.findings.set(f.id, { reviewState: f.reviewState, status: f.status });
+    setBoundedMap(
+      this.findings,
+      f.id,
+      { engagementId: f.engagementId, reviewState: f.reviewState, status: f.status },
+      ActivityRecorder.MAX_FINDINGS,
+    );
     // First sighting of a finding that has already been edited: we can't know what changed.
     if (!prev && f.createdAt !== f.updatedAt) return [];
     const creator = this.sessionActor(f.createdBySessionId);

@@ -31,9 +31,6 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Lint (Biome)
-        # Report-only initially: the existing tree still has findings in files
-        # owned by other workstreams. Flip to blocking once they are cleared.
-        continue-on-error: true
         run: bun run lint
 
       - name: ShellCheck install.sh

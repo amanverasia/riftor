@@ -46,6 +46,23 @@ describe("Session token authority (#137)", () => {
   let child: { id: string; token: string };
   let child2: { id: string; token: string };
 
+  async function makeSession(label: string, opts: { role?: AgentRole; parentSessionId?: string } = {}) {
+    const tokenPath = join(tmpDir, `${label}-token`);
+    const scriptPath = join(tmpDir, `${label}-agent.cjs`);
+    writeFileSync(scriptPath, mockAgentScript(tokenPath), { mode: 0o600 });
+    const ses = await srv.sessionManager.createSession({
+      engagementId,
+      title: label,
+      role: opts.role,
+      parentSessionId: opts.parentSessionId,
+      customCommand: { command: process.execPath, args: [scriptPath] },
+    });
+    for (let attempt = 0; attempt < 200 && !existsSync(tokenPath); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return { id: ses.id, token: readFileSync(tokenPath, "utf8") };
+  }
+
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), "riftor-session-authority-test-"));
     srv = await startRiftorServer({ dataDir: tmpDir, port: 0, host: "127.0.0.1" });
@@ -55,23 +72,6 @@ describe("Session token authority (#137)", () => {
     });
     engagementId = engagement.id;
     engagementWorkdir = engagement.workdir;
-
-    async function makeSession(label: string, opts: { role?: AgentRole; parentSessionId?: string } = {}) {
-      const tokenPath = join(tmpDir, `${label}-token`);
-      const scriptPath = join(tmpDir, `${label}-agent.cjs`);
-      writeFileSync(scriptPath, mockAgentScript(tokenPath), { mode: 0o600 });
-      const ses = await srv.sessionManager.createSession({
-        engagementId,
-        title: label,
-        role: opts.role,
-        parentSessionId: opts.parentSessionId,
-        customCommand: { command: process.execPath, args: [scriptPath] },
-      });
-      for (let attempt = 0; attempt < 200 && !existsSync(tokenPath); attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      return { id: ses.id, token: readFileSync(tokenPath, "utf8") };
-    }
 
     grandparent = await makeSession("Grandparent Orchestrator", { role: "orchestrator" });
     caller = await makeSession("Caller Parent", { parentSessionId: grandparent.id });
@@ -302,6 +302,10 @@ describe("Session token authority (#137)", () => {
   });
 
   test("session tokens cannot guide, settle or archive sessions outside their subtree", async () => {
+    const lifecycleSibling = await makeSession("Lifecycle Sibling", { parentSessionId: grandparent.id });
+    const lifecycleChild = await makeSession("Lifecycle Child", { parentSessionId: caller.id });
+    const lifecycleChild2 = await makeSession("Lifecycle Child Two", { parentSessionId: caller.id });
+
     // Guiding the supervising orchestrator (which would auto-resume it) is denied.
     const guideAncestor = await api(`/api/agent/sessions/${grandparent.id}/prompt`, caller.token, {
       method: "POST",
@@ -310,33 +314,33 @@ describe("Session token authority (#137)", () => {
     expect(guideAncestor.status).toBe(403);
 
     // Guiding a stopped sibling must leave it stopped.
-    srv.sessionManager.stopSession(sibling.id);
-    const stoppedSibling = srv.stores.getSession(sibling.id);
-    const guideSibling = await api(`/api/agent/sessions/${sibling.id}/prompt`, caller.token, {
+    srv.sessionManager.stopSession(lifecycleSibling.id);
+    const stoppedSibling = srv.stores.getSession(lifecycleSibling.id);
+    const guideSibling = await api(`/api/agent/sessions/${lifecycleSibling.id}/prompt`, caller.token, {
       method: "POST",
       body: JSON.stringify({ message: "Sibling, stand down" }),
     });
     expect(guideSibling.status).toBe(403);
-    expect(srv.stores.getSession(sibling.id)).toEqual(stoppedSibling);
+    expect(srv.stores.getSession(lifecycleSibling.id)).toEqual(stoppedSibling);
     for (const action of ["resume", "stop"]) {
-      const response = await api(`/api/sessions/${sibling.id}/${action}`, caller.token, { method: "POST" });
+      const response = await api(`/api/sessions/${lifecycleSibling.id}/${action}`, caller.token, { method: "POST" });
       expect(response.status).toBe(403);
     }
 
     // Guiding a descendant still works.
-    const guideChild = await api(`/api/agent/sessions/${child.id}/prompt`, caller.token, {
+    const guideChild = await api(`/api/agent/sessions/${lifecycleChild.id}/prompt`, caller.token, {
       method: "POST",
       body: JSON.stringify({ message: "Continue the recon" }),
     });
     expect(guideChild.status).toBe(200);
 
     // Settling a sibling is denied and leaves it untouched.
-    const settleSibling = await api(`/api/agent/sessions/${sibling.id}/settle`, caller.token, {
+    const settleSibling = await api(`/api/agent/sessions/${lifecycleSibling.id}/settle`, caller.token, {
       method: "POST",
       body: JSON.stringify({ summary: "Shut down by sibling" }),
     });
     expect(settleSibling.status).toBe(403);
-    expect(srv.stores.getSession(sibling.id)?.status).not.toBe("settled");
+    expect(srv.stores.getSession(lifecycleSibling.id)?.status).not.toBe("settled");
 
     // Archiving the supervising orchestrator or a sibling is denied.
     const archiveAncestor = await api(`/api/agent/sessions/${grandparent.id}/archive`, caller.token, {
@@ -346,28 +350,28 @@ describe("Session token authority (#137)", () => {
     expect(archiveAncestor.status).toBe(403);
     expect(srv.stores.getSession(grandparent.id)?.status).not.toBe("archived");
 
-    const archiveSibling = await api(`/api/agent/sessions/${sibling.id}/archive`, caller.token, {
+    const archiveSibling = await api(`/api/agent/sessions/${lifecycleSibling.id}/archive`, caller.token, {
       method: "POST",
       body: JSON.stringify({ reason: "Deposed" }),
     });
     expect(archiveSibling.status).toBe(403);
-    expect(srv.stores.getSession(sibling.id)?.status).not.toBe("archived");
+    expect(srv.stores.getSession(lifecycleSibling.id)?.status).not.toBe("archived");
 
     // Archiving a descendant still works.
-    const archiveChild2 = await api(`/api/agent/sessions/${child2.id}/archive`, caller.token, {
+    const archiveChild2 = await api(`/api/agent/sessions/${lifecycleChild2.id}/archive`, caller.token, {
       method: "POST",
       body: JSON.stringify({ reason: "Done" }),
     });
     expect(archiveChild2.status).toBe(200);
-    expect(srv.stores.getSession(child2.id)?.status).toBe("archived");
+    expect(srv.stores.getSession(lifecycleChild2.id)?.status).toBe("archived");
 
     // Settling a descendant still works.
-    const settleChild = await api(`/api/agent/sessions/${child.id}/settle`, caller.token, {
+    const settleChild = await api(`/api/agent/sessions/${lifecycleChild.id}/settle`, caller.token, {
       method: "POST",
       body: JSON.stringify({ summary: "Wrapped up" }),
     });
     expect(settleChild.status).toBe(200);
-    expect(srv.stores.getSession(child.id)?.status).toBe("settled");
+    expect(srv.stores.getSession(lifecycleChild.id)?.status).toBe("settled");
   });
 
   test("a remote session delegates only to its own machine, including when machineId is omitted", async () => {
