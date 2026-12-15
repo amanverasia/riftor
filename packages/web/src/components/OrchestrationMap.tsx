@@ -525,10 +525,6 @@ export function OrchestrationMap({
             setSelectedSessionId((cur) => (cur === id ? null : id));
             setActionError(null);
           }}
-          onSelectSession={(id) => {
-            setSelectedSessionId(id);
-            setActionError(null);
-          }}
           onOpenSession={onOpenSession}
           onLaunchPreset={(role) => void launchOrchestrator({ role })}
           onOpenSpawnModal={() => {

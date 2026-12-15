@@ -7,6 +7,18 @@ Mission Control is the web UI served by the control plane. Open the URL that `ri
 
 The sidebar groups the app into engagement views and infrastructure views.
 
+## Keyboard and screen readers
+
+- The **Engagement** selector is in the sidebar. If you have edit access, press
+  `Enter` on the menu button beside it, then use `↑` and `↓` to move between
+  the available actions. `Tab` leaves the menu.
+- `Escape` closes one menu, drawer or dialog at a time and returns focus to its
+  opener. For example, closing a dialog over the mobile navigation drawer
+  leaves the drawer open.
+- On a dashboard card, the title and **Transcript** are separate tab stops.
+  Screen readers announce when the transcript is updating and how many entries
+  it contains. Tab to **Session transcript** to read the text at your own pace.
+
 ## Engagement views
 
 | View | What it shows |
@@ -29,7 +41,7 @@ The sidebar groups the app into engagement views and infrastructure views.
 
 ## Approvals
 
-Approvals open in a drawer from anywhere in the app. Each shows the session, the host or command, and the choices: **Allow Once**, **Allow Host for Engagement** or **Deny**. Press `Escape` to dismiss drawers and dialogs. The approval records which operator decided.
+Approvals open in a drawer from anywhere in the app. Each shows the session, the host or command, and the choices: **Allow Once**, **Allow Host for Engagement** or **Deny**. The approval records which operator decided.
 
 ## Roles in the UI
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AgentSession, Asset, AuthPrincipal, Engagement, Evidence, Finding, FindingSeverity, Machine } from "@riftor/contracts";
 import { Download, FileCheck2, GitMerge, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
@@ -7,7 +7,7 @@ import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { EvidenceComparePanel } from "./EvidenceComparePanel.tsx";
 import { FINDING_STATUSES, FindingReviewPanel, REVIEW_LABELS } from "./FindingReviewPanel.tsx";
 import { ReportPreviewModal } from "./ReportPreviewModal.tsx";
-import { useModalFocus } from "../lib/useModalFocus.ts";
+import { Modal } from "./Modal.tsx";
 
 interface Props {
   engagement: Engagement;
@@ -170,8 +170,6 @@ export function FindingsView({
     for (const id of finding.assetIds) if (!assetChoices.has(id)) assetChoices.set(id, finding.endpoint || id);
   }
   const [showAdd, setShowAdd] = useState(false);
-  const addFindingRef = useRef<HTMLFormElement>(null);
-  useModalFocus(showAdd && !readOnly, addFindingRef);
   const [showReport, setShowReport] = useState(false);
   const [title, setTitle] = useState("");
   const [severity, setSeverity] = useState<FindingSeverity>("medium");
@@ -620,13 +618,8 @@ export function FindingsView({
         }}
       />
       {showAdd && !readOnly && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
+        <Modal aria-label="Add security finding" onDismiss={() => setShowAdd(false)}>
           <form
-            ref={addFindingRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Add security finding"
-            onKeyDown={(event) => { if (event.key === "Escape") setShowAdd(false); }}
             onSubmit={addFinding}
             className="w-full max-w-lg space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
           >
@@ -636,7 +629,6 @@ export function FindingsView({
                 Title
                 <input
                   required
-                  autoFocus
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
@@ -706,7 +698,7 @@ export function FindingsView({
               </button>
             </div>
           </form>
-        </div>
+        </Modal>
       )}
     </div>
   );

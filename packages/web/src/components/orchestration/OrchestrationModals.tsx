@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   AgentSession,
   AvailableModel,
@@ -8,7 +8,7 @@ import type {
 } from "@riftor/contracts";
 import { Network, X, Zap } from "lucide-react";
 import { apiFetch } from "../../api.ts";
-import { useModalFocus } from "../../lib/useModalFocus.ts";
+import { Modal } from "../Modal.tsx";
 import {
   ORCHESTRATOR_ROLE_CARDS,
   ROLE_META,
@@ -43,9 +43,6 @@ export function OrchestrationModals({
   onClose,
   onLaunch,
 }: OrchestrationModalsProps) {
-  const spawnOrchRef = useRef<HTMLDivElement>(null);
-  useModalFocus(open && !readOnly, spawnOrchRef, onClose);
-
   const [orchRole, setOrchRole] = useState<OrchestratorLeadRole>("red_teamer");
   const [orchTitle, setOrchTitle] = useState("");
   const [orchGoal, setOrchGoal] = useState("");
@@ -97,14 +94,8 @@ export function OrchestrationModals({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs">
-      <div
-        ref={spawnOrchRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="spawn-orch-title"
-        className="w-full max-w-xl space-y-4 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
-      >
+    <Modal aria-labelledby="spawn-orch-title" onDismiss={onClose}>
+      <div className="w-full max-w-xl space-y-4 rounded-2xl border border-border bg-surface p-5 shadow-2xl">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Network className="h-4 w-4 text-accent" />
@@ -271,6 +262,6 @@ export function OrchestrationModals({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

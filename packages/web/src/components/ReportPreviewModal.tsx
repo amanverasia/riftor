@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Engagement } from "@riftor/contracts";
 import { apiFetch } from "../api.ts";
+import { Modal } from "./Modal.tsx";
 
 const formats = [
   { id: "markdown", label: "Markdown", extension: "md", mime: "text/markdown" },
@@ -33,7 +34,7 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
   readOnly?: boolean;
   close: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const redactionToggle = useRef<HTMLButtonElement>(null);
   const [format, setFormat] = useState<(typeof formats)[number]>(formats[0]);
   const [htmlView, setHtmlView] = useState<"rendered" | "source">("rendered");
   const [approvedOnly, setApprovedOnly] = useState(false);
@@ -51,12 +52,6 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
   const [response, setResponse] = useState<{ request: string; preview?: Preview; error?: string } | null>(null);
   const current = response?.request === request ? response : null;
   const preview = current?.preview?.redacted === redacted ? current.preview : undefined;
-
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -88,6 +83,11 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
     update();
   }
 
+  function cancelConfirmation() {
+    setConfirming(false);
+    redactionToggle.current?.focus();
+  }
+
   async function copy() {
     if (!preview || preview.encoding === "base64") return;
     try {
@@ -112,13 +112,11 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return (
-    <dialog ref={dialog} onCancel={(event) => { event.preventDefault(); if (confirming) setConfirming(false); else close(); }}
-      aria-labelledby="report-preview-title"
-      className="m-auto max-h-[90dvh] w-[min(94vw,60rem)] min-w-0 overflow-auto rounded-xl border border-border bg-surface p-4 text-ink shadow-xl backdrop:bg-black/45">
+  const panel = (
+    <div className="max-h-[90dvh] w-[min(94vw,60rem)] min-w-0 overflow-auto rounded-xl border border-border bg-surface p-4 text-ink shadow-xl">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="report-preview-title" className="text-base font-semibold">Report preview</h2>
-        <button type="button" onClick={close} autoFocus className="rounded-lg border border-border px-2 py-1 text-xs hover:bg-surface-hover">Close</button>
+        <button type="button" onClick={close} className="rounded-lg border border-border px-2 py-1 text-xs hover:bg-surface-hover">Close</button>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Report format">
         {formats.map((choice) => (
@@ -149,7 +147,7 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
           }} />
           Approved only
         </label>
-        {!readOnly && <button type="button" aria-pressed={!redacted} className="rounded-lg border border-border px-2 py-1 hover:bg-surface-hover"
+        {!readOnly && <button ref={redactionToggle} type="button" aria-pressed={!redacted} className="rounded-lg border border-border px-2 py-1 hover:bg-surface-hover"
           onClick={() => {
             if (redacted) setConfirming(true);
             else changeOptions(() => setUnredacted(false));
@@ -163,7 +161,7 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
       {!readOnly && confirming && <div className="mt-3 space-y-2 rounded-lg border border-warn bg-warn-surface p-3 text-xs">
         <p>Unredacted reports may contain credentials and local paths. Confirm to reveal them.</p>
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setConfirming(false)} className="rounded border border-border px-2 py-1">Cancel</button>
+          <button type="button" onClick={cancelConfirmation} className="rounded border border-border px-2 py-1">Cancel</button>
           <button type="button" onClick={() => {
             setConfirming(false);
             changeOptions(() => setUnredacted(true));
@@ -198,6 +196,11 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
         <button type="button" disabled={!preview} onClick={download}
           className="rounded-lg bg-accent px-3 py-1.5 text-accent-fg disabled:opacity-50">Download</button>
       </div>
-    </dialog>
+    </div>
+  );
+  return (
+    <Modal aria-labelledby="report-preview-title" onDismiss={confirming ? cancelConfirmation : close}>
+      {panel}
+    </Modal>
   );
 }

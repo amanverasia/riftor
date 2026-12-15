@@ -38,7 +38,6 @@ interface OrchestrationCanvasProps {
   actionBusy: boolean;
   machineName: (id: string) => string;
   onToggleSelectSession: (id: string) => void;
-  onSelectSession: (id: string) => void;
   onOpenSession: (id: string) => void;
   onLaunchPreset: (role: "red_teamer" | "report_maker") => void;
   onOpenSpawnModal: () => void;
@@ -66,7 +65,6 @@ export function OrchestrationCanvas({
   actionBusy,
   machineName,
   onToggleSelectSession,
-  onSelectSession,
   onOpenSession,
   onLaunchPreset,
   onOpenSpawnModal,
@@ -174,7 +172,6 @@ export function OrchestrationCanvas({
         liveDelta={liveDeltas[s.id]}
         kidsCount={(childrenByParent.get(s.id) ?? []).length}
         onToggleSelect={onToggleSelectSession}
-        onSelect={onSelectSession}
         onOpenSession={onOpenSession}
       />
     );
