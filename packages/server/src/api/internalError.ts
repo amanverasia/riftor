@@ -6,7 +6,7 @@ function sourceLocations(error: unknown): string[] {
     const locations: string[] = [];
     for (const frame of error.stack.split("\n").slice(1, 25)) {
       if (!frame.trimStart().startsWith("at ")) continue;
-      const match = /[\\/](routes\.ts|index\.ts|main\.js):(\d{1,7}):(\d{1,7})\)?$/.exec(frame);
+      const match = /[\\/](routes\.ts|index\.ts):(\d{1,7}):(\d{1,7})\)?$/.exec(frame);
       if (match) locations.push(`${match[1]}:${match[2]}:${match[3]}`);
       if (locations.length === 5) break;
     }
@@ -17,8 +17,7 @@ function sourceLocations(error: unknown): string[] {
   }
 }
 
-export function internalError(req: Request, error?: unknown): Response {
-  const requestId = crypto.randomUUID();
+export function internalError(req: Request, requestId: string, error?: unknown): Response {
   const method = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(req.method) ? req.method : "OTHER";
   console.error(JSON.stringify({
     event: "http.internal_error",

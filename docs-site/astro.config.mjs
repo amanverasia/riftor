@@ -57,6 +57,7 @@ export default defineConfig({
             { label: 'Archives', slug: 'guides/archives' },
             { label: 'Webhooks and notifications', slug: 'guides/webhooks' },
             { label: 'Budgets', slug: 'guides/budgets' },
+            { label: 'Monitoring and logs', slug: 'guides/monitoring' },
             { label: 'Access and privacy troubleshooting', slug: 'guides/access-troubleshooting' },
           ],
         },

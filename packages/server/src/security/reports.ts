@@ -7,6 +7,7 @@ import {
   type MethodologyItem,
 } from "@riftor/contracts";
 
+import { RIFTOR_VERSION } from "../version.ts";
 import type { ReportRedactor } from "./redact.ts";
 
 export type ReviewFilter = "non_rejected" | "approved" | "all";
@@ -375,7 +376,7 @@ function renderSarif({ engagement, findings, evidence }: ReportContext): string 
           tool: {
             driver: {
               name: "Riftor",
-              version: "1.11.0",
+              version: RIFTOR_VERSION,
               informationUri: "https://github.com/amanverasia/riftor",
               rules,
             },

@@ -13,6 +13,7 @@ import { BrowserManager, type BrowserManagerOptions } from "../browser/browserMa
 import { PiRpcClient } from "./piRpcClient.ts";
 import { buildAgentBaseEnv } from "./sessionEnv.ts";
 import { probeLocalMachine } from "./sshTransport.ts";
+import { RIFTOR_VERSION } from "../version.ts";
 
 export interface NodeDaemonOptions {
   controlPlaneUrl: string;
@@ -720,7 +721,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
             name: nodeName,
             capabilities,
             activeSessionIds: [...liveSessions.keys()],
-            nodeVersion: "1.11.0",
+            nodeVersion: RIFTOR_VERSION,
           },
         });
         // Replay control/state frames produced while the socket was down.
