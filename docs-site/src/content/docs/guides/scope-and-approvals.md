@@ -87,6 +87,8 @@ riftor approvals approve <id>
 riftor approvals deny <id>
 ```
 
+If the text contains a code such as `\u001b` or `\u202e`, look twice. Riftor writes control characters and changes of the reading direction like this, because they could otherwise hide or reorder a part of the command.
+
 Viewers cannot resolve approvals. See [Access and RBAC](/reference/access-rbac/). To get pinged when an approval is waiting, set up a [webhook](/guides/webhooks/).
 
 Decisions are delivered to the agent runtime before being committed. If a remote node is temporarily offline, resolution returns HTTP `503` and keeps the approval pending so you can retry once the node reconnects. If the agent process has exited or its stdin is closed, resolution returns HTTP `409`, expires the approval, unblocks the session into `error`, and surfaces the failure in the approval drawer.

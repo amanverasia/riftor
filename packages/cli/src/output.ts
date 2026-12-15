@@ -1,11 +1,26 @@
-import type {
-  AccessTokenRecord,
-  AgentSession,
-  ApprovalRequest,
-  Engagement,
-  Machine,
-  NodeJoinTokenRecord,
+import {
+  type AccessTokenRecord,
+  type AgentSession,
+  type ApprovalRequest,
+  type Engagement,
+  type Machine,
+  type NodeJoinTokenRecord,
+  visibleText,
 } from "@riftor/contracts";
+
+/**
+ * Makes `console` safe for text from a target, an agent or another server. The CLI uses no
+ * control characters of its own there, so it can spell out all of them.
+ */
+export function protectTerminal(): void {
+  for (const method of ["log", "info", "warn", "error"] as const) {
+    const print = console[method].bind(console);
+    console[method] = (...values: unknown[]) => print(...values.map((value) => {
+      if (value instanceof Error) return visibleText(value.stack ?? value.message);
+      return typeof value === "string" ? visibleText(value) : value;
+    }));
+  }
+}
 
 /** The subset of `GET /api/state` the CLI summarises. */
 export interface StateSnapshot {
@@ -54,7 +69,9 @@ export function formatSessionLine(s: AgentSession): string {
 }
 
 export function formatApprovalLine(a: ApprovalRequest): string {
-  return `${a.id}  [${a.kind}]  session=${a.sessionId}  ${a.title}: ${a.message}`;
+  // Indented, so that a line break in the text can't start what looks like another approval.
+  const text = `${a.title}: ${a.message}`.replaceAll("\n", "\n    ");
+  return `${a.id}  [${a.kind}]  session=${a.sessionId}  ${text}`;
 }
 
 export function formatEngagementLine(e: Engagement): string {

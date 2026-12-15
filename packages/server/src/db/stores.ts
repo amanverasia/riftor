@@ -48,6 +48,7 @@ import {
   type SessionMessagePage,
   type SessionMessageRole,
   type SessionStatus,
+  visibleText,
 } from "@riftor/contracts";
 import { computeEvidenceSha256, EvidenceChain, type EvidenceChainAnchor } from "./evidenceChain.ts";
 import { newId } from "./ids.ts";
@@ -1468,8 +1469,8 @@ export class RiftorStores {
         input.sessionId,
         input.machineId,
         input.kind,
-        input.title,
-        input.message,
+        visibleText(input.title),
+        visibleText(input.message),
         JSON.stringify(input.details ?? {}),
         input.options ? JSON.stringify(input.options) : null,
         input.rpcRequestId ?? null,

