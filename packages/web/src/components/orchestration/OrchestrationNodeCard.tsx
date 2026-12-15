@@ -3,6 +3,8 @@ import {
   type AgentSession,
 } from "@riftor/contracts";
 import { ExternalLink, Sparkles } from "lucide-react";
+import { memo } from "react";
+import { type LiveDelta, type LiveDeltaStore, useLiveDelta } from "../../lib/liveDeltas.ts";
 import { ROLE_META, STATUS_STYLE } from "./types.ts";
 
 interface OrchestrationNodeCardProps {
@@ -13,17 +15,46 @@ interface OrchestrationNodeCardProps {
   inChain: boolean;
   dimmed: boolean;
   hasPulse: boolean;
-  liveDelta?: { text: string; thinking: string };
+  liveDeltas: LiveDeltaStore;
   kidsCount: number;
   onToggleSelect: (sessionId: string) => void;
   onOpenSession: (sessionId: string) => void;
+}
+
+function livePreview(delta: LiveDelta | undefined): string {
+  return delta && !isMeaninglessAssistantFiller(delta.text) ? delta.text.trim().slice(-90) : "";
+}
+
+/** What the agent is writing right now, else its last activity and summary. */
+function SessionActivity({ session, liveDeltas }: { session: AgentSession; liveDeltas: LiveDeltaStore }) {
+  const preview = useLiveDelta(liveDeltas, session.id, livePreview);
+  if (preview) {
+    return (
+      <div className="line-clamp-2 rounded-md border border-accent/25 bg-accent-surface/40 px-2 py-1 font-mono text-[10px] text-ink-2">
+        {preview}
+      </div>
+    );
+  }
+  return (
+    <>
+      {session.lastActivity && (
+        <div className="flex items-center gap-1.5 rounded-md border border-border-soft bg-canvas px-2 py-1 text-[10.5px] text-ink-2">
+          <Sparkles className="h-3 w-3 shrink-0 text-accent" />
+          <span className="truncate">{session.lastActivity}</span>
+        </div>
+      )}
+      {session.summary && (
+        <p className="line-clamp-2 text-[10.5px] leading-snug text-ink-muted">{session.summary}</p>
+      )}
+    </>
+  );
 }
 
 /**
  * Interactive session node card rendered inside the OrchestrationMap tree and
  * standalone list. Preserves `data-node-id` for SVG Bezier connector measurement.
  */
-export function OrchestrationNodeCard({
+export const OrchestrationNodeCard = memo(function OrchestrationNodeCard({
   session: s,
   isRoot,
   machineName,
@@ -31,7 +62,7 @@ export function OrchestrationNodeCard({
   inChain,
   dimmed,
   hasPulse,
-  liveDelta,
+  liveDeltas,
   kidsCount,
   onToggleSelect,
   onOpenSession,
@@ -41,10 +72,6 @@ export function OrchestrationNodeCard({
   const statusInfo = STATUS_STYLE[s.status] ?? STATUS_STYLE.idle;
   const isWorking = s.status === "working" || s.status === "starting";
   const isArchivingDim = s.status === "archived";
-  const deltaPreview =
-    liveDelta?.text && !isMeaninglessAssistantFiller(liveDelta.text)
-      ? liveDelta.text.trim().slice(-90)
-      : "";
 
   return (
     <div
@@ -107,21 +134,7 @@ export function OrchestrationNodeCard({
           </div>
         </div>
 
-        {/* Live activity / delta or summary */}
-        {deltaPreview ? (
-          <div className="line-clamp-2 rounded-md border border-accent/25 bg-accent-surface/40 px-2 py-1 font-mono text-[10px] text-ink-2">
-            {deltaPreview}
-          </div>
-        ) : s.lastActivity ? (
-          <div className="flex items-center gap-1.5 rounded-md border border-border-soft bg-canvas px-2 py-1 text-[10.5px] text-ink-2">
-            <Sparkles className="h-3 w-3 shrink-0 text-accent" />
-            <span className="truncate">{s.lastActivity}</span>
-          </div>
-        ) : null}
-
-        {s.summary && !deltaPreview && (
-          <p className="line-clamp-2 text-[10.5px] leading-snug text-ink-muted">{s.summary}</p>
-        )}
+        <SessionActivity session={s} liveDeltas={liveDeltas} />
       </div>
 
       {/* Footer quick-open */}
@@ -145,4 +158,4 @@ export function OrchestrationNodeCard({
       )}
     </div>
   );
-}
+});

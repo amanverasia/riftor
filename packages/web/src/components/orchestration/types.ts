@@ -7,6 +7,7 @@ import type {
   ProviderKind,
   SessionStatus,
 } from "@riftor/contracts";
+import type { LiveDeltaStore } from "../../lib/liveDeltas.ts";
 import {
   Crown,
   FileText,
@@ -22,7 +23,7 @@ export interface OrchestrationMapProps {
   machines: Machine[];
   sessions: AgentSession[];
   orchestrationEvents: OrchestrationEvent[];
-  liveDeltas: Record<string, { text: string; thinking: string }>;
+  liveDeltas: LiveDeltaStore;
   readOnly?: boolean;
   onOpenSession: (sessionId: string) => void;
   onSessionCreated: (s: AgentSession) => void;

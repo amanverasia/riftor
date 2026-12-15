@@ -8,7 +8,10 @@ import type {
 } from "@riftor/contracts";
 import { Check, Copy, Globe, KeyRound, Lock, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
 import { apiFetch, getStoredToken } from "../api.ts";
+import { useAsyncAction } from "../lib/asyncAction.ts";
+import { useCopy } from "../lib/clipboard.ts";
 import { buildCopyLinkUrl } from "../lib/urlState.ts";
+import { ActionError } from "./ActionError.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 interface Props {
@@ -31,7 +34,8 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
   const [engagementId, setEngagementId] = useState("");
   const [expiresHours, setExpiresHours] = useState("24");
   const [justCreated, setJustCreated] = useState<{ record: AccessTokenRecord; rawToken: string } | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copy, copied, failed } = useCopy();
+  const creation = useAsyncAction();
 
   const isAdmin = principal?.role === "admin";
 
@@ -56,12 +60,6 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
     void refresh();
   }, [isAdmin]);
 
-  async function copy(key: string, value: string) {
-    await navigator.clipboard.writeText(value).catch(() => {});
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1600);
-  }
-
   async function toggleServe(enable: boolean) {
     setServeBusy(true);
     setErrorMsg(null);
@@ -79,10 +77,9 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
     }
   }
 
-  async function createToken(e: React.FormEvent) {
+  function createToken(e: React.FormEvent) {
     e.preventDefault();
-    setErrorMsg(null);
-    try {
+    void creation.run(async () => {
       const hrs = Number(expiresHours);
       const res = await apiFetch<{ record: AccessTokenRecord; rawToken: string }>("/api/access/tokens", {
         method: "POST",
@@ -96,9 +93,7 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
       setJustCreated(res);
       setTokens((prev) => [res.record, ...prev]);
       setLabel("");
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
+    });
   }
 
   async function revokeToken(id: string): Promise<string | null> {
@@ -218,11 +213,12 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                     <div className="truncate font-mono text-ink">{url}</div>
                   </div>
                   <button
-                    onClick={() => copy(k, full)}
+                    type="button"
+                    onClick={() => void copy(full, k)}
                     className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-[11px] font-medium text-ink hover:bg-surface-hover"
                   >
-                    {copiedKey === k ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                    Copy link
+                    {copied(k) ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                    {failed(k) ? "Copy failed" : "Copy link"}
                   </button>
                 </div>
               );
@@ -300,10 +296,12 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
             </label>
             <button
               type="submit"
-              className="w-full rounded-lg bg-accent py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
+              disabled={creation.busy}
+              className="w-full rounded-lg bg-accent py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
             >
-              Generate Scoped Token
+              {creation.busy ? "Generating..." : "Generate Scoped Token"}
             </button>
+            <ActionError prefix="Could not create the token" message={creation.error} />
 
             {justCreated && (
               <div className="space-y-2 rounded-lg border border-accent/35 bg-accent-surface p-3 text-xs">
@@ -316,17 +314,16 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                 <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
-                    onClick={() => copy("new-raw", justCreated.rawToken)}
+                    onClick={() => void copy(justCreated.rawToken, "new-raw")}
                     className="rounded border border-border bg-surface px-2 py-1 text-[11px] font-medium text-ink"
                   >
-                    {copiedKey === "new-raw" ? "Copied token!" : "Copy token"}
+                    {copied("new-raw") ? "Copied token!" : failed("new-raw") ? "Copy failed" : "Copy token"}
                   </button>
                   {(ts?.reachableUrls.tailscaleDns || ts?.reachableUrls.tailscaleIp || ts?.reachableUrls.local) && (
                     <button
                       type="button"
                       onClick={() =>
-                        copy(
-                          "new-url",
+                        void copy(
                           buildPairingUrl(
                             ts?.reachableUrls.serve ||
                               ts?.reachableUrls.tailscaleDns ||
@@ -335,11 +332,12 @@ export function AccessTailscaleView({ engagements, principal }: Props) {
                               window.location.origin,
                             justCreated.rawToken,
                           ),
+                          "new-url",
                         )
                       }
                       className="rounded bg-accent px-2 py-1 text-[11px] font-semibold text-accent-fg"
                     >
-                      {copiedKey === "new-url" ? "Copied link!" : "Copy Tailscale Pair Link"}
+                      {copied("new-url") ? "Copied link!" : failed("new-url") ? "Copy failed" : "Copy Tailscale Pair Link"}
                     </button>
                   )}
                 </div>

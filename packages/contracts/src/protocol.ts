@@ -48,7 +48,12 @@ export interface CaidoRequestSummary {
   createdAt?: string;
 }
 
+/** How often the control plane sends `heartbeat` to every `/ws` client. */
+export const WS_HEARTBEAT_INTERVAL_MS = 15_000;
+
 export type ServerWsEvent =
+  /** Proves a quiet connection is still alive. Browsers hide protocol-level pings. */
+  | { type: "heartbeat" }
   | {
       type: "snapshot";
       engagements: Engagement[];

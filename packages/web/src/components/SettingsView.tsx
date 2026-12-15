@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import type { Engagement, Finding } from "@riftor/contracts";
 import { Activity, Archive, Bell, ChevronDown, ChevronRight, Download, Key, Monitor, Moon, Sun, Upload } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { useAsyncAction } from "../lib/asyncAction.ts";
 import type { ThemeMode } from "../theme.ts";
+import { ActionError } from "./ActionError.tsx";
 import { CaidoView } from "./CaidoView.tsx";
 import { TelemetrySettingsSection, type TelemetrySettings } from "./TelemetrySettings.tsx";
 
@@ -80,6 +82,7 @@ export function SettingsView({
   const [secretsMeta, setSecretsMeta] = useState<SecretsMeta>({});
   const [caidoExpanded, setCaidoExpanded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const credentials = useAsyncAction();
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveStatus, setArchiveStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
@@ -113,21 +116,23 @@ export function SettingsView({
     setEngWebhookCooldown(override?.cooldownSec !== undefined ? String(override.cooldownSec) : "");
   }, [engagement?.id, secretsMeta]);
 
-  async function saveOsintSecrets(e: React.FormEvent) {
+  function saveOsintSecrets(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch("/api/secrets", {
-      method: "PUT",
-      body: JSON.stringify({
-        ...(shodanKey.trim() ? { shodanApiKey: shodanKey.trim() } : {}),
-        ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {}),
-      }),
+    setNotice(null);
+    void credentials.run(async () => {
+      await apiFetch("/api/secrets", {
+        method: "PUT",
+        body: JSON.stringify({
+          ...(shodanKey.trim() ? { shodanApiKey: shodanKey.trim() } : {}),
+          ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {}),
+        }),
+      });
+      setShodanKey("");
+      setGithubToken("");
+      setNotice("API keys saved cleanly to secrets.json (0600).");
+      setTimeout(() => setNotice(null), 3000);
+      setSecretsMeta(await apiFetch<SecretsMeta>("/api/secrets"));
     });
-    setShodanKey("");
-    setGithubToken("");
-    const meta = await apiFetch<typeof secretsMeta>("/api/secrets");
-    setSecretsMeta(meta);
-    setNotice("API keys saved cleanly to secrets.json (0600).");
-    setTimeout(() => setNotice(null), 3000);
   }
 
   function toggleWebhookEvent(id: string) {
@@ -441,6 +446,7 @@ export function SettingsView({
               {notice}
             </div>
           )}
+          <ActionError message={credentials.error} />
 
           <form onSubmit={saveOsintSecrets} className="grid gap-3 md:grid-cols-3 items-end">
             <label className="text-xs text-ink-2">
@@ -466,9 +472,10 @@ export function SettingsView({
             <div>
               <button
                 type="submit"
-                className="w-full rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
+                disabled={credentials.busy}
+                className="w-full rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
               >
-                Save Credentials
+                {credentials.busy ? "Saving..." : "Save Credentials"}
               </button>
             </div>
           </form>

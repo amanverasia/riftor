@@ -10,9 +10,8 @@ import type {
   Engagement,
   EngagementSnapshot,
   Evidence,
+  Finding,
   Machine,
-  NoiseProfile,
-  ScopeMode,
   ServerWsEvent,
   SessionMessage,
 } from "@riftor/contracts";
@@ -35,17 +34,20 @@ import {
   Sun,
   Terminal,
   WandSparkles,
-  WifiOff,
   X,
 } from "lucide-react";
-import { apiFetch, buildWsUrl, getStoredToken, rejectAuthToken } from "./api.ts";
+import { apiFetch } from "./api.ts";
 import { AuthBoundary } from "./components/AuthBoundary.tsx";
 import { ApprovalDrawer } from "./components/ApprovalDrawer.tsx";
+import { ConnectionBadge, ConnectionBanner } from "./components/ConnectionStatus.tsx";
 import { DashboardView } from "./components/DashboardView.tsx";
 import { EngagementMenu } from "./components/EngagementMenu.tsx";
+import { CreateEngagementModal, DeleteEngagementModal, EditEngagementModal } from "./components/EngagementModals.tsx";
 import { Modal } from "./components/Modal.tsx";
 import type { FindingsFilter, NavIntent, NavTab } from "./lib/attentionQueue.ts";
+import { LiveDeltaStore } from "./lib/liveDeltas.ts";
 import { applyNavParams, parseNavParams, type NavUrlState } from "./lib/urlState.ts";
+import { useLiveConnection } from "./lib/useLiveConnection.ts";
 import { useTheme } from "./theme.ts";
 import { TelemetryNoticeBanner, useTelemetrySettings } from "./components/TelemetrySettings.tsx";
 
@@ -88,8 +90,15 @@ function TabFallback() {
   );
 }
 
-type WsConnectionState = "connecting" | "live" | "reconnecting" | "disconnected";
-const MAX_AUTOMATIC_RETRIES = 5;
+/** Replace the item with the same id, or add it at the end. */
+function upsert<T extends { id: string }>(items: T[], item: T): T[] {
+  return items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [...items, item];
+}
+
+/** Replace the item with the same id, or add it at the front. */
+function upsertFirst<T extends { id: string }>(items: T[], item: T): T[] {
+  return items.some((x) => x.id === item.id) ? items.map((x) => (x.id === item.id ? item : x)) : [item, ...items];
+}
 
 export function App() {
   const theme = useTheme();
@@ -132,13 +141,10 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
   const [sessionMessagesLoading, setSessionMessagesLoading] = useState(false);
   const [sessionMessagesError, setSessionMessagesError] = useState<string | null>(null);
   const [sessionMessagesReload, setSessionMessagesReload] = useState(0);
-  const [liveDeltas, setLiveDeltas] = useState<Record<string, { text: string; thinking: string }>>({});
-
-  const [wsState, setWsState] = useState<WsConnectionState>("connecting");
-  const [reconnectAttempt, setReconnectAttempt] = useState(0);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
-  const [staleNowTick, setStaleNowTick] = useState(() => Date.now());
-  const wsReconnectRef = useRef<(() => void) | null>(null);
+  // Streaming output must not be state here: every token would render the whole workspace.
+  const [liveDeltas] = useState(() => new LiveDeltaStore());
+  const connection = useLiveConnection({ onEvent: applyServerEvent, onReconnect: resync });
+  const { markSynced } = connection;
 
   const [activeTab, setActiveTab] = useState<NavTab>(initialUrl.tab ?? "dashboard");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -169,6 +175,8 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     status: initialUrl.findingStatus,
     q: initialUrl.findingQuery,
   }));
+  const findingsViewRef = useRef(findingsView);
+  findingsViewRef.current = findingsView;
   const [activityFilters, setActivityFilters] = useState({
     query: initialUrl.activityQuery ?? "",
     group: initialUrl.activityType ?? "",
@@ -183,24 +191,10 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
   const [showSetupWizard, setShowSetupWizard] = useState(false);
   const [sampleBusy, setSampleBusy] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
-  const [showCreateEng, setShowCreateEng] = useState(false);
-  const [newEngName, setNewEngName] = useState("");
-  const [newEngTarget, setNewEngTarget] = useState("");
-  const [newEngOut, setNewEngOut] = useState("");
-
-  // Edit engagement modal
-  const [showEditEng, setShowEditEng] = useState(false);
-  const [editEngName, setEditEngName] = useState("");
-  const [editEngTarget, setEditEngTarget] = useState("");
-  const [editEngMode, setEditEngMode] = useState<ScopeMode>("strict");
-  const [editEngNoise, setEditEngNoise] = useState<NoiseProfile>("balanced");
-  const [editEngStatus, setEditEngStatus] = useState<Engagement["status"]>("active");
-  const [editEngInScope, setEditEngInScope] = useState("");
-  const [editEngOutScope, setEditEngOutScope] = useState("");
-
-  // Delete confirmation modal
-  const [showDeleteEng, setShowDeleteEng] = useState(false);
-  const [deleteBusy, setDeleteBusy] = useState(false);
+  // Keeps the engagement it was opened for. The active one can change while a request runs.
+  const [engagementDialog, setEngagementDialog] = useState<
+    { kind: "create" } | { kind: "edit" | "delete"; engagement: Engagement } | null
+  >(null);
 
   function toggleQuickTheme() {
     changeTheme(effectiveTheme === "dark" ? "light" : "dark");
@@ -224,7 +218,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
         setChainValid(evRes.chainValid);
         setEvidenceBrokenAtId(evRes.brokenAtId ?? null);
         setBrowserContexts(brRes.contexts);
-        setLastSyncedAt(new Date().toISOString());
+        markSynced();
       }
     } catch (err) {
       if (activeEngagementIdRef.current === engId) {
@@ -238,7 +232,18 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
         setSnapshotLoading(false);
       }
     }
-  }, []);
+  }, [markSynced]);
+
+  /** Change the loaded engagement's data. Ignored once another engagement is open. */
+  const updateSnapshot = useCallback(
+    (engagementId: string, update: (snapshot: EngagementSnapshot) => EngagementSnapshot) =>
+      setSnapshot((prev) => (prev?.engagement.id === engagementId ? update(prev) : prev)),
+    [],
+  );
+
+  const retrySnapshot = useCallback(() => {
+    if (activeEngagementIdRef.current) void refreshEngagementSnapshot(activeEngagementIdRef.current);
+  }, [refreshEngagementSnapshot]);
 
   const handleBrowserContextUpserted = useCallback((ctx: BrowserContextSummary) => {
     setBrowserContexts((prev) => {
@@ -258,16 +263,11 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     setBrowserContexts((prev) => prev.filter((c) => c.contextId !== cid));
   }, []);
 
-  const handleBrowserEvidenceCreated = useCallback((ev: Evidence) => {
-    setSnapshot((prev) =>
-      prev && prev.engagement.id === ev.engagementId
-        ? {
-            ...prev,
-            evidence: prev.evidence.some((x) => x.id === ev.id) ? prev.evidence : [...prev.evidence, ev],
-          }
-        : prev,
-    );
-  }, []);
+  const handleBrowserEvidenceCreated = useCallback(
+    (ev: Evidence) =>
+      updateSnapshot(ev.engagementId, (prev) => ({ ...prev, evidence: upsert(prev.evidence, ev) })),
+    [updateSnapshot],
+  );
 
   const loadInitialState = useCallback(async () => {
     setInitialLoadError(null);
@@ -296,282 +296,120 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
         setActiveEngagementId(state.engagements[0]?.id ?? null);
       }
       setInitialStateLoaded(true);
-      setLastSyncedAt(new Date().toISOString());
+      markSynced();
     } catch (err) {
       setInitialLoadError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [markSynced]);
 
   useEffect(() => {
     void loadInitialState();
+  }, [loadInitialState]);
 
-    const token = getStoredToken();
-    const wsUrl = buildWsUrl(token);
-    if (!wsUrl || !token) {
-      setWsState("disconnected");
-      return;
+  function resync() {
+    void loadInitialState();
+    retrySnapshot();
+  }
+
+  function applyServerEvent(event: ServerWsEvent) {
+    switch (event.type) {
+      case "snapshot":
+        setEngagements(event.engagements);
+        setMachines(event.machines);
+        setSessions(event.sessions);
+        setApprovals(event.approvals);
+        liveDeltas.reconcile(event.sessions);
+        break;
+      case "engagement.updated":
+        setEngagements((prev) => upsertFirst(prev, event.engagement));
+        updateSnapshot(event.engagement.id, (prev) => ({ ...prev, engagement: event.engagement }));
+        break;
+      case "engagement.deleted":
+        setEngagements((prev) => {
+          const remaining = prev.filter((e) => e.id !== event.engagementId);
+          if (activeEngagementIdRef.current === event.engagementId) {
+            setSnapshot(null);
+            setActiveEngagementId(remaining[0]?.id ?? null);
+          }
+          return remaining;
+        });
+        setSessions((prev) => prev.filter((s) => s.engagementId !== event.engagementId));
+        setApprovals((prev) => prev.filter((a) => a.engagementId !== event.engagementId));
+        setBrowserContexts((prev) => prev.filter((c) => c.engagementId !== event.engagementId));
+        break;
+      case "machine.updated":
+        setMachines((prev) => upsert(prev, event.machine));
+        break;
+      case "session.updated":
+        setSessions((prev) => upsertFirst(prev, event.session));
+        liveDeltas.settle(event.session);
+        break;
+      case "session.delta":
+        liveDeltas.append(event.sessionId, event.kind, event.delta);
+        break;
+      case "session.message":
+        setSessionMessages((prev) => {
+          if (prev.some((m) => m.id === event.message.id)) return prev;
+          if (activeSessionIdRef.current && event.message.sessionId !== activeSessionIdRef.current) return prev;
+          return [...prev, event.message];
+        });
+        // The finished message replaces its own stream.
+        if (event.message.role === "assistant") liveDeltas.clear(event.message.sessionId);
+        break;
+      case "approval.created":
+      case "approval.resolved":
+        setApprovals((prev) => upsertFirst(prev, event.approval));
+        break;
+      case "finding.upserted":
+        updateSnapshot(event.finding.engagementId, (prev) => ({ ...prev, findings: upsert(prev.findings, event.finding) }));
+        break;
+      case "finding.deleted":
+        updateSnapshot(event.engagementId, (prev) => ({
+          ...prev,
+          findings: prev.findings.filter((f) => f.id !== event.findingId),
+        }));
+        break;
+      case "asset.upserted":
+        updateSnapshot(event.asset.engagementId, (prev) => ({ ...prev, assets: upsert(prev.assets, event.asset) }));
+        break;
+      case "exploration.upserted":
+        updateSnapshot(event.node.engagementId, (prev) => ({ ...prev, exploration: upsert(prev.exploration, event.node) }));
+        break;
+      case "methodology.updated":
+        updateSnapshot(event.item.engagementId, (prev) => ({
+          ...prev,
+          methodology: prev.methodology.map((m) => (m.id === event.item.id ? event.item : m)),
+        }));
+        break;
+      case "evidence.created":
+        // The view that captured it may have added it already.
+        updateSnapshot(event.evidence.engagementId, (prev) => ({ ...prev, evidence: upsert(prev.evidence, event.evidence) }));
+        break;
+      case "activity.created":
+        setActivityLive(event.event);
+        break;
+      case "orchestration.event":
+        updateSnapshot(event.event.engagementId, (prev) =>
+          prev.orchestrationEvents.some((x) => x.id === event.event.id)
+            ? prev
+            : { ...prev, orchestrationEvents: [...prev.orchestrationEvents, event.event].slice(-80) },
+        );
+        break;
+      case "browser.context.updated":
+        handleBrowserContextUpserted(event.context);
+        break;
+      case "browser.context.closed":
+        handleBrowserContextClosed(event.contextId);
+        break;
+      case "browser.runtime.updated":
+        setBrowserStatuses((prev) =>
+          prev.some((s) => s.machineId === event.status.machineId)
+            ? prev.map((s) => (s.machineId === event.status.machineId ? event.status : s))
+            : [...prev, event.status],
+        );
+        break;
     }
-    let ws: WebSocket | null = null;
-    let closed = false;
-    let hasConnectedOnce = false;
-    let attempt = 0;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let authCheck: AbortController | null = null;
-
-    const connect = () => {
-      if (closed || getStoredToken() !== token) return;
-      setWsState(hasConnectedOnce ? "reconnecting" : "connecting");
-      const socket = new WebSocket(wsUrl);
-      ws = socket;
-      let opened = false;
-      socket.onopen = () => {
-        if (closed || socket !== ws) return;
-        opened = true;
-        const wasReconnect = hasConnectedOnce;
-        hasConnectedOnce = true;
-        attempt = 0;
-        setReconnectAttempt(0);
-        setWsState("live");
-        setLastSyncedAt(new Date().toISOString());
-        if (wasReconnect) {
-          void loadInitialState();
-          if (activeEngagementIdRef.current) {
-            void refreshEngagementSnapshot(activeEngagementIdRef.current);
-          }
-        }
-      };
-      socket.onmessage = (ev) => {
-        if (closed || socket !== ws) return;
-        setLastSyncedAt(new Date().toISOString());
-        const event = JSON.parse(String(ev.data)) as ServerWsEvent;
-        if (event.type === "snapshot") {
-          setEngagements(event.engagements);
-          setMachines(event.machines);
-          setSessions(event.sessions);
-          setApprovals(event.approvals);
-          return;
-        }
-        if (event.type === "engagement.updated") {
-          setEngagements((prev) => {
-            const exists = prev.some((e) => e.id === event.engagement.id);
-            return exists
-              ? prev.map((e) => (e.id === event.engagement.id ? event.engagement : e))
-              : [event.engagement, ...prev];
-          });
-          setSnapshot((prev) =>
-            prev && prev.engagement.id === event.engagement.id
-              ? { ...prev, engagement: event.engagement }
-              : prev,
-          );
-        } else if (event.type === "engagement.deleted") {
-          setEngagements((prev) => {
-            const remaining = prev.filter((e) => e.id !== event.engagementId);
-            if (activeEngagementIdRef.current === event.engagementId) {
-              setSnapshot(null);
-              setActiveEngagementId(remaining[0]?.id ?? null);
-            }
-            return remaining;
-          });
-          setSessions((prev) => prev.filter((s) => s.engagementId !== event.engagementId));
-          setApprovals((prev) => prev.filter((a) => a.engagementId !== event.engagementId));
-          setBrowserContexts((prev) => prev.filter((c) => c.engagementId !== event.engagementId));
-        } else if (event.type === "machine.updated") {
-          setMachines((prev) => {
-            const exists = prev.some((m) => m.id === event.machine.id);
-            return exists
-              ? prev.map((m) => (m.id === event.machine.id ? event.machine : m))
-              : [...prev, event.machine];
-          });
-        } else if (event.type === "session.updated") {
-          setSessions((prev) => {
-            const exists = prev.some((s) => s.id === event.session.id);
-            return exists
-              ? prev.map((s) => (s.id === event.session.id ? event.session : s))
-              : [event.session, ...prev];
-          });
-        } else if (event.type === "session.delta") {
-          setLiveDeltas((prev) => {
-            const cur = prev[event.sessionId] ?? { text: "", thinking: "" };
-            return {
-              ...prev,
-              [event.sessionId]: {
-                text: event.kind === "text" ? cur.text + event.delta : cur.text,
-                thinking: event.kind === "thinking" ? cur.thinking + event.delta : cur.thinking,
-              },
-            };
-          });
-        } else if (event.type === "session.message") {
-          if (event.message.role === "assistant") {
-            setLiveDeltas((prev) => {
-              const copy = { ...prev };
-              delete copy[event.message.sessionId];
-              return copy;
-            });
-          }
-          setSessionMessages((prev) => {
-            if (prev.some((m) => m.id === event.message.id)) return prev;
-            if (activeSessionIdRef.current && event.message.sessionId !== activeSessionIdRef.current) return prev;
-            return [...prev, event.message];
-          });
-        } else if (event.type === "approval.created" || event.type === "approval.resolved") {
-          setApprovals((prev) => {
-            const exists = prev.some((a) => a.id === event.approval.id);
-            return exists
-              ? prev.map((a) => (a.id === event.approval.id ? event.approval : a))
-              : [event.approval, ...prev];
-          });
-        } else if (event.type === "finding.upserted") {
-          setSnapshot((prev) => {
-            if (!prev || prev.engagement.id !== event.finding.engagementId) return prev;
-            const exists = prev.findings.some((f) => f.id === event.finding.id);
-            return {
-              ...prev,
-              findings: exists
-                ? prev.findings.map((f) => (f.id === event.finding.id ? event.finding : f))
-                : [...prev.findings, event.finding],
-            };
-          });
-        } else if (event.type === "finding.deleted") {
-          setSnapshot((prev) =>
-            prev && prev.engagement.id === event.engagementId
-              ? { ...prev, findings: prev.findings.filter((f) => f.id !== event.findingId) }
-              : prev,
-          );
-        } else if (event.type === "asset.upserted") {
-          setSnapshot((prev) => {
-            if (!prev || prev.engagement.id !== event.asset.engagementId) return prev;
-            const exists = prev.assets.some((a) => a.id === event.asset.id);
-            return {
-              ...prev,
-              assets: exists
-                ? prev.assets.map((a) => (a.id === event.asset.id ? event.asset : a))
-                : [...prev.assets, event.asset],
-            };
-          });
-        } else if (event.type === "exploration.upserted") {
-          setSnapshot((prev) => {
-            if (!prev || prev.engagement.id !== event.node.engagementId) return prev;
-            const exists = prev.exploration.some((n) => n.id === event.node.id);
-            return {
-              ...prev,
-              exploration: exists
-                ? prev.exploration.map((n) => (n.id === event.node.id ? event.node : n))
-                : [...prev.exploration, event.node],
-            };
-          });
-        } else if (event.type === "methodology.updated") {
-          setSnapshot((prev) =>
-            prev && prev.engagement.id === event.item.engagementId
-              ? {
-                  ...prev,
-                  methodology: prev.methodology.map((m) => (m.id === event.item.id ? event.item : m)),
-                }
-              : prev,
-          );
-        } else if (event.type === "evidence.created") {
-          setSnapshot((prev) =>
-            prev && prev.engagement.id === event.evidence.engagementId
-              ? { ...prev, evidence: [...prev.evidence, event.evidence] }
-              : prev,
-          );
-        } else if (event.type === "activity.created") {
-          setActivityLive(event.event);
-        } else if (event.type === "orchestration.event") {
-          setSnapshot((prev) => {
-            if (!prev || prev.engagement.id !== event.event.engagementId) return prev;
-            if (prev.orchestrationEvents.some((x) => x.id === event.event.id)) return prev;
-            return {
-              ...prev,
-              orchestrationEvents: [...prev.orchestrationEvents, event.event].slice(-80),
-            };
-          });
-        } else if (event.type === "browser.context.updated") {
-          setBrowserContexts((prev) => {
-            const exists = prev.some((c) => c.contextId === event.context.contextId);
-            return exists
-              ? prev.map((c) => (c.contextId === event.context.contextId ? event.context : c))
-              : [event.context, ...prev];
-          });
-        } else if (event.type === "browser.context.closed") {
-          setBrowserContexts((prev) => prev.filter((c) => c.contextId !== event.contextId));
-        } else if (event.type === "browser.runtime.updated") {
-          setBrowserStatuses((prev) => {
-            const exists = prev.some((s) => s.machineId === event.status.machineId);
-            return exists
-              ? prev.map((s) => (s.machineId === event.status.machineId ? event.status : s))
-              : [...prev, event.status];
-          });
-        }
-      };
-      socket.onclose = async ({ code }) => {
-        if (closed || socket !== ws || getStoredToken() !== token) return;
-        // The server explicitly closes expired or revoked connections with 4001.
-        if (code === 4001) {
-          rejectAuthToken(token);
-          return;
-        }
-        // Browsers hide a failed upgrade's HTTP status. Only an actual 401
-        // from the identity endpoint should discard a saved credential.
-        if (!opened || code === 1006) {
-          setWsState("disconnected");
-          const check = new AbortController();
-          authCheck = check;
-          const timeout = setTimeout(() => check.abort(), 5000);
-          try {
-            await apiFetch("/api/auth/me", { cache: "no-store", signal: check.signal });
-          } catch {
-            // apiFetch handles rejection. A network error isn't a sign-out.
-          } finally {
-            clearTimeout(timeout);
-            if (authCheck === check) authCheck = null;
-          }
-          if (closed || socket !== ws || getStoredToken() !== token) return;
-        }
-        if (attempt >= MAX_AUTOMATIC_RETRIES) {
-          setWsState("disconnected");
-          return;
-        }
-        attempt += 1;
-        setReconnectAttempt(attempt);
-        setWsState("reconnecting");
-        const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(attempt - 1, 4));
-        reconnectTimer = setTimeout(connect, delayMs);
-      };
-    };
-
-    wsReconnectRef.current = () => {
-      if (closed) return;
-      authCheck?.abort();
-      attempt = 0;
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      const previous = ws;
-      ws = null;
-      try {
-        previous?.close();
-      } catch {
-        // ignore close error on reconnect
-      }
-      connect();
-    };
-
-    connect();
-    return () => {
-      closed = true;
-      wsReconnectRef.current = null;
-      authCheck?.abort();
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      ws?.close();
-    };
-  }, [loadInitialState, refreshEngagementSnapshot]);
-
-  useEffect(() => {
-    if (wsState === "live") return;
-    const id = setInterval(() => setStaleNowTick(Date.now()), 15_000);
-    return () => clearInterval(id);
-  }, [wsState]);
+  }
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -693,28 +531,6 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     };
   }, [activeSessionId, sessionMessagesReload]);
 
-  async function createEngagement(e: React.FormEvent) {
-    e.preventDefault();
-    const target = newEngTarget.trim();
-    const res = await apiFetch<{ engagement: Engagement }>("/api/engagements", {
-      method: "POST",
-      body: JSON.stringify({
-        name: newEngName.trim(),
-        scope: {
-          target,
-          inScope: [target],
-          outOfScope: newEngOut.split(",").map((s) => s.trim()).filter(Boolean),
-          mode: "strict",
-        },
-      }),
-    });
-    adoptEngagement(res.engagement);
-    setShowCreateEng(false);
-    setNewEngName("");
-    setNewEngTarget("");
-    setNewEngOut("");
-  }
-
   function adoptEngagement(eng: Engagement) {
     setEngagements((prev) => (prev.some((x) => x.id === eng.id) ? prev : [eng, ...prev]));
     setActiveEngagementId(eng.id);
@@ -734,55 +550,9 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     }
   }
 
-  function openEditModal(eng: Engagement) {
-    setEditEngName(eng.name);
-    setEditEngTarget(eng.scope.target);
-    setEditEngMode(eng.scope.mode);
-    setEditEngNoise(eng.noiseProfile);
-    setEditEngStatus(eng.status);
-    setEditEngInScope(eng.scope.inScope.join("\n"));
-    setEditEngOutScope(eng.scope.outOfScope.join("\n"));
-    setShowEditEng(true);
-  }
-
-  async function saveEngagementEdits(e: React.FormEvent) {
-    e.preventDefault();
-    if (!activeEngagement) return;
-    const nextScope = {
-      ...activeEngagement.scope,
-      target: editEngTarget.trim() || activeEngagement.scope.target,
-      mode: editEngMode,
-      inScope: editEngInScope.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
-      outOfScope: editEngOutScope.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
-    };
-    const res = await apiFetch<{ engagement: Engagement }>(`/api/engagements/${activeEngagement.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        name: editEngName.trim() || activeEngagement.name,
-        noiseProfile: editEngNoise,
-        status: editEngStatus,
-        scope: nextScope,
-      }),
-    });
-    setEngagements((prev) => prev.map((x) => (x.id === res.engagement.id ? res.engagement : x)));
-    setSnapshot((prev) => (prev && prev.engagement.id === res.engagement.id ? { ...prev, engagement: res.engagement } : prev));
-    setShowEditEng(false);
-  }
-
-  async function confirmDeleteEngagement() {
-    if (!activeEngagement) return;
-    setDeleteBusy(true);
-    try {
-      const deletedId = activeEngagement.id;
-      await apiFetch(`/api/engagements/${deletedId}`, { method: "DELETE" });
-      const remaining = engagements.filter((e) => e.id !== deletedId);
-      setEngagements(remaining);
-      setSnapshot(null);
-      setActiveEngagementId(remaining[0]?.id ?? null);
-      setShowDeleteEng(false);
-    } finally {
-      setDeleteBusy(false);
-    }
+  function saveEngagement(eng: Engagement) {
+    setEngagements((prev) => prev.map((x) => (x.id === eng.id ? eng : x)));
+    updateSnapshot(eng.id, (prev) => ({ ...prev, engagement: eng }));
   }
 
   const activeEngagement =
@@ -803,26 +573,12 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
   // need an unscoped token (#133, #195).
   const canManageInstall = Boolean(principal && !principal.engagementId);
   const telemetry = useTelemetrySettings(isAdmin && canManageInstall, activeTab === "settings");
-  const isStale =
-    wsState !== "live" &&
-    lastSyncedAt !== null &&
-    staleNowTick - Date.parse(lastSyncedAt) > 30_000;
-
-  const wsBadge =
-    wsState === "live"
-      ? { dot: "bg-accent", label: "Live", textClass: "text-accent-ink" }
-      : wsState === "connecting"
-        ? { dot: "bg-info animate-pulse", label: "Connecting...", textClass: "text-info" }
-        : wsState === "reconnecting"
-          ? { dot: "bg-warn animate-pulse", label: "Reconnecting...", textClass: "text-warn" }
-          : { dot: "bg-danger", label: "Disconnected", textClass: "text-danger" };
-
-  function openApprovals(approvalId?: string) {
+  const openApprovals = useCallback((approvalId?: string) => {
     setHighlightApprovalId(approvalId ?? null);
     setDrawerOpen(true);
-  }
+  }, []);
 
-  function handleNavigate(intent: NavIntent) {
+  const handleNavigate = useCallback((intent: NavIntent) => {
     setActiveTab(intent.tab);
     setMobileMenuOpen(false);
     if (intent.tab === "ops") {
@@ -836,14 +592,9 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
         setFindingsInitialFilter(intent.filter);
       } else {
         // Plain tab switch: come back to the selection and filters the operator left.
-        setFindingsInitialId(findingsView.findingId);
-        setFindingsInitialFilter({
-          reviewState: findingsView.reviewState,
-          severity: findingsView.severity,
-          status: findingsView.status,
-          q: findingsView.q,
-          exactSeverity: true,
-        });
+        const { findingId, ...filter } = findingsViewRef.current;
+        setFindingsInitialId(findingId);
+        setFindingsInitialFilter({ ...filter, exactSeverity: true });
       }
     } else if (intent.tab === "activity") {
       if (intent.query !== undefined || intent.type !== undefined) {
@@ -856,7 +607,39 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     } else if (intent.tab === "browser") {
       setBrowserInitialContextId(intent.contextId ?? null);
     }
-  }
+  }, []);
+
+  const openSession = useCallback((sessionId: string) => {
+    setActiveSessionId(sessionId);
+    setActiveTab("ops");
+  }, []);
+  const openMachine = useCallback(
+    (machineId: string) => handleNavigate({ tab: "machines", highlightMachineId: machineId }),
+    [handleNavigate],
+  );
+  // A live event may have added the session already, and it would be the newer copy.
+  const addSession = useCallback(
+    (session: AgentSession) => setSessions((prev) => (prev.some((x) => x.id === session.id) ? prev : [session, ...prev])),
+    [],
+  );
+  const replaceSession = useCallback(
+    (session: AgentSession) => setSessions((prev) => prev.map((x) => (x.id === session.id ? session : x))),
+    [],
+  );
+  const retryMessages = useCallback(() => setSessionMessagesReload((n) => n + 1), []);
+  const openEditEngagement = useCallback(() => {
+    if (activeEngagement) setEngagementDialog({ kind: "edit", engagement: activeEngagement });
+  }, [activeEngagement]);
+  const upsertFinding = useCallback(
+    (finding: Finding) =>
+      updateSnapshot(finding.engagementId, (prev) => ({ ...prev, findings: upsert(prev.findings, finding) })),
+    [updateSnapshot],
+  );
+  const removeFinding = useCallback(
+    (findingId: string) =>
+      setSnapshot((prev) => (prev ? { ...prev, findings: prev.findings.filter((f) => f.id !== findingId) } : prev)),
+    [],
+  );
 
   const workspaceNav: Array<{ id: NavTab; label: string; icon: typeof Terminal; badge?: number }> = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -916,11 +699,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
       readOnly={isReadOnly}
       canManageInstall={canManageInstall}
       highlightMachineId={machinesHighlightId}
-      onMachineUpdated={(m) =>
-        setMachines((prev) =>
-          prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m],
-        )
-      }
+      onMachineUpdated={(m) => setMachines((prev) => upsert(prev, m))}
       onMachineDeleted={(id) => setMachines((prev) => prev.filter((m) => m.id !== id))}
     />
   );
@@ -976,8 +755,12 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   {activeEngagement && (
                     <EngagementMenu
                       key={activeEngagement.id}
-                      onEdit={() => openEditModal(activeEngagement)}
-                      onDelete={canDeleteEngagement ? () => setShowDeleteEng(true) : undefined}
+                      onEdit={openEditEngagement}
+                      onDelete={
+                        canDeleteEngagement
+                          ? () => setEngagementDialog({ kind: "delete", engagement: activeEngagement })
+                          : undefined
+                      }
                     />
                   )}
                 </div>
@@ -1063,13 +846,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
             )}
 
             <div className="flex shrink-0 items-center gap-1.5">
-              <span
-                title={lastSyncedAt ? `Last synced ${new Date(lastSyncedAt).toLocaleTimeString()}` : wsBadge.label}
-                className={`inline-flex items-center gap-1 rounded-md border border-border-soft bg-surface px-1.5 py-1 font-mono text-[10px] font-semibold ${wsBadge.textClass}`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${wsBadge.dot}`} />
-                {wsBadge.label}
-              </span>
+              <ConnectionBadge connection={connection} />
               <button
                 type="button"
                 aria-label="Toggle theme"
@@ -1131,30 +908,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
           </button>
         </header>
 
-        {(wsState === "reconnecting" || wsState === "disconnected") && (
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-warn/30 bg-warn-surface px-4 py-2 text-xs text-warn"
-          >
-            <div className="flex min-w-0 items-center gap-2">
-              <WifiOff className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                {wsState === "reconnecting"
-                  ? `Live connection lost — reconnecting (attempt ${reconnectAttempt}).`
-                  : "Live connection disconnected."}
-                {isStale ? " Displayed state may be stale." : ""}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => wsReconnectRef.current?.()}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-warn/40 bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:bg-surface-hover"
-            >
-              <RefreshCw className="h-3 w-3" />
-              Reconnect now
-            </button>
-          </div>
-        )}
+        <ConnectionBanner connection={connection} />
 
         <TelemetryNoticeBanner telemetry={telemetry} onOpenSettings={() => setActiveTab("settings")} />
 
@@ -1254,7 +1008,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowCreateEng(true)}
+                    onClick={() => setEngagementDialog({ kind: "create" })}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-2 text-xs font-semibold text-ink hover:bg-surface-hover"
                   >
                     <Plus className="h-4 w-4" />
@@ -1293,27 +1047,19 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   snapshot={snapshot}
                   machines={machines}
                   sessions={sessions}
-                  orchestrationEvents={snapshot?.orchestrationEvents ?? []}
                   liveDeltas={liveDeltas}
                   approvals={approvals}
                   chainValid={chainValid}
                   brokenAtId={evidenceBrokenAtId}
                   snapshotLoading={snapshotLoading}
                   snapshotError={snapshotError}
-                  onRetrySnapshot={() => void refreshEngagementSnapshot(activeEngagement.id)}
+                  onRetrySnapshot={retrySnapshot}
                   readOnly={isReadOnly}
                   onNavigateTab={handleNavigate}
-                  onOpenSession={(sid) => {
-                    setActiveSessionId(sid);
-                    setActiveTab("ops");
-                  }}
-                  onSessionCreated={(s) =>
-                    setSessions((prev) => (prev.some((x) => x.id === s.id) ? prev : [s, ...prev]))
-                  }
-                  onSessionUpdated={(s) =>
-                    setSessions((prev) => prev.map((x) => (x.id === s.id ? s : x)))
-                  }
-                  onManageEngagement={() => openEditModal(activeEngagement)}
+                  onOpenSession={openSession}
+                  onSessionCreated={addSession}
+                  onSessionUpdated={replaceSession}
+                  onManageEngagement={openEditEngagement}
                   onOpenApprovals={openApprovals}
                 />
               )}
@@ -1326,20 +1072,14 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   messages={sessionMessages}
                   messagesLoading={sessionMessagesLoading}
                   messagesError={sessionMessagesError}
-                  onRetryMessages={() => setSessionMessagesReload((n) => n + 1)}
+                  onRetryMessages={retryMessages}
                   liveDeltas={liveDeltas}
                   readOnly={isReadOnly}
                   initialSessionFilter={opsSessionFilter}
                   onSelectSession={setActiveSessionId}
-                  onSessionCreated={(s) =>
-                    setSessions((prev) => (prev.some((x) => x.id === s.id) ? prev : [s, ...prev]))
-                  }
-                  onSessionUpdated={(s) =>
-                    setSessions((prev) => prev.map((x) => (x.id === s.id ? s : x)))
-                  }
-                  onOpenMachine={(machineId) =>
-                    handleNavigate({ tab: "machines", highlightMachineId: machineId })
-                  }
+                  onSessionCreated={addSession}
+                  onSessionUpdated={replaceSession}
+                  onOpenMachine={openMachine}
                 />
               )}
               {activeTab === "browser" && (
@@ -1389,7 +1129,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                     <p className="max-w-md break-words">Could not load engagement state: {snapshotError}</p>
                     <button
                       type="button"
-                      onClick={() => void refreshEngagementSnapshot(activeEngagement.id)}
+                      onClick={retrySnapshot}
                       className="rounded-lg border border-border bg-surface px-3 py-1.5 font-semibold text-ink hover:bg-surface-hover"
                     >
                       Retry
@@ -1412,7 +1152,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                     </span>
                     <button
                       type="button"
-                      onClick={() => void refreshEngagementSnapshot(activeEngagement.id)}
+                      onClick={retrySnapshot}
                       className="shrink-0 rounded-lg border border-danger/40 bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
                     >
                       Retry
@@ -1427,17 +1167,10 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   exploration={snapshot.exploration}
                   readOnly={isReadOnly}
                   initialAssetFilter={scopeAssetFilter}
-                  onUpdated={(eng) => {
-                    setEngagements((prev) => prev.map((x) => (x.id === eng.id ? eng : x)));
-                    setSnapshot((prev) => (prev ? { ...prev, engagement: eng } : prev));
-                  }}
-                  onAssetUpdated={(asset) => {
-                    setSnapshot((prev) =>
-                      prev
-                        ? { ...prev, assets: prev.assets.map((a) => (a.id === asset.id ? asset : a)) }
-                        : prev,
-                    );
-                  }}
+                  onUpdated={saveEngagement}
+                  onAssetUpdated={(asset) =>
+                    updateSnapshot(asset.engagementId, (prev) => ({ ...prev, assets: upsert(prev.assets, asset) }))
+                  }
                 />
               )}
               {activeTab === "findings" && snapshot && (
@@ -1451,23 +1184,8 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   initialFindingId={findingsInitialId}
                   initialFilter={findingsInitialFilter}
                   onViewStateChange={setFindingsView}
-                  onFindingUpserted={(f) =>
-                    setSnapshot((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            findings: prev.findings.some((x) => x.id === f.id)
-                              ? prev.findings.map((x) => (x.id === f.id ? f : x))
-                              : [...prev.findings, f],
-                          }
-                        : prev,
-                    )
-                  }
-                  onFindingDeleted={(id) =>
-                    setSnapshot((prev) =>
-                      prev ? { ...prev, findings: prev.findings.filter((f) => f.id !== id) } : prev,
-                    )
-                  }
+                  onFindingUpserted={upsertFinding}
+                  onFindingDeleted={removeFinding}
                 />
               )}
               {activeTab === "methodology" && snapshot && (
@@ -1477,14 +1195,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
                   readOnly={isReadOnly}
                   initialOnlyRemaining={methodologyOnlyRemaining}
                   onUpdated={(item) =>
-                    setSnapshot((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            methodology: prev.methodology.map((m) => (m.id === item.id ? item : m)),
-                          }
-                        : prev,
-                    )
+                    updateSnapshot(item.engagementId, (prev) => ({ ...prev, methodology: upsert(prev.methodology, item) }))
                   }
                 />
               )}
@@ -1531,7 +1242,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
             onClose={() => setShowSetupWizard(false)}
             onQuickCreate={() => {
               setShowSetupWizard(false);
-              setShowCreateEng(true);
+              setEngagementDialog({ kind: "create" });
             }}
             onOpenMachines={() => {
               setShowSetupWizard(false);
@@ -1542,225 +1253,34 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
               setActiveTab("dashboard");
             }}
             onSessionCreated={(ses) => {
-              setSessions((prev) => (prev.some((x) => x.id === ses.id) ? prev : [ses, ...prev]));
-              setActiveSessionId(ses.id);
-              setActiveTab("ops");
+              addSession(ses);
+              openSession(ses.id);
             }}
           />
         </Suspense>
       )}
 
-      {/* Create Engagement Modal */}
-      {showCreateEng && (
-        <Modal aria-labelledby="create-eng-title" onDismiss={() => setShowCreateEng(false)}>
-          <form
-            onSubmit={createEngagement}
-            className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
-          >
-            <h3 id="create-eng-title" className="text-sm font-bold text-ink">Create Engagement</h3>
-            <label className="block text-xs font-medium text-ink-2">
-              Engagement Name
-              <input
-                required
-                value={newEngName}
-                onChange={(e) => setNewEngName(e.target.value)}
-                placeholder="Acme Bug Bounty"
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
-              />
-            </label>
-            <label className="block text-xs font-medium text-ink-2">
-              Primary In-Scope Target (domain / wildcard / CIDR)
-              <input
-                required
-                value={newEngTarget}
-                onChange={(e) => setNewEngTarget(e.target.value)}
-                placeholder="*.example.com"
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
-              />
-            </label>
-            <label className="block text-xs font-medium text-ink-2">
-              Out-of-Scope Exclusions (comma-separated, optional)
-              <input
-                value={newEngOut}
-                onChange={(e) => setNewEngOut(e.target.value)}
-                placeholder="billing.example.com, 10.0.99.0/24"
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
-              />
-            </label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateEng(false)}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
-              >
-                Create
-              </button>
-            </div>
-          </form>
-        </Modal>
+      {engagementDialog?.kind === "create" && (
+        <CreateEngagementModal onCreated={adoptEngagement} onClose={() => setEngagementDialog(null)} />
       )}
-
-      {/* Edit Engagement Modal */}
-      {showEditEng && activeEngagement && (
-        <Modal aria-labelledby="edit-eng-title" onDismiss={() => setShowEditEng(false)}>
-          <form
-            onSubmit={saveEngagementEdits}
-            className="w-full max-w-lg space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
-          >
-            <h3 id="edit-eng-title" className="text-sm font-bold text-ink">Edit Engagement</h3>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block text-xs font-medium text-ink-2">
-                Name
-                <input
-                  required
-                  value={editEngName}
-                  onChange={(e) => setEditEngName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
-                />
-              </label>
-              <label className="block text-xs font-medium text-ink-2">
-                Primary Target
-                <input
-                  required
-                  value={editEngTarget}
-                  onChange={(e) => setEditEngTarget(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
-                />
-              </label>
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <label className="block text-xs font-medium text-ink-2">
-                Scope Mode
-                <select
-                  value={editEngMode}
-                  onChange={(e) => setEditEngMode(e.target.value as ScopeMode)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
-                >
-                  <option value="strict">strict</option>
-                  <option value="flexible">flexible</option>
-                </select>
-              </label>
-              <label className="block text-xs font-medium text-ink-2">
-                Noise Profile
-                <select
-                  value={editEngNoise}
-                  onChange={(e) => setEditEngNoise(e.target.value as NoiseProfile)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
-                >
-                  <option value="quiet">quiet</option>
-                  <option value="balanced">balanced</option>
-                  <option value="aggressive">aggressive</option>
-                </select>
-              </label>
-              <label className="block text-xs font-medium text-ink-2">
-                Status
-                <select
-                  value={editEngStatus}
-                  onChange={(e) => setEditEngStatus(e.target.value as Engagement["status"])}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-2 text-xs text-ink"
-                >
-                  <option value="active">active</option>
-                  <option value="paused">paused</option>
-                  <option value="archived">archived</option>
-                </select>
-              </label>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block text-xs font-medium text-ink-2">
-                In-Scope Rules
-                <textarea
-                  rows={4}
-                  value={editEngInScope}
-                  onChange={(e) => setEditEngInScope(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-ink"
-                />
-              </label>
-              <label className="block text-xs font-medium text-ink-2">
-                Out-of-Scope Exclusions
-                <textarea
-                  rows={4}
-                  value={editEngOutScope}
-                  onChange={(e) => setEditEngOutScope(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas p-2 font-mono text-xs text-ink"
-                />
-              </label>
-            </div>
-            <div className="flex items-center justify-between pt-2">
-              {canDeleteEngagement ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowEditEng(false);
-                    setShowDeleteEng(true);
-                  }}
-                  className="rounded-lg border border-danger/40 bg-danger-surface px-3 py-1.5 text-xs font-semibold text-danger hover:opacity-90"
-                >
-                  Delete Engagement
-                </button>
-              ) : (
-                <span />
-              )}
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowEditEng(false)}
-                  className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
-                >
-                  Save Changes
-                </button>
-              </div>
-            </div>
-          </form>
-        </Modal>
+      {engagementDialog?.kind === "edit" && (
+        <EditEngagementModal
+          engagement={engagementDialog.engagement}
+          onSaved={saveEngagement}
+          onDelete={
+            canDeleteEngagement
+              ? () => setEngagementDialog({ kind: "delete", engagement: engagementDialog.engagement })
+              : undefined
+          }
+          onClose={() => setEngagementDialog(null)}
+        />
       )}
-
-      {/* Delete Engagement Confirmation Modal */}
-      {showDeleteEng && activeEngagement && (
-        <Modal
-          role="alertdialog"
-          aria-labelledby="delete-eng-title"
-          aria-describedby="delete-eng-description"
-          onDismiss={() => setShowDeleteEng(false)}
-        >
-          <div className="w-full max-w-sm space-y-4 rounded-2xl border border-danger/30 bg-surface p-5 shadow-2xl">
-            <div>
-              <h3 id="delete-eng-title" className="text-sm font-bold text-ink">Delete "{activeEngagement.name}"?</h3>
-              <p id="delete-eng-description" className="mt-1 text-xs leading-relaxed text-ink-muted">
-                This will stop running sessions in this engagement and remove all associated assets,
-                exploration nodes, findings, evidence records, and approval history from SQLite.
-              </p>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowDeleteEng(false)}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
-                onClick={() => void confirmDeleteEngagement()}
-                className="rounded-lg bg-danger px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
-              >
-                {deleteBusy ? "Deleting..." : "Delete Permanently"}
-              </button>
-            </div>
-          </div>
-        </Modal>
+      {engagementDialog?.kind === "delete" && (
+        <DeleteEngagementModal
+          engagement={engagementDialog.engagement}
+          onDeleted={(engagementId) => applyServerEvent({ type: "engagement.deleted", engagementId })}
+          onClose={() => setEngagementDialog(null)}
+        />
       )}
     </div>
   );

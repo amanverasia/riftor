@@ -133,8 +133,20 @@ export class WsHub {
     return true;
   }
 
-  closeExpired(now = Date.now()): void {
-    for (const ws of this.clients) this.closeIfExpired(ws, now);
+  /** Close expired sign-ins, then let every other client know its connection still works. */
+  heartbeat(now = Date.now()): void {
+    const frame = JSON.stringify({ type: "heartbeat" } satisfies ServerWsEvent);
+    for (const ws of this.clients) {
+      if (!this.closeIfExpired(ws, now)) this.send(ws, frame);
+    }
+  }
+
+  private send(ws: ServerWebSocket<WsClientData>, frame: string): void {
+    try {
+      ws.send(frame);
+    } catch {
+      this.clients.delete(ws);
+    }
   }
 
   broadcast(event: ServerWsEvent): void {
@@ -167,12 +179,7 @@ export class WsHub {
       if (scopedEng && sessionScoped && !targetEng) {
         continue;
       }
-      const frameText = principal?.role === "viewer" ? viewerFrame() : payload;
-      try {
-        ws.send(frameText);
-      } catch {
-        this.clients.delete(ws);
-      }
+      this.send(ws, principal?.role === "viewer" ? viewerFrame() : payload);
     }
     if (event.type !== "activity.created") this.notify(event);
   }

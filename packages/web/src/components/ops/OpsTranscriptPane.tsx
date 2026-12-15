@@ -1,12 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AgentSession, AvailableModel, SessionMessage } from "@riftor/contracts";
 import {
-  isMeaninglessAssistantFiller,
-  type AgentSession,
-  type AvailableModel,
-  type SessionMessage,
-} from "@riftor/contracts";
-import {
-  AlertOctagon,
   Archive,
   ArrowDown,
   Bot,
@@ -26,15 +20,16 @@ import {
   X,
 } from "lucide-react";
 import { formatSessionStatusLabel } from "../../lib/attentionQueue.ts";
+import type { LiveDeltaStore } from "../../lib/liveDeltas.ts";
 import {
   countTranscriptItems,
   filterTranscriptEntries,
   groupTranscriptMessages,
   type TranscriptFilter,
 } from "../../lib/transcriptGrouping.ts";
-import { MarkdownContent } from "../MarkdownContent.tsx";
 import { ConfirmDialog } from "../ConfirmDialog.tsx";
 import { OpsToolGroupCard } from "./OpsToolGroupCard.tsx";
+import { LiveMessage, TranscriptMessage, TranscriptStatus } from "./TranscriptEntries.tsx";
 import {
   STATUS_DOT,
   THINKING_LEVELS,
@@ -45,7 +40,7 @@ import {
 interface OpsTranscriptPaneProps {
   activeSession: AgentSession | null;
   messages: SessionMessage[];
-  activeDelta?: { text: string; thinking: string };
+  liveDeltas: LiveDeltaStore;
   sessionModels: AvailableModel[];
   sending: boolean;
   errorMsg: string | null;
@@ -73,7 +68,7 @@ interface OpsTranscriptPaneProps {
 export function OpsTranscriptPane({
   activeSession,
   messages,
-  activeDelta,
+  liveDeltas,
   sessionModels,
   sending,
   errorMsg,
@@ -98,26 +93,23 @@ export function OpsTranscriptPane({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [transcriptFilter, setTranscriptFilter] = useState<TranscriptFilter>("all");
-  const [isNearBottom, setIsNearBottom] = useState(true);
   const [hasNewOutput, setHasNewOutput] = useState(false);
   const [pendingLifecycle, setPendingLifecycle] = useState<"abort" | "stop" | "archive" | null>(null);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
 
-  const feedContainerRef = useRef<HTMLDivElement>(null);
-  const feedEndRef = useRef<HTMLDivElement>(null);
+  const feedRef = useRef<HTMLDivElement>(null);
   const modelSelectRef = useRef<HTMLSelectElement>(null);
-  const prevSessionIdRef = useRef<string | null>(null);
-  const prevOutputSigRef = useRef<string>("");
-
-  const visibleDeltaText =
-    activeDelta?.text && !isMeaninglessAssistantFiller(activeDelta.text) ? activeDelta.text : "";
+  /** Whether new output should keep the feed at the end. Scrolling up stops that. */
+  const followsOutput = useRef(true);
+  const lastScrollTop = useRef(0);
+  const activeSessionId = activeSession?.id ?? null;
 
   const groupedEntries = useMemo(() => {
     // Only ever show the active session's messages; the parent may still hold the
     // previous session's transcript for a render while it loads the next one.
-    const scoped = activeSession ? messages.filter((m) => m.sessionId === activeSession.id) : messages;
+    const scoped = activeSessionId ? messages.filter((m) => m.sessionId === activeSessionId) : messages;
     return groupTranscriptMessages(scoped);
-  }, [messages, activeSession]);
+  }, [messages, activeSessionId]);
   const filteredEntries = useMemo(
     () =>
       filterTranscriptEntries(groupedEntries, {
@@ -129,56 +121,78 @@ export function OpsTranscriptPane({
   const totalTranscriptItems = useMemo(() => countTranscriptItems(groupedEntries), [groupedEntries]);
   const matchedTranscriptItems = useMemo(() => countTranscriptItems(filteredEntries), [filteredEntries]);
   const hasActiveTranscriptFilter = Boolean(transcriptQuery.trim()) || transcriptFilter !== "all";
-  const outputSignature = `${messages.length}:${messages[messages.length - 1]?.id ?? ""}:${visibleDeltaText.length}:${activeDelta?.thinking.length ?? 0}`;
+
+  const trackScroll = useCallback(() => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    const moved = feed.scrollTop - lastScrollTop.current;
+    const toEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+    lastScrollTop.current = feed.scrollTop;
+    if (toEnd <= 1 || (moved > 0 && toEnd <= 80)) {
+      followsOutput.current = true;
+      setHasNewOutput(false);
+    } else if (moved < 0) {
+      // Even a small move up is deliberate. Output arriving every frame would undo it.
+      followsOutput.current = false;
+    }
+  }, []);
+
+  const scrollToEnd = useCallback(() => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    feed.scrollTop = feed.scrollHeight;
+    lastScrollTop.current = feed.scrollTop;
+  }, []);
+
+  const filtering = useRef(false);
+  filtering.current = hasActiveTranscriptFilter;
+  const handleNewOutput = useCallback(() => {
+    // Someone may have scrolled without the browser having told us yet.
+    if (followsOutput.current && feedRef.current && feedRef.current.scrollTop < lastScrollTop.current) trackScroll();
+    if (!followsOutput.current) setHasNewOutput(true);
+    // Search results shouldn't move under someone reading them.
+    else if (!filtering.current) scrollToEnd();
+  }, [scrollToEnd, trackScroll]);
 
   useEffect(() => {
-    const currentId = activeSession?.id ?? null;
-    if (prevSessionIdRef.current !== currentId) {
-      prevSessionIdRef.current = currentId;
-      prevOutputSigRef.current = outputSignature;
-      setTranscriptQuery("");
-      setTranscriptFilter("all");
-      setExpandedGroups({});
-      setExpandedTools({});
-      setIsNearBottom(true);
-      setHasNewOutput(false);
-      requestAnimationFrame(() => {
-        feedEndRef.current?.scrollIntoView({ behavior: "auto" });
-      });
-      return;
-    }
+    followsOutput.current = true;
+    lastScrollTop.current = 0;
+    setTranscriptQuery("");
+    setTranscriptFilter("all");
+    setExpandedGroups({});
+    setExpandedTools({});
+    setHasNewOutput(false);
+  }, [activeSessionId]);
 
-    if (outputSignature === prevOutputSigRef.current) return;
-    prevOutputSigRef.current = outputSignature;
-
-    if (isNearBottom && !transcriptQuery.trim() && transcriptFilter === "all") {
-      setHasNewOutput(false);
-      feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    } else if (!isNearBottom) {
-      setHasNewOutput(true);
-    }
-  }, [activeSession?.id, outputSignature, isNearBottom, transcriptQuery, transcriptFilter]);
-
-  function handleFeedScroll() {
-    const el = feedContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = distanceFromBottom <= 80;
-    setIsNearBottom(near);
-    if (near) {
-      setHasNewOutput(false);
-    }
-  }
+  const lastMessageId = messages.at(-1)?.id;
+  useEffect(() => {
+    if (lastMessageId) handleNewOutput();
+  }, [lastMessageId, handleNewOutput]);
 
   function handleJumpToLatest() {
+    followsOutput.current = true;
     setTranscriptQuery("");
     setTranscriptFilter("all");
     setHasNewOutput(false);
-    setIsNearBottom(true);
-    requestAnimationFrame(() => {
-      feedEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    });
+    // Wait for the entries a filter was hiding.
+    requestAnimationFrame(scrollToEnd);
   }
+
+  const toggleGroup = useCallback(
+    (groupId: string, openDefault: boolean) =>
+      setExpandedGroups((prev) => ({ ...prev, [groupId]: !(prev[groupId] ?? openDefault) })),
+    [],
+  );
+  const setAllTools = useCallback(
+    (itemIds: string[], expanded: boolean) =>
+      setExpandedTools((prev) => ({ ...prev, ...Object.fromEntries(itemIds.map((id) => [id, expanded])) })),
+    [],
+  );
+  const toggleTool = useCallback(
+    (itemId: string, openDefault: boolean) =>
+      setExpandedTools((prev) => ({ ...prev, [itemId]: !(prev[itemId] ?? openDefault) })),
+    [],
+  );
 
   async function submitPrompt(steer: boolean) {
     const trimmed = promptInput.trim();
@@ -204,13 +218,6 @@ export function OpsTranscriptPane({
 
   const isLive = isLiveSession(activeSession);
   const canResume = canResumeSession(activeSession);
-  const transcriptStatus = messagesError
-    ? ""
-    : messagesLoading
-      ? "Loading transcript."
-      : activeDelta?.thinking || visibleDeltaText
-        ? "Transcript updating."
-        : `Transcript: ${totalTranscriptItems} ${totalTranscriptItems === 1 ? "entry" : "entries"}.`;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-xs">
@@ -466,17 +473,20 @@ export function OpsTranscriptPane({
           )}
 
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas/55">
-            {/* Announce changes of state, not every token or the contents of private messages. */}
-            <div role="status" aria-label="Transcript updates" aria-live="polite" aria-atomic="true" className="sr-only">
-              {transcriptStatus}
-            </div>
+            <TranscriptStatus
+              sessionId={activeSession.id}
+              liveDeltas={liveDeltas}
+              loading={messagesLoading}
+              failed={Boolean(messagesError)}
+              entryCount={totalTranscriptItems}
+            />
             <div
-              ref={feedContainerRef}
+              ref={feedRef}
               role="region"
               aria-label="Session transcript"
               aria-busy={messagesLoading}
               tabIndex={0}
-              onScroll={handleFeedScroll}
+              onScroll={trackScroll}
               className="min-w-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-4 focus-visible:inset-ring-2 focus-visible:inset-ring-accent"
             >
               {messagesLoading ? (
@@ -536,104 +546,27 @@ export function OpsTranscriptPane({
                         defaultOpen={defaultOpen}
                         groupOpen={groupOpen}
                         expandedTools={expandedTools}
-                        onToggleGroup={(groupId, openDefault) =>
-                          setExpandedGroups((prev) => ({
-                            ...prev,
-                            [groupId]: !(prev[groupId] ?? openDefault),
-                          }))
-                        }
-                        onSetAllTools={(itemIds, expanded) =>
-                          setExpandedTools((prev) => {
-                            const next = { ...prev };
-                            for (const id of itemIds) next[id] = expanded;
-                            return next;
-                          })
-                        }
-                        onToggleTool={(itemId, openDefault) =>
-                          setExpandedTools((prev) => ({
-                            ...prev,
-                            [itemId]: !(prev[itemId] ?? openDefault),
-                          }))
-                        }
+                        onToggleGroup={toggleGroup}
+                        onSetAllTools={setAllTools}
+                        onToggleTool={toggleTool}
                       />
                     );
                   }
-
-                  const m = entry.message;
-                  if (m.kind === "error" || m.isError) {
-                    return (
-                      <div
-                        key={m.id}
-                        className="min-w-0 max-w-full overflow-hidden rounded-xl border border-danger/35 bg-danger-surface px-3.5 py-2.5 text-xs text-danger"
-                      >
-                        <div className="flex items-center gap-2 font-bold">
-                          <AlertOctagon className="h-4 w-4 shrink-0" />
-                          <span>Error</span>
-                          <span className="ml-auto font-mono text-[10px] opacity-75">
-                            {new Date(m.createdAt).toLocaleTimeString()}
-                          </span>
-                        </div>
-                        <pre className="mt-1.5 max-w-full overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-xs text-ink">
-                          {m.content}
-                        </pre>
-                      </div>
-                    );
-                  }
-
-                  const isUser = m.role === "user";
-                  const isNotice = m.role === "system";
-                  return (
-                    <div
-                      key={m.id}
-                      className={`min-w-0 max-w-full overflow-hidden rounded-xl px-3.5 py-2.5 text-sm shadow-xs ${
-                        isUser
-                          ? "ml-6 border border-accent/25 bg-accent-surface text-ink"
-                          : isNotice
-                            ? "border border-border-soft bg-sidebar/60 font-mono text-xs text-ink-muted"
-                            : "border border-border bg-surface text-ink"
-                      }`}
-                    >
-                      <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-                        <span>{m.role}</span>
-                        <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
-                      </div>
-                      {m.role === "assistant" ? (
-                        <MarkdownContent text={m.content} />
-                      ) : (
-                        <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
-                          {m.content}
-                        </div>
-                      )}
-                    </div>
-                  );
+                  return <TranscriptMessage key={entry.message.id} message={entry.message} />;
                 })
               )}
 
-              {activeDelta &&
-                (activeDelta.thinking || visibleDeltaText) &&
-                (transcriptFilter === "all" || transcriptFilter === "assistant") &&
-                (!transcriptQuery.trim() ||
-                  `${activeDelta.thinking}\n${visibleDeltaText}`
-                    .toLowerCase()
-                    .includes(transcriptQuery.trim().toLowerCase())) && (
-                  <div className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-xl border border-accent/35 bg-surface px-3.5 py-2.5 text-sm shadow-xs">
-                    {activeDelta.thinking && (
-                      <div className="max-w-full overflow-x-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded border border-border-soft bg-code-bg p-2 font-mono text-xs text-ink-muted">
-                        {activeDelta.thinking}
-                      </div>
-                    )}
-                    {visibleDeltaText && (
-                      <div className="min-w-0 max-w-full">
-                        <MarkdownContent text={visibleDeltaText} />
-                        <span className="mt-1 inline-block h-3 w-1.5 animate-pulse bg-accent" />
-                      </div>
-                    )}
-                  </div>
-                )}
-              <div ref={feedEndRef} />
+              <LiveMessage
+                key={activeSession.id}
+                sessionId={activeSession.id}
+                liveDeltas={liveDeltas}
+                query={transcriptQuery}
+                filter={transcriptFilter}
+                onGrow={handleNewOutput}
+              />
             </div>
 
-            {hasNewOutput && !isNearBottom && (
+            {hasNewOutput && (
               <button
                 type="button"
                 onClick={handleJumpToLatest}

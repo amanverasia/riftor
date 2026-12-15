@@ -6,6 +6,15 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- Streaming agent output no longer slows down the rest of Mission Control.
+  A token now updates only the transcript or dashboard card that shows it.
+- Mission Control notices a connection that died without closing, for example
+  after sleep, and reconnects. It used to keep showing **Live**.
+- Failed saves, launches and checks now show the reason next to the control
+  instead of doing nothing. Scope and noise profile are saved together.
+- The browser mirror pauses in background tabs, no longer shows frames out of
+  order, and sends scrolling as a few requests instead of one per wheel event.
+- Copy buttons work on plain-HTTP Tailnet addresses.
 - Mission Control keeps the usage notice in sync with opt-outs, distinguishes
   unavailable settings from a confirmed opt-out and lets you retry failed previews.
 - Screen readers can identify the selected appearance. The sidebar theme button

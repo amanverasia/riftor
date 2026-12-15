@@ -1,14 +1,9 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import { useCopy } from "../lib/clipboard.ts";
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
-  const [copied, setCopied] = useState(false);
-
-  async function copy() {
-    await navigator.clipboard.writeText(code).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  }
+  const { copy, copied, failed } = useCopy();
 
   return (
     <div className="my-2 w-full max-w-full overflow-hidden rounded-lg border border-border bg-code-bg">
@@ -16,11 +11,11 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         <span>{lang || "text"}</span>
         <button
           type="button"
-          onClick={copy}
+          onClick={() => void copy(code)}
           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-2 hover:bg-surface-hover"
         >
-          {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-          {copied ? "Copied" : "Copy"}
+          {copied() ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+          {copied() ? "Copied" : failed() ? "Copy failed" : "Copy"}
         </button>
       </div>
       <pre className="max-w-full overflow-x-auto p-3 font-mono text-xs leading-relaxed text-ink">

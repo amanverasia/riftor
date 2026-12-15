@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CaidoRequestSummary, CaidoStatus, Engagement, Finding } from "@riftor/contracts";
 import { Activity, Paperclip, Search } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { useAsyncAction } from "../lib/asyncAction.ts";
+import { ActionError } from "./ActionError.tsx";
 
 interface Props {
   engagement: Engagement;
@@ -19,60 +21,71 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
   const [selectedReq, setSelectedReq] = useState<CaidoRequestSummary | null>(null);
   const [targetFindingId, setTargetFindingId] = useState(findings[0]?.id ?? "");
   const [notice, setNotice] = useState<string | null>(null);
+  const connecting = useAsyncAction();
+  const browsing = useAsyncAction();
+  const attaching = useAsyncAction();
+  /** The request clicked last. Slower answers for earlier clicks must not replace it. */
+  const wantedRequestId = useRef<string | null>(null);
 
-  async function refreshStatus() {
-    const s = await apiFetch<CaidoStatus>("/api/caido/status");
-    setStatus(s);
-    if (s.url) setUrlInput(s.url);
-    if (s.connected) {
-      const list = await apiFetch<{ requests: CaidoRequestSummary[] }>("/api/caido/requests?limit=30");
-      setRequests(list.requests);
-    }
-  }
-
-  useEffect(() => {
-    void refreshStatus().catch(() => {});
-  }, []);
-
-  async function saveConfig(e: React.FormEvent) {
-    e.preventDefault();
-    const res = await apiFetch<{ status: CaidoStatus }>("/api/caido/config", {
-      method: "PUT",
-      body: JSON.stringify({ url: urlInput, ...(tokenInput ? { token: tokenInput } : {}) }),
-    });
-    setStatus(res.status);
-    setTokenInput("");
-    if (res.status.connected) {
-      const list = await apiFetch<{ requests: CaidoRequestSummary[] }>("/api/caido/requests?limit=30");
-      setRequests(list.requests);
-    }
-  }
-
-  async function searchRequests(e: React.FormEvent) {
-    e.preventDefault();
-    const list = await apiFetch<{ requests: CaidoRequestSummary[] }>(
-      `/api/caido/requests?filter=${encodeURIComponent(filter)}&limit=40`,
-    );
+  async function showStatus(next: CaidoStatus) {
+    setStatus(next);
+    if (!next.connected) return;
+    const list = await apiFetch<{ requests: CaidoRequestSummary[] }>("/api/caido/requests?limit=30");
     setRequests(list.requests);
   }
 
-  async function inspectRequest(id: string) {
-    const res = await apiFetch<{ request: CaidoRequestSummary }>(`/api/caido/requests/${id}`);
-    setSelectedReq(res.request);
+  useEffect(() => {
+    void connecting.run(async () => {
+      const current = await apiFetch<CaidoStatus>("/api/caido/status");
+      if (current.url) setUrlInput(current.url);
+      await showStatus(current);
+    });
+  }, []);
+
+  function saveConfig(e: React.FormEvent) {
+    e.preventDefault();
+    void connecting.run(async () => {
+      const res = await apiFetch<{ status: CaidoStatus }>("/api/caido/config", {
+        method: "PUT",
+        body: JSON.stringify({ url: urlInput, ...(tokenInput ? { token: tokenInput } : {}) }),
+      });
+      setTokenInput("");
+      await showStatus(res.status);
+    });
   }
 
-  async function attachEvidence() {
-    if (!selectedReq) return;
-    await apiFetch(`/api/caido/requests/${selectedReq.id}/attach`, {
-      method: "POST",
-      body: JSON.stringify({
-        engagementId: engagement.id,
-        findingId: targetFindingId || undefined,
-        title: `Caido: ${selectedReq.method} ${selectedReq.host}${selectedReq.path}`,
-      }),
+  function searchRequests(e: React.FormEvent) {
+    e.preventDefault();
+    void browsing.run(async () => {
+      const list = await apiFetch<{ requests: CaidoRequestSummary[] }>(
+        `/api/caido/requests?filter=${encodeURIComponent(filter)}&limit=40`,
+      );
+      setRequests(list.requests);
     });
-    setNotice("Attached request/response to Evidence Vault.");
-    setTimeout(() => setNotice(null), 2500);
+  }
+
+  function inspectRequest(id: string) {
+    wantedRequestId.current = id;
+    void browsing.run(async () => {
+      const res = await apiFetch<{ request: CaidoRequestSummary }>(`/api/caido/requests/${id}`);
+      if (wantedRequestId.current === id) setSelectedReq(res.request);
+    }, id);
+  }
+
+  function attachEvidence() {
+    if (!selectedReq) return;
+    void attaching.run(async () => {
+      await apiFetch(`/api/caido/requests/${selectedReq.id}/attach`, {
+        method: "POST",
+        body: JSON.stringify({
+          engagementId: engagement.id,
+          findingId: targetFindingId || undefined,
+          title: `Caido: ${selectedReq.method} ${selectedReq.host}${selectedReq.path}`,
+        }),
+      });
+      setNotice("Attached request/response to Evidence Vault.");
+      setTimeout(() => setNotice(null), 2500);
+    });
   }
 
   return (
@@ -118,12 +131,14 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
         </label>
         <button
           type="submit"
-          className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
+          disabled={connecting.busy}
+          className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
         >
-          Save & Connect
+          {connecting.busy ? "Connecting..." : "Save & Connect"}
         </button>
       </form>
       )}
+      <ActionError prefix="Could not reach Caido" message={connecting.error} />
 
       <div className="grid gap-4 lg:grid-cols-5">
         <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-surface lg:col-span-2">
@@ -143,6 +158,7 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
               <Search className="h-3.5 w-3.5" />
             </button>
           </form>
+          <ActionError prefix="Could not search captured requests" message={browsing.error} />
           <div className="max-h-72 flex-1 divide-y divide-border-soft overflow-y-auto">
             {requests.length === 0 ? (
               <div className="p-6 text-center text-xs text-ink-muted">
@@ -150,8 +166,9 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
               </div>
             ) : (
               requests.map((r) => (
+                <div key={r.id}>
                 <button
-                  key={r.id}
+                  type="button"
                   onClick={() => inspectRequest(r.id)}
                   className={`w-full px-3 py-2 text-left text-xs ${
                     selectedReq?.id === r.id ? "bg-accent-surface" : "hover:bg-surface-hover"
@@ -166,6 +183,8 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
                     {r.path}
                   </div>
                 </button>
+                <ActionError prefix="Could not load this request" message={browsing.errorFor(r.id)} />
+                </div>
               ))
             )}
           </div>
@@ -193,8 +212,10 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
                     ))}
                   </select>
                   <button
+                    type="button"
+                    disabled={attaching.busy}
                     onClick={attachEvidence}
-                    className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg"
+                    className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg disabled:opacity-50"
                   >
                     <Paperclip className="h-3.5 w-3.5" />
                     Attach Evidence
@@ -202,6 +223,7 @@ export function CaidoView({ engagement, findings, readOnly = false }: Props) {
                 </div>}
               </div>
               {notice && <div className="text-xs font-medium text-accent">{notice}</div>}
+              <ActionError prefix="Could not attach the evidence" message={attaching.error} />
               <div className="grid min-h-0 flex-1 gap-3 md:grid-cols-2">
                 <pre className="max-h-64 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-code-bg p-3 font-mono text-[11px] text-ink">
                   {selectedReq.rawRequest || "(no raw request)"}

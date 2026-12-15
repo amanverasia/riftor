@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import type { AgentSession, Asset, AuthPrincipal, Engagement, Evidence, Finding, FindingSeverity, Machine } from "@riftor/contracts";
 import { Download, FileCheck2, GitMerge, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { apiFetch } from "../api.ts";
 import type { FindingsFilter } from "../lib/attentionQueue.ts";
+import { AddFindingModal } from "./AddFindingModal.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { EvidenceComparePanel } from "./EvidenceComparePanel.tsx";
 import { FINDING_STATUSES, FindingReviewPanel, REVIEW_LABELS } from "./FindingReviewPanel.tsx";
 import { ReportPreviewModal } from "./ReportPreviewModal.tsx";
-import { Modal } from "./Modal.tsx";
 
 interface Props {
   engagement: Engagement;
@@ -62,7 +62,10 @@ const SEV_COLOR: Record<FindingSeverity, string> = {
   info: "border-border bg-surface-hover text-ink-2",
 };
 
-export function FindingsView({
+/** Props that default to an empty list must keep one identity, or nothing below memoizes. */
+const NONE: never[] = [];
+
+export const FindingsView = memo(function FindingsView({
   engagement,
   findings,
   evidence,
@@ -70,9 +73,9 @@ export function FindingsView({
   readOnly: providedReadOnly,
   initialFindingId,
   initialFilter,
-  sessions = [],
-  machines = [],
-  assets = [],
+  sessions = NONE,
+  machines = NONE,
+  assets = NONE,
   onFindingUpserted,
   onFindingDeleted,
   onViewStateChange,
@@ -92,9 +95,10 @@ export function FindingsView({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const findingsSignature = findings
-    .map((f) => `${f.id}:${f.updatedAt}:${f.status}:${f.reviewState ?? ""}`)
-    .join("|");
+  const findingsSignature = useMemo(
+    () => findings.map((f) => `${f.id}:${f.updatedAt}:${f.status}:${f.reviewState ?? ""}`).join("|"),
+    [findings],
+  );
 
   const loadDuplicates = useCallback(async (signal?: { active: boolean }) => {
     try {
@@ -143,56 +147,47 @@ export function FindingsView({
     setSearch(initialFilter?.q ?? "");
   }, [initialFilter]);
 
+  // Reporting a search rewrites the URL, so wait until typing pauses or leaves the field.
+  const [settledSearch, setSettledSearch] = useState(search);
+  useEffect(() => {
+    const id = setTimeout(() => setSettledSearch(search), 250);
+    return () => clearTimeout(id);
+  }, [search]);
   useEffect(() => {
     onViewStateChange?.({
       findingId: selectedFindingId,
       reviewState: reviewFilter,
       severity: severityFilter,
       status: statusFilter,
-      q: search,
+      q: settledSearch,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFindingId, reviewFilter, severityFilter, statusFilter, search]);
+  }, [selectedFindingId, reviewFilter, severityFilter, statusFilter, settledSearch]);
 
-  const query = search.trim().toLocaleLowerCase();
-  const matching = findings.filter((finding) =>
-    (!query || [finding.title, finding.endpoint, finding.cwe, finding.description, ...finding.tags]
-      .some((value) => value?.toLocaleLowerCase().includes(query))) &&
-    (!reviewFilter || (finding.reviewState ?? "needs_review") === reviewFilter) &&
-    (!severityFilter || finding.severity === severityFilter ||
-      (severityFilter === "high_risk" && ["critical", "high"].includes(finding.severity))) &&
-    (!statusFilter || finding.status === statusFilter) &&
-    (!assetFilter || finding.assetIds.includes(assetFilter)),
+  const query = useDeferredValue(search).trim().toLocaleLowerCase();
+  const matching = useMemo(
+    () =>
+      findings.filter((finding) =>
+        (!query || [finding.title, finding.endpoint, finding.cwe, finding.description, ...finding.tags]
+          .some((value) => value?.toLocaleLowerCase().includes(query))) &&
+        (!reviewFilter || (finding.reviewState ?? "needs_review") === reviewFilter) &&
+        (!severityFilter || finding.severity === severityFilter ||
+          (severityFilter === "high_risk" && ["critical", "high"].includes(finding.severity))) &&
+        (!statusFilter || finding.status === statusFilter) &&
+        (!assetFilter || finding.assetIds.includes(assetFilter)),
+      ),
+    [findings, query, reviewFilter, severityFilter, statusFilter, assetFilter],
   );
   const selected = matching.find((finding) => finding.id === selectedFindingId);
-  const assetChoices = new Map(assets.map((asset) => [asset.id, asset.value]));
-  for (const finding of findings) {
-    for (const id of finding.assetIds) if (!assetChoices.has(id)) assetChoices.set(id, finding.endpoint || id);
-  }
+  const assetChoices = useMemo(() => {
+    const choices = new Map(assets.map((asset) => [asset.id, asset.value]));
+    for (const finding of findings) {
+      for (const id of finding.assetIds) if (!choices.has(id)) choices.set(id, finding.endpoint || id);
+    }
+    return [...choices];
+  }, [assets, findings]);
   const [showAdd, setShowAdd] = useState(false);
   const [showReport, setShowReport] = useState(false);
-  const [title, setTitle] = useState("");
-  const [severity, setSeverity] = useState<FindingSeverity>("medium");
-  const [endpoint, setEndpoint] = useState("");
-  const [description, setDescription] = useState("");
-  const [impact, setImpact] = useState("");
-  const [remediation, setRemediation] = useState("");
-
-  async function addFinding(e: React.FormEvent) {
-    e.preventDefault();
-    const res = await apiFetch<{ finding: Finding }>(`/api/engagements/${engagement.id}/findings`, {
-      method: "POST",
-      body: JSON.stringify({ title, severity, endpoint, description, impact, remediation }),
-    });
-    onFindingUpserted(res.finding);
-    setSelectedFindingId(res.finding.id);
-    setShowAdd(false);
-    setTitle("");
-    setEndpoint("");
-    setDescription("");
-    setImpact("");
-    setRemediation("");
-  }
 
   async function deleteFinding(id: string) {
     setDeleteBusy(true);
@@ -246,13 +241,14 @@ export function FindingsView({
     }
   }
 
-  const duplicateFindingIds = new Set<string>();
-  for (const group of duplicateGroups) {
-    duplicateFindingIds.add(group.canonicalId);
-    for (const candidate of group.candidates) {
-      duplicateFindingIds.add(candidate.findingId);
-    }
-  }
+  const duplicateFindingIds = useMemo(
+    () => new Set(duplicateGroups.flatMap((group) => [group.canonicalId, ...group.candidates.map((c) => c.findingId)])),
+    [duplicateGroups],
+  );
+  const selectFinding = useCallback((findingId: string) => {
+    setMergeFeedback(null);
+    setSelectedFindingId(findingId);
+  }, []);
 
   const selectedDuplicateGroup = selected
     ? duplicateGroups.find(
@@ -265,13 +261,11 @@ export function FindingsView({
     ? selectedDuplicateGroup.candidates.find((candidate) => candidate.findingId === selected.id)
     : undefined;
 
-  const counts = {
-    critical: findings.filter((f) => f.severity === "critical").length,
-    high: findings.filter((f) => f.severity === "high").length,
-    medium: findings.filter((f) => f.severity === "medium").length,
-    low: findings.filter((f) => f.severity === "low").length,
-    info: findings.filter((f) => f.severity === "info").length,
-  };
+  const counts = useMemo(() => {
+    const bySeverity: Record<FindingSeverity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+    for (const finding of findings) bySeverity[finding.severity] += 1;
+    return bySeverity;
+  }, [findings]);
 
   const selectedEvidence = selected
     ? evidence.filter((e) => e.findingId === selected.id || selected.evidenceIds.includes(e.id))
@@ -327,48 +321,26 @@ export function FindingsView({
       <div className={`min-w-0 flex-wrap gap-2 rounded-xl border border-border bg-surface p-3 ${selected ? "hidden lg:flex" : "flex"}`}>
         <input aria-label="Search findings" placeholder="Search findings" value={search}
           onChange={(event) => setSearch(event.target.value)}
+          onBlur={() => setSettledSearch(search)}
           className="w-full min-w-0 rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs text-ink sm:w-auto sm:min-w-48 sm:flex-1" />
         <FindingFilter label="Review state" value={reviewFilter} change={setReviewFilter} options={Object.entries(REVIEW_LABELS)} />
         <FindingFilter label="Severity" value={severityFilter} change={setSeverityFilter} options={[["high_risk", "Critical and high"], ...Object.keys(SEV_COLOR).map((value): [string, string] => [value, value])]} />
         <FindingFilter label="Status" value={statusFilter} change={setStatusFilter} options={FINDING_STATUSES.map((value) => [value, value])} />
-        <FindingFilter label="Asset" value={assetFilter} change={setAssetFilter} options={[...assetChoices]} />
+        <FindingFilter label="Asset" value={assetFilter} change={setAssetFilter} options={assetChoices} />
       </div>
       <div className="grid min-h-0 min-w-0 flex-1 gap-3 overflow-hidden lg:grid-cols-5">
         <div className={`min-w-0 divide-y divide-border-soft overflow-y-auto rounded-xl border border-border bg-surface shadow-xs lg:col-span-2 ${selected ? "hidden lg:block" : ""}`}>
           {matching.length === 0 ? (
             <div className="p-6 text-center text-xs text-ink-muted">{findings.length ? "No findings match the filters." : "No findings logged yet."}</div>
           ) : (
-            matching.map((f) => (
-              <button
-                key={f.id}
-                onClick={() => {
-                  setMergeFeedback(null);
-                  setSelectedFindingId(f.id);
-                }}
-                className={`w-full min-w-0 px-4 py-3 text-left transition ${
-                  selected?.id === f.id ? "bg-accent-surface/60" : "hover:bg-surface-hover"
-                }`}
-              >
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${SEV_COLOR[f.severity]}`}>
-                      {f.severity}
-                    </span>
-                    {duplicateFindingIds.has(f.id) && (
-                      <span className="rounded border border-warn/35 bg-warn-surface px-1.5 py-0.5 text-[10px] font-medium text-warn">
-                        Possible duplicate
-                      </span>
-                    )}
-                  </div>
-                  <span className="min-w-0 break-words font-mono text-[11px] text-ink-muted">
-                    #{f.number} · {f.status} · {REVIEW_LABELS[f.reviewState ?? "needs_review"]}
-                  </span>
-                </div>
-                <div className="mt-1.5 break-words text-sm font-semibold text-ink">{f.title}</div>
-                {f.endpoint && (
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-ink-2">{f.endpoint}</div>
-                )}
-              </button>
+            matching.map((finding) => (
+              <FindingRow
+                key={finding.id}
+                finding={finding}
+                selected={selected?.id === finding.id}
+                possibleDuplicate={duplicateFindingIds.has(finding.id)}
+                onSelect={selectFinding}
+              />
             ))
           )}
         </div>
@@ -618,92 +590,53 @@ export function FindingsView({
         }}
       />
       {showAdd && !readOnly && (
-        <Modal aria-label="Add security finding" onDismiss={() => setShowAdd(false)}>
-          <form
-            onSubmit={addFinding}
-            className="w-full max-w-lg space-y-3 rounded-2xl border border-border bg-surface p-5 shadow-2xl"
-          >
-            <h3 className="text-sm font-bold text-ink">Add Security Finding</h3>
-            <div className="grid grid-cols-3 gap-3">
-              <label className="col-span-2 text-xs font-medium text-ink-2">
-                Title
-                <input
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
-                />
-              </label>
-              <label className="text-xs font-medium text-ink-2">
-                Severity
-                <select
-                  value={severity}
-                  onChange={(e) => setSeverity(e.target.value as FindingSeverity)}
-                  className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
-                >
-                  <option value="critical">critical</option>
-                  <option value="high">high</option>
-                  <option value="medium">medium</option>
-                  <option value="low">low</option>
-                  <option value="info">info</option>
-                </select>
-              </label>
-            </div>
-            <label className="block text-xs font-medium text-ink-2">
-              Endpoint / Asset
-              <input
-                value={endpoint}
-                onChange={(e) => setEndpoint(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
-              />
-            </label>
-            <label className="block text-xs font-medium text-ink-2">
-              Description
-              <textarea
-                rows={3}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
-              />
-            </label>
-            <label className="block text-xs font-medium text-ink-2">
-              Impact
-              <input
-                value={impact}
-                onChange={(e) => setImpact(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
-              />
-            </label>
-            <label className="block text-xs font-medium text-ink-2">
-              Remediation
-              <input
-                value={remediation}
-                onChange={(e) => setRemediation(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
-              />
-            </label>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAdd(false)}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-ink-2 hover:bg-surface-hover"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
-              >
-                Save Finding
-              </button>
-            </div>
-          </form>
-        </Modal>
+        <AddFindingModal
+          engagementId={engagement.id}
+          onAdded={(finding) => {
+            onFindingUpserted(finding);
+            setSelectedFindingId(finding.id);
+          }}
+          onClose={() => setShowAdd(false)}
+        />
       )}
     </div>
   );
-}
+});
 
+const FindingRow = memo(function FindingRow({ finding: f, selected, possibleDuplicate, onSelect }: {
+  finding: Finding;
+  selected: boolean;
+  possibleDuplicate: boolean;
+  onSelect: (findingId: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(f.id)}
+      className={`w-full min-w-0 px-4 py-3 text-left transition ${
+        selected ? "bg-accent-surface/60" : "hover:bg-surface-hover"
+      }`}
+    >
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${SEV_COLOR[f.severity]}`}>
+            {f.severity}
+          </span>
+          {possibleDuplicate && (
+            <span className="rounded border border-warn/35 bg-warn-surface px-1.5 py-0.5 text-[10px] font-medium text-warn">
+              Possible duplicate
+            </span>
+          )}
+        </div>
+        <span className="min-w-0 break-words font-mono text-[11px] text-ink-muted">
+          #{f.number} · {f.status} · {REVIEW_LABELS[f.reviewState ?? "needs_review"]}
+        </span>
+      </div>
+      <div className="mt-1.5 break-words text-sm font-semibold text-ink">{f.title}</div>
+      {f.endpoint && <div className="mt-0.5 truncate font-mono text-[11px] text-ink-2">{f.endpoint}</div>}
+    </button>
+  );
+});
 
 function FindingFilter({ label, value, change, options }: {
   label: string;

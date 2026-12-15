@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   isOrchestratorRole,
   type AgentSession,
@@ -10,7 +10,7 @@ import { OpsSessionSidebar } from "./ops/OpsSessionSidebar.tsx";
 import { OpsTranscriptPane } from "./ops/OpsTranscriptPane.tsx";
 import { isLiveSession, type OpsConsoleProps } from "./ops/types.ts";
 
-export function OpsConsole({
+export const OpsConsole = memo(function OpsConsole({
   engagement,
   machines,
   sessions,
@@ -35,7 +35,6 @@ export function OpsConsole({
 
   const engSessions = sessions.filter((s) => s.engagementId === engagement.id);
   const activeSession = engSessions.find((s) => s.id === activeSessionId) ?? engSessions[0] ?? null;
-  const activeDelta = activeSession ? liveDeltas[activeSession.id] : undefined;
   const orchestratorCandidates = engSessions.filter(
     (s) => isOrchestratorRole(s.role) && s.status !== "archived",
   );
@@ -181,7 +180,7 @@ export function OpsConsole({
       <OpsTranscriptPane
         activeSession={activeSession}
         messages={messages}
-        activeDelta={activeDelta}
+        liveDeltas={liveDeltas}
         sessionModels={sessionModels}
         sending={sending}
         errorMsg={errorMsg}
@@ -207,9 +206,6 @@ export function OpsConsole({
         machines={machines}
         orchestratorCandidates={orchestratorCandidates}
         readOnly={readOnly}
-        sending={sending}
-        setSending={setSending}
-        onError={setErrorMsg}
         showNewSession={showNewSession}
         showScanModal={showScanModal}
         onCloseNewSession={() => setShowNewSession(false)}
@@ -219,4 +215,4 @@ export function OpsConsole({
       />
     </div>
   );
-}
+});

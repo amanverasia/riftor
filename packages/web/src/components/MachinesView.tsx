@@ -20,7 +20,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { apiFetch } from "../api.ts";
+import { useAsyncAction } from "../lib/asyncAction.ts";
 import { formatMachineStatusLabel } from "../lib/attentionQueue.ts";
+import { useCopy } from "../lib/clipboard.ts";
+import { ActionError } from "./ActionError.tsx";
 import { Modal } from "./Modal.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
@@ -44,8 +47,7 @@ export function MachinesView({
   onMachineUpdated,
   onMachineDeleted,
 }: Props) {
-  const [probingId, setProbingId] = useState<string | null>(null);
-  const [probeErrors, setProbeErrors] = useState<Record<string, string>>({});
+  const probes = useAsyncAction();
   const [peers, setPeers] = useState<TailscalePeer[]>([]);
   const [pendingRemove, setPendingRemove] = useState<Machine | null>(null);
   const [removeBusy, setRemoveBusy] = useState(false);
@@ -62,7 +64,9 @@ export function MachinesView({
     rawToken: string;
     joinCommand: string;
   } | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copy, copied, failed } = useCopy();
+  const tokenCreation = useAsyncAction();
+  const sshCreation = useAsyncAction();
 
   // Agentless SSH Fallback modal + collapse
   const [showSshFallback, setShowSshFallback] = useState(false);
@@ -86,24 +90,20 @@ export function MachinesView({
     }
   }, [isAdmin]);
 
-  async function copy(key: string, val: string) {
-    await navigator.clipboard.writeText(val).catch(() => {});
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1600);
-  }
-
-  async function createNodeToken(e: React.FormEvent) {
+  function createNodeToken(e: React.FormEvent) {
     e.preventDefault();
-    const res = await apiFetch<{
-      record: NodeJoinTokenRecord;
-      rawToken: string;
-      joinCommand: string;
-    }>("/api/nodes/tokens", {
-      method: "POST",
-      body: JSON.stringify({ label: nodeLabel.trim() || "kali-node", expiresInHours: 168 }),
+    void tokenCreation.run(async () => {
+      const res = await apiFetch<{
+        record: NodeJoinTokenRecord;
+        rawToken: string;
+        joinCommand: string;
+      }>("/api/nodes/tokens", {
+        method: "POST",
+        body: JSON.stringify({ label: nodeLabel.trim() || "kali-node", expiresInHours: 168 }),
+      });
+      setCreatedJoin(res);
+      setNodeTokens((prev) => [res.record, ...prev]);
     });
-    setCreatedJoin(res);
-    setNodeTokens((prev) => [res.record, ...prev]);
   }
 
   async function revokeNodeToken(id: string) {
@@ -122,45 +122,37 @@ export function MachinesView({
     }
   }
 
-  async function probe(id: string) {
-    setProbingId(id);
-    try {
+  /** An unreachable machine and a failed request both leave the reason on its card. */
+  function probe(id: string) {
+    void probes.run(async () => {
       const res = await apiFetch<{ machine: Machine; error?: string }>(`/api/machines/${id}/probe`, {
         method: "POST",
       });
       onMachineUpdated(res.machine);
-      if (res.error) {
-        setProbeErrors((prev) => ({ ...prev, [id]: res.error! }));
-      } else {
-        setProbeErrors((prev) => {
-          const copy = { ...prev };
-          delete copy[id];
-          return copy;
-        });
-      }
-    } finally {
-      setProbingId(null);
-    }
+      if (res.error) throw new Error(res.error);
+    }, id);
   }
 
-  async function addMachine(e: React.FormEvent) {
+  function addMachine(e: React.FormEvent) {
     e.preventDefault();
-    const res = await apiFetch<{ machine: Machine }>("/api/machines", {
-      method: "POST",
-      body: JSON.stringify({
-        name,
-        kind: "ssh",
-        sshTarget,
-        sshPort: Number(sshPort) || 22,
-        sshIdentityFile: sshIdentityFile.trim() || undefined,
-        remoteWorkdir: remoteWorkdir.trim() || undefined,
-      }),
+    void sshCreation.run(async () => {
+      const res = await apiFetch<{ machine: Machine }>("/api/machines", {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          kind: "ssh",
+          sshTarget,
+          sshPort: Number(sshPort) || 22,
+          sshIdentityFile: sshIdentityFile.trim() || undefined,
+          remoteWorkdir: remoteWorkdir.trim() || undefined,
+        }),
+      });
+      onMachineUpdated(res.machine);
+      setShowAdd(false);
+      setName("");
+      setSshTarget("");
+      probe(res.machine.id);
     });
-    onMachineUpdated(res.machine);
-    setShowAdd(false);
-    setName("");
-    setSshTarget("");
-    void probe(res.machine.id);
   }
 
   async function removeMachine(id: string) {
@@ -216,7 +208,8 @@ export function MachinesView({
               />
               <button
                 type="submit"
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
+                disabled={tokenCreation.busy}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Generate Join Token
@@ -224,6 +217,7 @@ export function MachinesView({
             </form>
           )}
         </div>
+        <ActionError prefix="Could not create the join token" message={tokenCreation.error} />
 
         {createdJoin && (
           <div className="rounded-lg border border-accent/30 bg-accent-surface p-3 space-y-2">
@@ -231,11 +225,11 @@ export function MachinesView({
               <span>Run on {createdJoin.record.label} (shown once)</span>
               <button
                 type="button"
-                onClick={() => copy("join-cmd", createdJoin.joinCommand)}
+                onClick={() => void copy(createdJoin.joinCommand)}
                 className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-[11px] font-semibold text-ink hover:bg-surface-hover"
               >
-                {copiedKey === "join-cmd" ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
-                {copiedKey === "join-cmd" ? "Copied" : "Copy command"}
+                {copied() ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                {copied() ? "Copied" : failed() ? "Copy failed" : "Copy command"}
               </button>
             </div>
             <pre className="max-w-full overflow-x-auto rounded-md border border-border bg-code-bg p-2.5 font-mono text-[11px] text-ink">
@@ -339,10 +333,10 @@ export function MachinesView({
                   <button
                     type="button"
                     onClick={() => probe(m.id)}
-                    disabled={probingId === m.id}
+                    disabled={probes.isBusy(m.id)}
                     className="inline-flex items-center gap-1 rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs font-medium text-ink hover:bg-surface-hover"
                   >
-                    <RefreshCw className={`h-3 w-3 ${probingId === m.id ? "animate-spin" : ""}`} />
+                    <RefreshCw className={`h-3 w-3 ${probes.isBusy(m.id) ? "animate-spin" : ""}`} />
                     Probe
                   </button>
                 )}
@@ -362,11 +356,7 @@ export function MachinesView({
               </div>
             </div>
 
-            {probeErrors[m.id] && (
-              <div className="rounded-lg border border-danger/30 bg-danger-surface p-2 font-mono text-[11px] text-danger">
-                {probeErrors[m.id]}
-              </div>
-            )}
+            <ActionError message={probes.errorFor(m.id)} />
 
             <div className="space-y-2 text-xs">
               <div className="flex flex-wrap items-center gap-1.5 text-ink-2">
@@ -547,6 +537,7 @@ export function MachinesView({
                 className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 font-mono text-xs text-ink"
               />
             </label>
+            <ActionError prefix="Could not add the machine" message={sshCreation.error} />
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -557,9 +548,10 @@ export function MachinesView({
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
+                disabled={sshCreation.busy}
+                className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50"
               >
-                Add & Probe
+                {sshCreation.busy ? "Adding..." : "Add & Probe"}
               </button>
             </div>
           </form>

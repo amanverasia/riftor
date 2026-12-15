@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Engagement } from "@riftor/contracts";
 import { apiFetch } from "../api.ts";
+import { copyText } from "../lib/clipboard.ts";
 import { Modal } from "./Modal.tsx";
 
 const formats = [
@@ -90,12 +91,8 @@ export function ReportPreviewModal({ engagement, readOnly = true, close }: {
 
   async function copy() {
     if (!preview || preview.encoding === "base64") return;
-    try {
-      await navigator.clipboard.writeText(preview.content);
-      setCopyStatus("Copied.");
-    } catch {
-      setCopyStatus("Could not copy. Select the preview text to copy it.");
-    }
+    const ok = await copyText(preview.content);
+    setCopyStatus(ok ? "Copied." : "Could not copy. Select the preview text to copy it.");
   }
 
   function download() {
