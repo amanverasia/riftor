@@ -233,7 +233,7 @@ function inspectEvidenceChains(db: Database, dataDir: string): DoctorCheck {
     let totalEvidence = 0;
     const broken: string[] = [];
     for (const engagement of engagements) {
-      const result = stores.verifyEvidenceChain(engagement.id);
+      const result = stores.verifyEvidenceChain(engagement.id, { verifyOnly: true });
       totalEvidence += result.count;
       if (!result.valid) {
         broken.push(

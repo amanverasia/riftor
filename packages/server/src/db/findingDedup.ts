@@ -146,28 +146,53 @@ interface PairScore {
   reasons: string[];
 }
 
-function scorePair(a: Finding, b: Finding): PairScore | null {
-  const epA = normalizeEndpoint(a.endpoint);
-  const epB = normalizeEndpoint(b.endpoint);
-  const sameEndpoint = endpointsMatch(epA, epB);
+interface PreparedFinding {
+  finding: Finding;
+  ep: string;
+  epPath: string;
+  cwe: string;
+  normTitle: string;
+  tokens: Set<string>;
+  tokenList: string[];
+}
 
-  const cweA = normalizeCwe(a.cwe);
-  const cweB = normalizeCwe(b.cwe);
-  const sameCwe = Boolean(cweA && cweB && cweA === cweB);
-  const conflictingCwe = Boolean(cweA && cweB && cweA !== cweB);
+const DEFAULT_MAX_DEDUP_FINDINGS = 2_000;
 
-  const normTitleA = normalizeTitleText(a.title);
-  const normTitleB = normalizeTitleText(b.title);
-  const exactTitle = Boolean(normTitleA && normTitleA === normTitleB);
+function extractEndpointPath(ep: string): string {
+  if (!ep) return "";
+  if (ep.startsWith("/")) return ep.length > 1 ? ep : "";
+  const slashIdx = ep.indexOf("/");
+  return slashIdx !== -1 ? ep.slice(slashIdx) : "";
+}
 
-  const tokA = tokenizeTitle(a.title);
-  const tokB = tokenizeTitle(b.title);
+function prepareFinding(finding: Finding): PreparedFinding {
+  const ep = normalizeEndpoint(finding.endpoint);
+  const tokens = tokenizeTitle(finding.title);
+  return {
+    finding,
+    ep,
+    epPath: extractEndpointPath(ep),
+    cwe: normalizeCwe(finding.cwe),
+    normTitle: normalizeTitleText(finding.title),
+    tokens,
+    tokenList: [...tokens],
+  };
+}
+
+function scorePreparedPair(a: PreparedFinding, b: PreparedFinding): PairScore | null {
+  const sameEndpoint = endpointsMatch(a.ep, b.ep);
+
+  const sameCwe = Boolean(a.cwe && b.cwe && a.cwe === b.cwe);
+  const conflictingCwe = Boolean(a.cwe && b.cwe && a.cwe !== b.cwe);
+
+  const exactTitle = Boolean(a.normTitle && a.normTitle === b.normTitle);
+
   let sharedCount = 0;
-  for (const token of tokA) {
-    if (tokB.has(token)) sharedCount += 1;
+  for (const token of a.tokenList) {
+    if (b.tokens.has(token)) sharedCount += 1;
   }
-  const unionSize = tokA.size + tokB.size - sharedCount;
-  const minSize = Math.min(tokA.size, tokB.size);
+  const unionSize = a.tokens.size + b.tokens.size - sharedCount;
+  const minSize = Math.min(a.tokens.size, b.tokens.size);
   const jaccard = unionSize > 0 ? sharedCount / unionSize : 0;
   const overlap = minSize > 0 ? sharedCount / minSize : 0;
   const titleSim = exactTitle
@@ -185,7 +210,7 @@ function scorePair(a: Finding, b: Finding): PairScore | null {
 
   if (sameCwe && sameEndpoint) {
     score = Math.max(score, 0.75 + Math.min(0.25, titleSim * 0.25));
-    reasons.push(`Same CWE (${cweA}) and normalized endpoint`);
+    reasons.push(`Same CWE (${a.cwe}) and normalized endpoint`);
     if (titleSim >= 0.3) {
       reasons.push(`Similar title (${Math.round(titleSim * 100)}%)`);
     }
@@ -208,7 +233,7 @@ function scorePair(a: Finding, b: Finding): PairScore | null {
     score = Math.max(score, titleScore);
     reasons.push(exactTitle ? "Identical title" : `High title similarity (${Math.round(titleSim * 100)}%)`);
     if (sameCwe) {
-      reasons.push(`Same CWE (${cweA})`);
+      reasons.push(`Same CWE (${a.cwe})`);
     }
     if (sameEndpoint) {
       reasons.push("Same normalized endpoint");
@@ -223,6 +248,13 @@ function scorePair(a: Finding, b: Finding): PairScore | null {
     score: Math.round(Math.min(1, score) * 100) / 100,
     reasons: [...new Set(reasons)],
   };
+}
+
+function addToBucket(map: Map<string, number[]>, key: string, idx: number): void {
+  if (!key) return;
+  const list = map.get(key);
+  if (list) list.push(idx);
+  else map.set(key, [idx]);
 }
 
 function compareCanonicalOrder(a: Finding, b: Finding): number {
@@ -245,13 +277,36 @@ function compareCanonicalOrder(a: Finding, b: Finding): number {
  * Score active findings and group likely duplicates by normalized endpoint,
  * CWE, and title similarity.
  */
-export function findCandidateDuplicates(findings: Finding[]): DuplicateGroup[] {
-  const active = findings.filter(
+export function findCandidateDuplicates(
+  findings: Finding[],
+  options?: { maxFindings?: number },
+): DuplicateGroup[] {
+  const maxFindings = options?.maxFindings ?? DEFAULT_MAX_DEDUP_FINDINGS;
+  let active = findings.filter(
     (finding) => finding.status !== "duplicate" && finding.reviewState !== "rejected",
   );
   if (active.length < 2) return [];
+  if (maxFindings > 0 && active.length > maxFindings) {
+    active = [...active].sort(compareCanonicalOrder).slice(0, maxFindings);
+  }
 
-  const parent = active.map((_, idx) => idx);
+  const prepared = active.map(prepareFinding);
+  const byEndpoint = new Map<string, number[]>();
+  const byEndpointPath = new Map<string, number[]>();
+  const byExactTitle = new Map<string, number[]>();
+  const byToken = new Map<string, number[]>();
+
+  for (let i = 0; i < prepared.length; i += 1) {
+    const p = prepared[i]!;
+    addToBucket(byEndpoint, p.ep, i);
+    addToBucket(byEndpointPath, p.epPath, i);
+    addToBucket(byExactTitle, p.normTitle, i);
+    for (const token of p.tokenList) {
+      addToBucket(byToken, token, i);
+    }
+  }
+
+  const parent = prepared.map((_, idx) => idx);
   const findRoot = (idx: number): number => {
     let cur = idx;
     while (parent[cur] !== cur) {
@@ -269,22 +324,51 @@ export function findCandidateDuplicates(findings: Finding[]): DuplicateGroup[] {
   const pairScores = new Map<string, PairScore>();
   const incidentBest = new Map<string, PairScore>();
   const edgeKey = (idA: string, idB: string) => (idA < idB ? `${idA}::${idB}` : `${idB}::${idA}`);
+  const sharedTokenCounts = new Map<number, number>();
+  const candidates = new Set<number>();
 
-  for (let i = 0; i < active.length; i += 1) {
-    const fA = active[i]!;
-    for (let j = i + 1; j < active.length; j += 1) {
-      const fB = active[j]!;
-      const scored = scorePair(fA, fB);
+  for (let i = 0; i < prepared.length; i += 1) {
+    const pA = prepared[i]!;
+    candidates.clear();
+    sharedTokenCounts.clear();
+
+    if (pA.ep) {
+      for (const j of byEndpoint.get(pA.ep) ?? []) {
+        if (j > i) candidates.add(j);
+      }
+    }
+    if (pA.epPath) {
+      for (const j of byEndpointPath.get(pA.epPath) ?? []) {
+        if (j > i) candidates.add(j);
+      }
+    }
+    if (pA.normTitle) {
+      for (const j of byExactTitle.get(pA.normTitle) ?? []) {
+        if (j > i) candidates.add(j);
+      }
+    }
+    for (const token of pA.tokenList) {
+      for (const j of byToken.get(token) ?? []) {
+        if (j <= i || candidates.has(j)) continue;
+        const count = (sharedTokenCounts.get(j) ?? 0) + 1;
+        sharedTokenCounts.set(j, count);
+        if (count >= 2) candidates.add(j);
+      }
+    }
+
+    for (const j of candidates) {
+      const pB = prepared[j]!;
+      const scored = scorePreparedPair(pA, pB);
       if (!scored) continue;
 
       union(i, j);
-      pairScores.set(edgeKey(fA.id, fB.id), scored);
+      pairScores.set(edgeKey(pA.finding.id, pB.finding.id), scored);
 
-      const prevA = incidentBest.get(fA.id);
-      if (!prevA || scored.score > prevA.score) incidentBest.set(fA.id, scored);
+      const prevA = incidentBest.get(pA.finding.id);
+      if (!prevA || scored.score > prevA.score) incidentBest.set(pA.finding.id, scored);
 
-      const prevB = incidentBest.get(fB.id);
-      if (!prevB || scored.score > prevB.score) incidentBest.set(fB.id, scored);
+      const prevB = incidentBest.get(pB.finding.id);
+      if (!prevB || scored.score > prevB.score) incidentBest.set(pB.finding.id, scored);
     }
   }
 
