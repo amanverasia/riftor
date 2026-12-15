@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { trimEndMatching } from "@riftor/contracts";
 
 /**
  * Constant-time token comparison. Both sides are SHA-256 hashed first so the
@@ -117,7 +118,7 @@ export function masterTokenStartupLines(opts: {
   configPath: string;
   hintLabel?: string;
 }): string[] {
-  const baseUrl = (url: string) => url.replace(/\/+$/, "");
+  const baseUrl = (url: string) => trimEndMatching(url, /\//);
   if (!opts.showToken) {
     const lines = opts.urls.map((entry) => `${entry.label}${baseUrl(entry.url)}`);
     lines.push(

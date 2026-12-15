@@ -28,6 +28,10 @@ export interface WebhookAlert {
   details?: Record<string, unknown>;
 }
 
+function isOnDomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
 export function formatWebhookPayload(
   url: string,
   alert: WebhookAlert,
@@ -42,7 +46,7 @@ export function formatWebhookPayload(
     // treat as generic URL
   }
 
-  if (hostname.includes("discord.com") || hostname.includes("discordapp.com") || pathname.includes("/api/webhooks/")) {
+  if (isOnDomain(hostname, "discord.com") || isOnDomain(hostname, "discordapp.com") || pathname.includes("/api/webhooks/")) {
     const color =
       alert.severity === "critical" ? 0xdc2626 : alert.severity === "warning" ? 0xd97706 : 0x2b5946;
     const fields = [
@@ -66,7 +70,7 @@ export function formatWebhookPayload(
     };
   }
 
-  if (hostname.includes("hooks.slack.com")) {
+  if (isOnDomain(hostname, "hooks.slack.com")) {
     return {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

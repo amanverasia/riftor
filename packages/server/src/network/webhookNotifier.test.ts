@@ -35,6 +35,10 @@ describe("formatWebhookPayload", () => {
     expect(slackJson.text).toContain("*[WARNING]");
     expect(slackJson.blocks.length).toBeGreaterThan(0);
 
+    // Another host that only contains the name gets the generic payload.
+    const other = formatWebhookPayload("https://hooks.slack.com.example.test/hook", sampleAlert);
+    expect(JSON.parse(other.body)).not.toHaveProperty("blocks");
+
     const ntfy = formatWebhookPayload("https://ntfy.sh/riftor-alerts", sampleAlert);
     expect(ntfy.headers.Title).toBe(sampleAlert.title);
     expect(ntfy.headers.Priority).toBe("4");

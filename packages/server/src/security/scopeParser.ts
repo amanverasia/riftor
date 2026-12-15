@@ -31,7 +31,11 @@ export function parseScopeText(raw: string): ParsedScopeText {
     }
 
     const lineOut = inOutSection || /\b(out[- ]of[- ]scope|excluded|ineligible)\b/i.test(trimmed);
-    const matches = trimmed.match(tokenRe) ?? [];
+    const matches: string[] = [];
+    for (const word of trimmed.split(/[^a-z0-9.*/-]+/i)) {
+      // Matching takes quadratic time, and nothing this long is a hostname.
+      if (word.length <= 1_000) matches.push(...(word.match(tokenRe) ?? []));
+    }
     for (const rawToken of matches) {
       let cleaned = rawToken.trim().toLowerCase();
       if (!isCidr(cleaned) && !isIp(cleaned)) {

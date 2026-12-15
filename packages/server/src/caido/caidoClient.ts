@@ -1,4 +1,4 @@
-import type { CaidoRequestSummary, CaidoStatus } from "@riftor/contracts";
+import { type CaidoRequestSummary, type CaidoStatus, trimEndMatching } from "@riftor/contracts";
 
 export interface CaidoConfig {
   url: string;
@@ -37,7 +37,7 @@ export class CaidoClient {
 
   setConfig(config: CaidoConfig): void {
     this.config = {
-      url: config.url.replace(/\/+$/, ""),
+      url: trimEndMatching(config.url, /\//),
       token: config.token,
     };
   }

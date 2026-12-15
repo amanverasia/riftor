@@ -59,13 +59,8 @@ function nowIso(): string {
 }
 
 function slugify(value: string): string {
-  return (
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48) || "engagement"
-  );
+  const words = value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  return words.join("-").slice(0, 48) || "engagement";
 }
 
 function parseJson<T>(raw: string | null | undefined, fallback: T): T {
