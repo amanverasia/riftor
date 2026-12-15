@@ -1,5 +1,6 @@
 import type { BrowserInputEvent } from "@riftor/contracts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import { number, oneOf, readBody, requiredText, text } from "../requestBody.ts";
 import type { EngagementRouteContext, RouteContext } from "./context.ts";
 
 /** The browser runtime of each machine. */
@@ -17,10 +18,8 @@ export async function browserRoutes(ctx: RouteContext): Promise<Response | null>
   }
   if (path === "/api/browser/install" && method === "POST") {
     if (!browserHub) return errJson("Browser harness unavailable", 500);
-    const body = await readJsonBody<{ machineId?: string }>(req);
-    const machineId = typeof body.machineId === "string" ? body.machineId.trim() : "";
-    if (!machineId) return errJson("machineId is required");
-    const status = await browserHub.installRuntime(machineId);
+    const { machineId } = await readBody(req, { machineId: requiredText });
+    const status = await browserHub.installRuntime(machineId.trim());
     return json({ status });
   }
 
@@ -41,12 +40,7 @@ export async function engagementBrowserRoutes(ctx: EngagementRouteContext): Prom
       return json({ contexts: browserHub.listContexts(engId) });
     }
     if (sub === "browser/contexts" && method === "POST") {
-      const body = await readJsonBody<{
-        machineId?: string;
-        url?: string;
-        profileName?: string;
-        label?: string;
-      }>(req);
+      const body = await readBody(req, { machineId: text, url: text, profileName: text, label: text });
       const context = await browserHub.openInteractiveContext({
         engagementId: engId,
         machineId: body.machineId,
@@ -103,22 +97,30 @@ export async function engagementBrowserRoutes(ctx: EngagementRouteContext): Prom
 
     const ctxInputMatch = sub.match(/^browser\/contexts\/([^/]+)\/input$/);
     if (ctxInputMatch && method === "POST") {
-      const body = await readJsonBody<BrowserInputEvent>(req);
+      const event = await readBody(req, {
+        type: requiredText,
+        x: number,
+        y: number,
+        button: oneOf(["left", "middle", "right"]),
+        clickCount: number,
+        text,
+        key: text,
+        modifiers: number,
+        deltaX: number,
+        deltaY: number,
+        url: text,
+      });
       const context = await browserHub.dispatchInput(
         engId,
         decodeURIComponent(ctxInputMatch[1]!),
-        body,
+        event as BrowserInputEvent,
       );
       return json({ context });
     }
 
     const ctxShotMatch = sub.match(/^browser\/contexts\/([^/]+)\/screenshot$/);
     if (ctxShotMatch && method === "POST") {
-      const body = await readJsonBody<{
-        title?: string;
-        findingId?: string;
-        format?: "jpeg" | "png";
-      }>(req);
+      const body = await readBody(req, { title: text, findingId: text, format: oneOf(["jpeg", "png"]) });
       const evidence = await browserHub.captureScreenshotEvidence({
         engagementId: engId,
         contextId: decodeURIComponent(ctxShotMatch[1]!),
@@ -136,8 +138,7 @@ export async function engagementBrowserRoutes(ctx: EngagementRouteContext): Prom
 
     const ctxSaveProfMatch = sub.match(/^browser\/contexts\/([^/]+)\/save-profile$/);
     if (ctxSaveProfMatch && method === "POST") {
-      const body = await readJsonBody<{ name?: string }>(req);
-      if (!body.name?.trim()) return errJson("name is required");
+      const body = await readBody(req, { name: requiredText });
       const profile = await browserHub.saveProfileFromContext(
         engId,
         decodeURIComponent(ctxSaveProfMatch[1]!),
@@ -148,8 +149,7 @@ export async function engagementBrowserRoutes(ctx: EngagementRouteContext): Prom
 
     const ctxLoadProfMatch = sub.match(/^browser\/contexts\/([^/]+)\/load-profile$/);
     if (ctxLoadProfMatch && method === "POST") {
-      const body = await readJsonBody<{ name?: string }>(req);
-      if (!body.name?.trim()) return errJson("name is required");
+      const body = await readBody(req, { name: requiredText });
       const context = await browserHub.loadProfileIntoContext(
         engId,
         decodeURIComponent(ctxLoadProfMatch[1]!),

@@ -15,3 +15,17 @@ export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
     return fallback;
   }
 }
+
+/**
+ * A stored list of strings. Earlier versions also saved other JSON in its place, for
+ * example one text instead of a list, which becomes a list with one entry here.
+ */
+export function stringList(value: unknown): string[] {
+  return [value].flat()
+    .filter((entry) => entry !== null && entry !== undefined)
+    .map((entry) => (typeof entry === "string" ? entry : JSON.stringify(entry)));
+}
+
+export function parseList(raw: unknown): string[] {
+  return stringList(parseJson<unknown>(String(raw ?? ""), []));
+}

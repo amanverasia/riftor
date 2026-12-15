@@ -1,7 +1,8 @@
-import type { AgentRole, ProviderKind } from "@riftor/contracts";
+import { AGENT_ROLES, PROVIDER_KINDS } from "@riftor/contracts";
 import { resolveScopedWorkdir } from "../../security/scopedWorkdir.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
-import { errJson, json, parseMessagePage, readJsonBody } from "../http.ts";
+import { errJson, json, parseMessagePage } from "../http.ts";
+import { flag, oneOf, readBody, requiredText, text } from "../requestBody.ts";
 import type { RouteContext } from "./context.ts";
 
 /** Agent sessions and their transcripts. */
@@ -14,19 +15,18 @@ export async function sessionRoutes(ctx: RouteContext): Promise<Response | null>
     return json(redactForViewer(principal, { sessions: stores.listSessions(engId) }));
   }
   if (path === "/api/sessions" && method === "POST") {
-    const body = await readJsonBody<{
-      engagementId?: string;
-      machineId?: string;
-      provider?: ProviderKind;
-      role?: AgentRole;
-      title?: string;
-      model?: string;
-      thinkingLevel?: string;
-      workdir?: string;
-      parentSessionId?: string;
-      initialPrompt?: string;
-    }>(req);
-    if (!body.engagementId) return errJson("engagementId is required");
+    const body = await readBody(req, {
+      engagementId: requiredText,
+      machineId: text,
+      provider: oneOf(PROVIDER_KINDS),
+      role: oneOf(AGENT_ROLES),
+      title: text,
+      model: text,
+      thinkingLevel: text,
+      workdir: text,
+      parentSessionId: text,
+      initialPrompt: text,
+    });
     if (principal?.engagementId && body.engagementId !== principal.engagementId) {
       return errJson("Forbidden: token restricted to another engagement", 403);
     }
@@ -48,18 +48,7 @@ export async function sessionRoutes(ctx: RouteContext): Promise<Response | null>
       if ("error" in result) return errJson(result.error, 403);
       workdir = result.workdir;
     }
-    const session = await sessionManager.createSession({
-      engagementId: body.engagementId,
-      machineId: body.machineId,
-      provider: body.provider,
-      role: body.role,
-      title: body.title,
-      model: body.model,
-      thinkingLevel: body.thinkingLevel,
-      workdir,
-      parentSessionId: body.parentSessionId,
-      initialPrompt: body.initialPrompt,
-    });
+    const session = await sessionManager.createSession({ ...body, workdir });
     return json({ session }, 201);
   }
 
@@ -87,20 +76,17 @@ export async function sessionRoutes(ctx: RouteContext): Promise<Response | null>
       return json({ session: resumed });
     }
     if (sub === "model" && method === "POST") {
-      const body = await readJsonBody<{ provider?: string; modelId?: string }>(req);
-      if (!body.provider || !body.modelId) return errJson("provider and modelId are required");
+      const body = await readBody(req, { provider: requiredText, modelId: requiredText });
       const updated = await sessionManager.setSessionModel(sId, body.provider, body.modelId);
       return json({ session: updated });
     }
     if (sub === "thinking" && method === "POST") {
-      const body = await readJsonBody<{ level?: string }>(req);
-      if (!body.level) return errJson("level is required");
+      const body = await readBody(req, { level: requiredText });
       const updated = await sessionManager.setSessionThinkingLevel(sId, body.level);
       return json({ session: updated });
     }
     if (sub === "prompt" && method === "POST") {
-      const body = await readJsonBody<{ message?: string; steer?: boolean; asGuide?: boolean }>(req);
-      if (!body.message) return errJson("message is required");
+      const body = await readBody(req, { message: requiredText, steer: flag, asGuide: flag });
       if (body.asGuide) {
         await sessionManager.guideSession(sId, body.message, { steer: Boolean(body.steer) });
       } else {
@@ -109,17 +95,17 @@ export async function sessionRoutes(ctx: RouteContext): Promise<Response | null>
       return json({ ok: true });
     }
     if (sub === "settle" && method === "POST") {
-      const body = await readJsonBody<{ summary?: string }>(req).catch(() => ({} as { summary?: string }));
+      const body = await readBody(req, { summary: text });
       const updated = sessionManager.settleSession(sId, { summary: body.summary });
       return json({ session: updated });
     }
     if (sub === "archive" && method === "POST") {
-      const body = await readJsonBody<{ reason?: string }>(req).catch(() => ({} as { reason?: string }));
+      const body = await readBody(req, { reason: text });
       const updated = sessionManager.archiveSession(sId, { reason: body.reason });
       return json({ session: updated });
     }
     if (sub === "reparent" && method === "POST") {
-      const body = await readJsonBody<{ parentSessionId?: string | null }>(req);
+      const body = await readBody(req, { parentSessionId: text });
       const updated = sessionManager.reparentSession(sId, body.parentSessionId ?? null);
       return json({ session: updated });
     }
@@ -158,12 +144,7 @@ export async function approvalRoutes(ctx: RouteContext): Promise<Response | null
     if (principal?.engagementId && existing.engagementId !== principal.engagementId) {
       return errJson("Forbidden: approval belongs to another engagement", 403);
     }
-    const body = await readJsonBody<{
-      approved?: boolean;
-      value?: string;
-      note?: string;
-      allowHostForEngagement?: boolean;
-    }>(req);
+    const body = await readBody(req, { approved: flag, value: text, note: text, allowHostForEngagement: flag });
     // Approving a browser_install gate installs the shared Chromium runtime
     // on a machine for the whole install (#195), so only an unscoped
     // principal may approve it. Agents still request the install via

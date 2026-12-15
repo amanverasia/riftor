@@ -1,6 +1,7 @@
-import type { AccessRole } from "@riftor/contracts";
+import { ACCESS_ROLES } from "@riftor/contracts";
 import { configureTailscaleServe, getTailscaleStatus } from "../../network/tailscale.ts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import { flag, notNull, oneOf, port, positiveNumber, readBody, text } from "../requestBody.ts";
 import type { RouteContext } from "./context.ts";
 
 /** Who is calling, access tokens, node tokens and Tailscale. */
@@ -23,7 +24,7 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
     return json(status);
   }
   if (path === "/api/tailscale/serve" && method === "POST") {
-    const body = await readJsonBody<{ enable?: boolean; httpsPort?: number }>(req);
+    const body = await readBody(req, { enable: flag, httpsPort: port });
     const res = await configureTailscaleServe(
       config.port,
       Boolean(body.enable),
@@ -37,18 +38,12 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
     return json({ tokens: stores.tokens.listAccessTokens() });
   }
   if (path === "/api/access/tokens" && method === "POST") {
-    const body = await readJsonBody<{
-      label?: string;
-      role?: AccessRole;
-      engagementId?: string;
-      expiresInHours?: number;
-    }>(req);
-    if (body.role !== undefined && body.role !== "admin" && body.role !== "operator" && body.role !== "viewer") {
-      return errJson("role must be one of: admin, operator, viewer", 400);
-    }
-    if (body.expiresInHours !== undefined && (!Number.isFinite(body.expiresInHours) || body.expiresInHours <= 0)) {
-      return errJson("expiresInHours must be a positive number", 400);
-    }
+    const body = await readBody(req, {
+      label: text,
+      role: notNull(oneOf(ACCESS_ROLES)),
+      engagementId: text,
+      expiresInHours: notNull(positiveNumber),
+    });
     // Defense in depth (#133): the install-wide guard above already
     // rejects engagement-scoped principals on this path, but a scoped
     // caller must never mint a token for another engagement or unscoped
@@ -56,10 +51,9 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
     if (principal?.engagementId && body.engagementId !== principal.engagementId) {
       return errJson("Forbidden: engagement-scoped token cannot mint tokens for another engagement or unscoped", 403);
     }
-    const role: AccessRole = body.role ?? "operator";
     const created = stores.tokens.createAccessToken({
       label: body.label || "tailscale-user",
-      role,
+      role: body.role ?? "operator",
       engagementId: body.engagementId || undefined,
       expiresInHours: body.expiresInHours,
     });
@@ -79,10 +73,7 @@ export async function accessRoutes(ctx: RouteContext): Promise<Response | null> 
     return json({ tokens: stores.tokens.listNodeTokens() });
   }
   if (path === "/api/nodes/tokens" && method === "POST") {
-    const body = await readJsonBody<{ label?: string; expiresInHours?: number }>(req);
-    if (body.expiresInHours !== undefined && (!Number.isFinite(body.expiresInHours) || body.expiresInHours <= 0)) {
-      return errJson("expiresInHours must be a positive number", 400);
-    }
+    const body = await readBody(req, { label: text, expiresInHours: notNull(positiveNumber) });
     const created = stores.tokens.createNodeToken({
       label: body.label || "remote-node",
       expiresInHours: body.expiresInHours,

@@ -1,6 +1,12 @@
-import type { AssetCoverageStatus, AssetKind, ExplorationNodeKind, ExplorationNodeStatus } from "@riftor/contracts";
+import {
+  ASSET_COVERAGE_STATUSES,
+  EXPLORATION_NODE_KINDS,
+  EXPLORATION_NODE_STATUSES,
+} from "@riftor/contracts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
-import { errJson, json, readJsonBody } from "../http.ts";
+import { errJson, json } from "../http.ts";
+import { assetItems } from "../recordFields.ts";
+import { list, oneOf, readBody, required, requiredText, text } from "../requestBody.ts";
 import type { EngagementRouteContext } from "./context.ts";
 
 /** The asset and exploration graphs of one engagement. */
@@ -12,13 +18,10 @@ export async function assetRoutes(ctx: EngagementRouteContext): Promise<Response
   }
 
   if (sub === "assets/bulk" && method === "POST") {
-    const body = await readJsonBody<{
-      items?: Array<{ kind: AssetKind; value: string; parentValue?: string; tags?: string[] }>;
-      sessionId?: string;
-    }>(req);
+    const body = await readBody(req, { items: required(assetItems), sessionId: text });
     const res = stores.bulkAddAssets(
       engId,
-      (body.items ?? []).map((item) => ({
+      body.items.map((item) => ({
         ...item,
         discoveredBySessionId: body.sessionId ?? sessionCtx?.sessionId,
         machineId: sessionCtx?.machineId,
@@ -36,8 +39,7 @@ export async function assetRoutes(ctx: EngagementRouteContext): Promise<Response
     if (!stores.listAssets(engId).some((a) => a.id === assetId)) {
       return errJson("Asset not found", 404);
     }
-    const body = await readJsonBody<{ coverageStatus?: AssetCoverageStatus }>(req);
-    if (!body.coverageStatus) return errJson("coverageStatus required");
+    const body = await readBody(req, { coverageStatus: required(oneOf(ASSET_COVERAGE_STATUSES)) });
     const asset = stores.updateAssetCoverage(assetId, body.coverageStatus);
     if (!asset) return errJson("Asset not found", 404);
     wsHub.broadcast({ type: "asset.upserted", asset });
@@ -49,16 +51,15 @@ export async function assetRoutes(ctx: EngagementRouteContext): Promise<Response
   }
 
   if (sub === "exploration" && method === "POST") {
-    const body = await readJsonBody<{
-      kind?: ExplorationNodeKind;
-      title?: string;
-      detail?: string;
-      status?: ExplorationNodeStatus;
-      parentId?: string;
-      assignedSessionId?: string;
-      anchorAssetIds?: string[];
-    }>(req);
-    if (!body.kind || !body.title) return errJson("kind and title are required");
+    const body = await readBody(req, {
+      kind: required(oneOf(EXPLORATION_NODE_KINDS)),
+      title: requiredText,
+      detail: text,
+      status: oneOf(EXPLORATION_NODE_STATUSES),
+      parentId: text,
+      assignedSessionId: text,
+      anchorAssetIds: list(text),
+    });
     const node = stores.addExplorationNode(engId, {
       kind: body.kind,
       title: body.title,
@@ -78,7 +79,7 @@ export async function assetRoutes(ctx: EngagementRouteContext): Promise<Response
     if (!stores.listExploration(engId).some((n) => n.id === nodeId)) {
       return errJson("Exploration node not found", 404);
     }
-    const body = await readJsonBody<{ status?: ExplorationNodeStatus; detail?: string }>(req);
+    const body = await readBody(req, { status: oneOf(EXPLORATION_NODE_STATUSES), detail: text });
     const node = stores.updateExplorationNode(nodeId, body);
     if (!node) return errJson("Exploration node not found", 404);
     wsHub.broadcast({ type: "exploration.upserted", node });

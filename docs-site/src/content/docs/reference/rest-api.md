@@ -21,6 +21,8 @@ curl -s http://127.0.0.1:4777/api/engagements \
   -d '{"name": "Acme web", "scope": {"target": "acme.test", "inScope": ["*.acme.test"], "mode": "strict"}}'
 ```
 
+Leave out fields you don't want to set. `null` means the same, except where the tables below say otherwise. If a field has the wrong type or an unknown value, the request fails with a message that names it, such as `scope.mode must be one of: strict, flexible`, and nothing is saved. Fields that don't exist are ignored.
+
 Tokens in a query string are rejected, except on the [live event stream](#live-events). `GET /api/health` is the only endpoint that needs no token.
 
 What you can call depends on the token. A `viewer` can only make `GET` requests and check a host against the scope, and sees [redacted data](/reference/access-rbac/#viewer-redaction-of-raw-engagement-data). Tokens limited to one engagement only see that engagement. The tables below mark the stricter cases:
@@ -34,7 +36,7 @@ Errors have a JSON body with an `error` message.
 
 | Status | Meaning |
 | --- | --- |
-| `400` | Something in the request is missing or invalid. |
+| `400` | Something in the request is missing or invalid. The message names the field. |
 | `401` | No token, or one that is wrong, expired or revoked. |
 | `403` | The token is valid but not allowed to do this, or the scope policy blocked it. |
 | `404` | No such item, or no such endpoint. |
@@ -58,7 +60,7 @@ Errors have a JSON body with an `error` message.
 | --- | --- |
 | `GET /api/engagements` | Returns `engagements`. |
 | `POST /api/engagements` | Needs `name`. Also `workdir`, `noiseProfile` (`quiet`, `balanced`, `aggressive`), `budgetUsd` and `scope`: `target`, `inScope`, `outOfScope`, `mode` (`strict`, `flexible`), `platform`, `bountyRange`, `notes`. |
-| `PATCH /api/engagements/<id>` | Any of `name`, `noiseProfile`, `budgetUsd` (`null` removes it), `status` (`active`, `paused`, `archived`) and a complete `scope`. |
+| `PATCH /api/engagements/<id>` | Any of `name`, `noiseProfile`, `budgetUsd` (`null` removes it), `status` (`active`, `paused`, `archived`) and a complete `scope`, with at least `target`, `inScope`, `outOfScope` and `mode`. |
 | `DELETE /api/engagements/<id>` | **unscoped** Stops its sessions and deletes everything in it. |
 | `GET /api/engagements/<id>/snapshot` | The whole engagement: `engagement`, `assets`, `exploration`, `findings`, `evidence` ([without captured contents](#evidence)), `evidenceChain`, `methodology`, `notes` and `orchestrationEvents`. |
 | `PUT /api/engagements/<id>/scope` | Changes only the scope fields you send. |
@@ -75,7 +77,7 @@ All paths below start with `/api/engagements/<id>`.
 | Request | Details |
 | --- | --- |
 | `GET /assets` | Returns `assets`. |
-| `POST /assets/bulk` | `items`, each with a `kind` (`root_domain`, `subdomain`, `ip`, `cidr`, `service`, `app`, `endpoint`, `parameter`) and a `value`, and optionally `parentValue` and `tags`. Merges with assets that already exist. |
+| `POST /assets/bulk` | `items`, each with a `kind` (`root_domain`, `subdomain`, `ip`, `cidr`, `service`, `app`, `endpoint`, `parameter`) and a `value`, and optionally `parentValue`, `tags` and `metadata`. Merges with assets that already exist. |
 | `PATCH /assets/<assetId>` | `coverageStatus`: `untested`, `in_progress`, `tested` or `out_of_scope`. |
 | `GET /exploration` | Returns `nodes`. |
 | `POST /exploration` | `kind` (`goal`, `intent`, `fact`, `finding`, `hint`) and `title`. Also `detail`, `status`, `parentId`, `assignedSessionId`, `anchorAssetIds`. |
@@ -91,13 +93,15 @@ All paths below start with `/api/engagements/<id>`. See [Findings review](/guide
 | Request | Details |
 | --- | --- |
 | `GET /findings` | Returns `findings`. |
-| `POST /findings` | Needs `title`. Also `severity`, `confidence`, `status`, `description`, `endpoint`, `steps`, `impact`, `remediation`, `cvss`, `cwe`, `references`, `tags`, `assetIds`, `reviewState`, `reviewRationale`. Returns the `finding` and `possibleDuplicates`. |
+| `POST /findings` | Needs `title`. Also `severity`, `confidence`, `status`, `description`, `endpoint`, `impact`, `remediation`, `cvss`, `cwe`, `reviewState`, `reviewRationale`, and the lists `steps`, `references`, `tags` and `assetIds`. Returns the `finding` and `possibleDuplicates`. |
 | `PATCH /findings/<findingId>` | Any of the same fields. Changing the review state records who did it and when. |
 | `DELETE /findings/<findingId>` | Keeps its evidence. |
 | `GET /findings/duplicates` | Returns `groups` of likely duplicates. |
 | `POST /findings/<findingId>/merge` | `duplicateId`: merged into this finding and marked as a duplicate. |
 
-Review states are `needs_review`, `approved`, `rejected` and `needs_more_evidence`. Findings created by agents always start as `needs_review`.
+- `severity` is `critical`, `high`, `medium`, `low` or `info`, and `confidence` is `high`, `medium` or `low`.
+- `status` is `open`, `confirmed`, `duplicate`, `wontfix`, `fixed` or `accepted`.
+- `reviewState` is `needs_review`, `approved`, `rejected` or `needs_more_evidence`. Findings created by agents always start as `needs_review`.
 
 ## Evidence
 
@@ -107,7 +111,7 @@ All paths below start with `/api/engagements/<id>`.
 | --- | --- |
 | `GET /evidence` | Receipts without what they captured, plus `chainValid` and, if the chain is broken, `brokenAtId`. `findingId` limits the list to one finding. |
 | `GET /evidence?ids=<id>,<id>` | The named receipts with `rawRequest`, `rawResponse` and `curlCommand`. IDs that don't exist are left out. |
-| `POST /evidence` | `kind` (`http_exchange`, `caido_request`, `poc_script`, `command_output`, `screenshot`, `file`) and `title`. Also `findingId`, `assetId`, `rawRequest`, `rawResponse`, `curlCommand`, `filename`, `filePath`, `source`. Returns the receipt without its contents. |
+| `POST /evidence` | `kind` (`http_exchange`, `caido_request`, `poc_script`, `command_output`, `screenshot`, `file`) and `title`. Also `findingId`, `assetId`, `rawRequest`, `rawResponse`, `curlCommand`, `filename`, `filePath` and `source` (`caido`, `http`, `agent`, `manual`). Returns the receipt without its contents. |
 
 A single captured response can be megabytes, so lists, snapshots and live events leave the contents out.
 
@@ -127,7 +131,7 @@ Viewers see secrets as numbered placeholders such as `[REDACTED_BEARER_1]`. The 
 | Request | Details |
 | --- | --- |
 | `GET /api/sessions` | Returns `sessions`. `engagementId` limits them to one engagement. |
-| `POST /api/sessions` | Needs `engagementId`. Also `machineId`, `provider` (`omp`, `pi`, `acp`), `role`, `title`, `model`, `thinkingLevel`, `workdir`, `parentSessionId`, `initialPrompt`. |
+| `POST /api/sessions` | Needs `engagementId`. Also `machineId`, `provider` (`omp`, `pi`, `acp`), `role` (`operator`, `recon`, `tester`, `analyst`, `planner`, `orchestrator`, `red_teamer`, `report_maker`), `title`, `model`, `thinkingLevel`, `workdir`, `parentSessionId`, `initialPrompt`. |
 | `GET /api/sessions/<id>/messages` | A page of the [transcript](#paging-through-a-transcript). |
 | `POST /api/sessions/<id>/prompt` | `message`. With `steer: true` it reaches an agent in the middle of a turn. |
 | `POST /api/sessions/<id>/abort` | Ends the current turn. |
@@ -172,7 +176,7 @@ When `nextBefore` is missing, you have reached the start. Page boundaries don't 
 | `POST /api/machines/<id>/probe` | **unscoped** Checks the connection and lists installed tools. |
 | `POST /api/machines/<id>/readiness` | **unscoped** Also checks agent sign-ins, unless `checkAuth` is `false`. `refresh: true` skips the cache. |
 | `GET /api/machines/<id>/models` | `provider` is `omp` by default. `refresh=1` skips the cache. |
-| `GET /api/nodes/tokens`, `POST /api/nodes/tokens`, `DELETE /api/nodes/tokens/<id>` | **admin** To create one, send `label` and `expiresInHours`. The response has the `joinCommand`. |
+| `GET /api/nodes/tokens`, `POST /api/nodes/tokens`, `DELETE /api/nodes/tokens/<id>` | **admin** To create one, send `label` and `expiresInHours`, which can't be `null`. The response has the `joinCommand`. |
 
 ## Browser
 
@@ -200,7 +204,7 @@ All paths except the last two start with `/api/engagements/<id>/browser`. See [R
 | `POST /api/burp/call` | `name`, `arguments` and `engagementId`. Checked against the engagement's scope. |
 | `GET /api/secrets`, `PUT /api/secrets` | **admin** Any of `caidoUrl`, `caidoToken`, `burpMcpUrl`, `burpMcpToken`, `shodanApiKey`, `githubToken`, `webhookUrl`, `webhookEvents`, `webhookCooldownSec`, and `engagementWebhook` to override the [webhook](/guides/webhooks/) for one engagement. Reading says which keys are set, never their values. |
 | `POST /api/notifications/test` | **admin** Sends a test webhook, optionally for one `engagementId`. |
-| `GET /api/access/tokens`, `POST /api/access/tokens`, `DELETE /api/access/tokens/<id>` | **admin** To create one, send `label`, `role`, `engagementId` and `expiresInHours`. |
+| `GET /api/access/tokens`, `POST /api/access/tokens`, `DELETE /api/access/tokens/<id>` | **admin** To create one, send `label`, `role`, `engagementId` and `expiresInHours`. `role` and `expiresInHours` can't be `null`, so that a mistake doesn't create a token with more rights or a longer life than intended. |
 | `GET /api/tailscale/status`, `POST /api/tailscale/serve` | Turning serve on or off with `enable` is **admin**. `httpsPort` is 443 by default. |
 | `/api/settings/telemetry` | See [Privacy settings API](/reference/privacy-api/). |
 

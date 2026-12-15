@@ -11,14 +11,6 @@ export function errJson(message: string, status = 400): Response {
   return json({ error: message }, status);
 }
 
-export async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<T> {
-  try {
-    return (await req.json()) as T;
-  } catch {
-    return {} as T;
-  }
-}
-
 /** Reads `limit` and `before` from a transcript request. Null when `before` isn't a sequence number. */
 export function parseMessagePage(
   params: URLSearchParams,

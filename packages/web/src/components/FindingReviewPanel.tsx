@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Finding, FindingReviewState, FindingStatus } from "@riftor/contracts";
+import { type Finding, FINDING_STATUSES, type FindingReviewState, type FindingStatus } from "@riftor/contracts";
 
 export const REVIEW_LABELS: Record<FindingReviewState, string> = {
   needs_review: "Needs review",
@@ -7,7 +7,6 @@ export const REVIEW_LABELS: Record<FindingReviewState, string> = {
   rejected: "Rejected",
   needs_more_evidence: "Needs more evidence",
 };
-export const FINDING_STATUSES: FindingStatus[] = ["open", "confirmed", "duplicate", "wontfix", "fixed", "accepted"];
 
 type Decision = Pick<Finding, "reviewState" | "reviewRationale">;
 const controlClass = "mt-1 block w-full rounded-lg border border-border bg-canvas px-2 py-1.5 text-ink";
