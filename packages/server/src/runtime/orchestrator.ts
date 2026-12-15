@@ -8,7 +8,7 @@ import {
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
 import type { RiftorStores } from "../db/stores.ts";
-import type { SessionManager } from "./sessionManager.ts";
+import type { CreateSessionInput, SessionManager } from "./sessionManager.ts";
 
 const promptControlCharacters = /[\p{Cc}\u2028\u2029]/u;
 
@@ -49,6 +49,22 @@ export class EngagementOrchestrator {
     private readonly sessionManager: SessionManager,
     private readonly wsHub: WsHub,
   ) {}
+
+  /** Shows in the exploration graph that work on a node stopped, and why. */
+  private block(nodeId: string, reason: string): void {
+    const node = this.stores.updateExplorationNode(nodeId, { status: "blocked", detail: reason });
+    if (node) this.wsHub.broadcast({ type: "exploration.upserted", node });
+  }
+
+  /** Starts the session that works on a node. If it can't start, the node must not stay in progress. */
+  private async launch(input: CreateSessionInput & { title: string; intentNodeId: string }): Promise<AgentSession> {
+    try {
+      return await this.sessionManager.createSession(input);
+    } catch (error) {
+      this.block(input.intentNodeId, `${input.title} could not start: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  }
 
   private pickWorkerMachine(preferredMachineId?: string): string {
     if (preferredMachineId) return preferredMachineId;
@@ -100,7 +116,7 @@ export class EngagementOrchestrator {
       `3. Record key factual findings via \`riftor_exploration(action: "add_fact")\`.${extra}`,
     ].join("\n");
 
-    const reconSession = await this.sessionManager.createSession({
+    const reconSession = await this.launch({
       engagementId: engagement.id,
       machineId: reconMachineId,
       provider,
@@ -115,11 +131,7 @@ export class EngagementOrchestrator {
     if (scanType === "baseline" || scanType === "full") {
       this.sessionManager.onSessionIdle(reconSession.id, (result) => {
         if (!result.ok) {
-          const blocked = this.stores.updateExplorationNode(goal.id, {
-            status: "blocked",
-            detail: `Recon halted: ${result.error || "session error"}`,
-          });
-          if (blocked) this.wsHub.broadcast({ type: "exploration.upserted", node: blocked });
+          this.block(goal.id, `Recon halted: ${result.error || "session error"}`);
           return;
         }
         void this.chainPostRecon(
@@ -168,7 +180,7 @@ export class EngagementOrchestrator {
     ].join("\n");
 
     try {
-      const testerSession = await this.sessionManager.createSession({
+      const testerSession = await this.launch({
         engagementId,
         machineId,
         provider,
@@ -182,18 +194,14 @@ export class EngagementOrchestrator {
       if (scanType === "full") {
         this.sessionManager.onSessionIdle(testerSession.id, (result) => {
           if (!result.ok) {
-            const blocked = this.stores.updateExplorationNode(intent.id, {
-              status: "blocked",
-              detail: `Testing halted: ${result.error || "session error"}`,
-            });
-            if (blocked) this.wsHub.broadcast({ type: "exploration.upserted", node: blocked });
+            this.block(intent.id, `Testing halted: ${result.error || "session error"}`);
             return;
           }
           void this.chainAnalyst(engagementId, goalId, target, machineId, provider, model);
         });
       }
     } catch {
-      // non-fatal background chain error
+      // Nobody is waiting for this step. The graph says why it didn't start.
     }
   }
 
@@ -206,7 +214,7 @@ export class EngagementOrchestrator {
     model: string | undefined,
   ): Promise<void> {
     try {
-      await this.sessionManager.createSession({
+      await this.launch({
         engagementId,
         machineId,
         provider,
@@ -220,7 +228,7 @@ export class EngagementOrchestrator {
         ].join("\n"),
       });
     } catch {
-      // non-fatal
+      // As above.
     }
   }
 
@@ -249,7 +257,7 @@ export class EngagementOrchestrator {
     this.wsHub.broadcast({ type: "exploration.upserted", node: goalNode });
 
     const machineId = this.pickWorkerMachine(input.machineId);
-    const plannerSession = await this.sessionManager.createSession({
+    const plannerSession = await this.launch({
       engagementId: engagement.id,
       machineId,
       provider: input.provider ?? "omp",
@@ -321,7 +329,7 @@ export class EngagementOrchestrator {
             : `Emit exploration intents (\`riftor_exploration\`) and delegate \`recon\`/\`tester\`/\`analyst\` workers via \`riftor_delegate\`.`;
 
     const machineId = this.pickWorkerMachine(input.machineId);
-    const session = await this.sessionManager.createSession({
+    const session = await this.launch({
       engagementId: engagement.id,
       machineId,
       provider: input.provider ?? "omp",

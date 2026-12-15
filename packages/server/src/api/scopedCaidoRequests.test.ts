@@ -27,6 +27,8 @@ describe("Caido proxy history requires an unscoped principal (#202)", () => {
   const bearerSecret = "fake-caido-secret-token";
   const querySecret = "fake-caido-list-token-202";
 
+  // The real Caido sends captured bytes as base64.
+  const blob = (text: string) => Buffer.from(text).toString("base64");
   const mockRequests = [
     {
       id: "req_a",
@@ -36,12 +38,12 @@ describe("Caido proxy history requires an unscoped principal (#202)", () => {
       path: "/account",
       query: `token=${querySecret}`,
       isTls: true,
-      raw: `GET /account?token=${querySecret} HTTP/1.1\r\nHost: a.example.test\r\nAuthorization: Bearer ${bearerSecret}\r\n\r\n`,
+      raw: blob(`GET /account?token=${querySecret} HTTP/1.1\r\nHost: a.example.test\r\nAuthorization: Bearer ${bearerSecret}\r\n\r\n`),
       createdAt: "2026-01-01T00:00:00.000Z",
       response: {
         statusCode: 200,
         length: 24,
-        raw: "HTTP/1.1 200 OK\r\n\r\n{\"account\":\"A\"}",
+        raw: blob("HTTP/1.1 200 OK\r\n\r\n{\"account\":\"A\"}"),
       },
     },
     {
@@ -52,12 +54,12 @@ describe("Caido proxy history requires an unscoped principal (#202)", () => {
       path: "/private",
       query: `token=${querySecret}`,
       isTls: true,
-      raw: `GET /private?token=${querySecret} HTTP/1.1\r\nHost: b.example.test\r\nAuthorization: Bearer ${bearerSecret}\r\n\r\n`,
+      raw: blob(`GET /private?token=${querySecret} HTTP/1.1\r\nHost: b.example.test\r\nAuthorization: Bearer ${bearerSecret}\r\n\r\n`),
       createdAt: "2026-01-01T00:01:00.000Z",
       response: {
         statusCode: 200,
         length: 24,
-        raw: "HTTP/1.1 200 OK\r\n\r\n{\"account\":\"B\"}",
+        raw: blob("HTTP/1.1 200 OK\r\n\r\n{\"account\":\"B\"}"),
       },
     },
   ];
