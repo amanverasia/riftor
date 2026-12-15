@@ -95,7 +95,7 @@ describe("Node reconnect resync and liveness watchdog", () => {
       name: "Node Reconnect Test",
       scope: { target: "example.com", inScope: ["*.example.com"], outOfScope: [], mode: "strict" },
     }).id;
-    tokenId = stores.createNodeToken({ label: "kali-node" }).record.id;
+    tokenId = stores.tokens.createNodeToken({ label: "kali-node" }).record.id;
   });
 
   afterEach(() => {

@@ -169,8 +169,8 @@ describe("Webhook secrets and /api/notifications/test RBAC", () => {
       },
     });
     srv = await startRiftorServer({ dataDir: tmpDir, host: "127.0.0.1", port: 0, authToken: "webhook-admin" });
-    viewerToken = srv.stores.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
-    operatorToken = srv.stores.createAccessToken({ label: "Operator", role: "operator" }).rawToken;
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Viewer", role: "viewer" }).rawToken;
+    operatorToken = srv.stores.tokens.createAccessToken({ label: "Operator", role: "operator" }).rawToken;
   });
 
   afterAll(() => {

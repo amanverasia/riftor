@@ -97,13 +97,13 @@ test("riftor node token creates a join command, lists and revokes", async () => 
   const id = /Created node join token (\S+) \(kali box\)/.exec(created)![1]!;
   const token = /Token:\s+(rfn_\w+)/.exec(created)![1]!;
   expect(created).toContain(`RIFTOR_NODE_TOKEN=${token} riftor node join ${srv.url} --name kali-box`);
-  expect(srv.stores.verifyNodeToken(token)).not.toBeNull();
+  expect(srv.stores.tokens.verifyNodeToken(token)).not.toBeNull();
 
   const listed = await ok("node", "token", "list");
   expect(listed).toContain("kali box  machine=pending  active");
   expect(listed).not.toContain(token);
   await ok("node", "token", "revoke", id);
-  expect(srv.stores.verifyNodeToken(token)).toBeNull();
+  expect(srv.stores.tokens.verifyNodeToken(token)).toBeNull();
 });
 
 describe("riftor engagements", () => {

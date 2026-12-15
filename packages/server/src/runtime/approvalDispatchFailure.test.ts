@@ -207,7 +207,7 @@ describe("Approval dispatch failures", () => {
   });
 
   test("an offline node keeps the approval pending so it succeeds after reconnect", async () => {
-    const tokenId = stores.createNodeToken({ label: "kali-node" }).record.id;
+    const tokenId = stores.tokens.createNodeToken({ label: "kali-node" }).record.id;
     const sock = createMockNodeSocket(tokenId, "kali-node");
     sock.bindHub(nodeHub);
     nodeHub.handleMessage(
@@ -304,7 +304,7 @@ describe("Approval dispatch failures", () => {
   });
 
   test("a half-closed remote socket (send returns 0) keeps the approval pending until reconnect", async () => {
-    const tokenId = stores.createNodeToken({ label: "kali-half-closed" }).record.id;
+    const tokenId = stores.tokens.createNodeToken({ label: "kali-half-closed" }).record.id;
     const sock = createMockNodeSocket(tokenId, "kali-half-closed");
     sock.bindHub(nodeHub);
     nodeHub.handleMessage(
@@ -380,7 +380,7 @@ describe("Approval dispatch failures", () => {
   });
 
   test("allowHostForEngagement does not add host to scope when approval dispatch fails", async () => {
-    const tokenId = stores.createNodeToken({ label: "kali-scope-fail" }).record.id;
+    const tokenId = stores.tokens.createNodeToken({ label: "kali-scope-fail" }).record.id;
     const sock = createMockNodeSocket(tokenId, "kali-scope-fail");
     sock.bindHub(nodeHub);
     nodeHub.handleMessage(

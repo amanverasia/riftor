@@ -326,7 +326,7 @@ describe("POST /api/machines/:id/readiness with recent provider_auth session err
     });
     engagementId = eng.id;
 
-    const tokenId = srv.stores.createNodeToken({ label: "expiry-node" }).record.id;
+    const tokenId = srv.stores.tokens.createNodeToken({ label: "expiry-node" }).record.id;
     const caps: MachineCapabilities = {
       hostname: "expiry-kali",
       os: "linux/x64",

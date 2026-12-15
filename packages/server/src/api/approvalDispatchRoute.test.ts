@@ -124,7 +124,7 @@ describe("POST /api/approvals/:id/resolve dispatch failure responses", () => {
   }
 
   test("returns 503 with retryable pending approval when remote node is offline, then 200 after reconnect", async () => {
-    const tokenId = srv.stores.createNodeToken({ label: "kali-route" }).record.id;
+    const tokenId = srv.stores.tokens.createNodeToken({ label: "kali-route" }).record.id;
     const sock = createMockNodeSocket(tokenId, "kali-route");
     sock.bindHub(srv.nodeHub);
     srv.nodeHub.handleMessage(

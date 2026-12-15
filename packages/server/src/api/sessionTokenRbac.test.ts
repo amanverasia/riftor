@@ -69,9 +69,9 @@ describe("Session token RBAC and MCP engagement binding", () => {
     }
     sessionToken = readFileSync(tokenPath, "utf8");
 
-    viewerToken = srv.stores.createAccessToken({ label: "Session RBAC viewer", role: "viewer" }).rawToken;
-    unscopedOperatorToken = srv.stores.createAccessToken({ label: "Session RBAC operator", role: "operator" }).rawToken;
-    scopedOperatorToken = srv.stores.createAccessToken({
+    viewerToken = srv.stores.tokens.createAccessToken({ label: "Session RBAC viewer", role: "viewer" }).rawToken;
+    unscopedOperatorToken = srv.stores.tokens.createAccessToken({ label: "Session RBAC operator", role: "operator" }).rawToken;
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({
       label: "Session RBAC scoped operator",
       role: "operator",
       engagementId: engAId,

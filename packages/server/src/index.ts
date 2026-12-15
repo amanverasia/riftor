@@ -189,7 +189,7 @@ export async function startRiftorServer(
         // node daemons keep connecting.
         const token = extractWsToken(req, url);
         if (!token) return new Response("Unauthorized", { status: 401 });
-        const nodeAuth = stores.verifyNodeToken(token);
+        const nodeAuth = stores.tokens.verifyNodeToken(token);
         if (!nodeAuth) return new Response("Unauthorized", { status: 401 });
 
         const ok = srv.upgrade(req, {
@@ -211,7 +211,7 @@ export async function startRiftorServer(
         const principal =
           tokensEqual(token, config.authToken)
             ? { isMaster: true, role: "admin" as const, label: "Operator (Master)" }
-            : stores.verifyAccessToken(token);
+            : stores.tokens.verifyAccessToken(token);
 
         if (!principal) {
           return new Response("Unauthorized", { status: 401 });
@@ -248,7 +248,7 @@ export async function startRiftorServer(
           return;
         }
         // A revoke can arrive after the upgrade but before the open callback.
-        if (tokenKind === "access" && (!tokenId || !stores.isAccessTokenUnrevoked(tokenId))) {
+        if (tokenKind === "access" && (!tokenId || !stores.tokens.isAccessTokenUnrevoked(tokenId))) {
           ws.close(4001, "Access token revoked");
           return;
         }

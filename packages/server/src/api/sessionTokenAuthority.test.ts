@@ -78,7 +78,7 @@ describe("Session token authority (#137)", () => {
     child = await makeSession("Child Session", { parentSessionId: caller.id });
     await makeSession("Child Two Session", { parentSessionId: caller.id });
 
-    scopedOperatorToken = srv.stores.createAccessToken({
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({
       label: "Authority scoped operator",
       role: "operator",
       engagementId,

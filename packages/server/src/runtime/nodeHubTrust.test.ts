@@ -59,8 +59,8 @@ describe("node protocol trust boundaries", () => {
       name: "Trust",
       scope: { target: "example.com", inScope: ["*.example.com"], outOfScope: [], mode: "strict" },
     }).id;
-    tokenA = stores.createNodeToken({ label: "a" }).record.id;
-    tokenB = stores.createNodeToken({ label: "b" }).record.id;
+    tokenA = stores.tokens.createNodeToken({ label: "a" }).record.id;
+    tokenB = stores.tokens.createNodeToken({ label: "b" }).record.id;
     events = [];
     hub.setSessionEventHandlers({
       onFrame: (id) => void events.push(`frame:${id}`),
@@ -96,18 +96,18 @@ describe("node protocol trust boundaries", () => {
     expect(evil.sent.length).toBe(0);
     expect(a.closed.length).toBe(0);
     expect(hub.isConnected(a.machineId)).toBe(true);
-    expect(stores.getNodeTokenMachineId(tokenB)).toBe(b.machineId);
-    expect(stores.getNodeTokenMachineId(tokenA)).toBe(a.machineId);
+    expect(stores.tokens.getNodeTokenMachineId(tokenB)).toBe(b.machineId);
+    expect(stores.tokens.getNodeTokenMachineId(tokenA)).toBe(a.machineId);
   });
 
   test("an unbound token cannot claim a machine bound to another token", () => {
     const a = connect(tokenA);
-    const tokenC = stores.createNodeToken({ label: "c" }).record.id;
+    const tokenC = stores.tokens.createNodeToken({ label: "c" }).record.id;
     const evil = mockSocket(tokenC);
     hello(evil, { machineId: a.machineId, name: "evil", capabilities: CAPS });
     expect(evil.closed.length).toBe(1);
     expect(a.closed.length).toBe(0);
-    expect(stores.getNodeTokenMachineId(tokenC)).toBeUndefined();
+    expect(stores.tokens.getNodeTokenMachineId(tokenC)).toBeUndefined();
   });
 
   test("legitimate reconnect with the same token and machine id supersedes only the old socket", () => {
@@ -131,7 +131,7 @@ describe("node protocol trust boundaries", () => {
       expect(s.closed.length).toBe(1);
       expect(s.sent.length).toBe(0);
     }
-    expect(stores.getNodeTokenMachineId(tokenA)).toBeUndefined();
+    expect(stores.tokens.getNodeTokenMachineId(tokenA)).toBeUndefined();
   });
 
   test("session frames are dropped unless the session belongs to the sending machine", () => {

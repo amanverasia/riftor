@@ -264,7 +264,7 @@ export class NodeHub {
       const requestedId = hello.machineId;
       // The DB binding is authoritative: ws.data.machineId is only a snapshot
       // from socket upgrade time.
-      const boundId = this.stores.getNodeTokenMachineId(ws.data.tokenId);
+      const boundId = this.stores.tokens.getNodeTokenMachineId(ws.data.tokenId);
       let existingId: string | undefined;
       if (boundId) {
         if (requestedId && requestedId !== boundId) {
@@ -278,7 +278,7 @@ export class NodeHub {
       } else if (requestedId) {
         const m = this.stores.getMachine(requestedId);
         if (m && m.kind === "remote_daemon") {
-          if (this.stores.isMachineBoundToOtherNodeToken(m.id, ws.data.tokenId)) {
+          if (this.stores.tokens.isMachineBoundToOtherNodeToken(m.id, ws.data.tokenId)) {
             console.warn(
               `[riftor] Rejected node.hello: machine ${requestedId} is bound to a different node token than ${ws.data.tokenId}`,
             );
@@ -295,7 +295,7 @@ export class NodeHub {
         name,
         capabilities: hello.capabilities,
       });
-      this.stores.linkNodeTokenMachine(ws.data.tokenId, machine.id);
+      this.stores.tokens.linkNodeTokenMachine(ws.data.tokenId, machine.id);
 
       const oldWs = this.sockets.get(machine.id);
       if (oldWs && oldWs !== ws) {

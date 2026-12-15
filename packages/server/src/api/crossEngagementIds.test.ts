@@ -59,7 +59,7 @@ describe("Cross-engagement ID trust", () => {
     findingA = srv.stores.addFinding(engA, { title: "A finding", severity: "low" }).finding.id;
     findingB = srv.stores.addFinding(engB, { title: "B finding", severity: "high" }).finding.id;
     assetB = srv.stores.bulkAddAssets(engB, [{ kind: "root_domain", value: "b.cross.test" }]).assets[0]!.id;
-    scopedOperatorToken = srv.stores.createAccessToken({ label: "scoped", role: "operator", engagementId: engA }).rawToken;
+    scopedOperatorToken = srv.stores.tokens.createAccessToken({ label: "scoped", role: "operator", engagementId: engA }).rawToken;
     mcpServer = new RiftorMcpServer(srv.stores, srv.sessionManager, srv.wsHub);
   }, 20_000);
 

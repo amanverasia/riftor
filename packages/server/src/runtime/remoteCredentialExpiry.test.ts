@@ -61,7 +61,7 @@ function registerSimulatedNode(
     modelsByProvider?: Partial<Record<"omp" | "pi", Array<{ provider: string; id: string }>>>;
   },
 ): string {
-  const tokenId = srv.stores.createNodeToken({ label: opts.label }).record.id;
+  const tokenId = srv.stores.tokens.createNodeToken({ label: opts.label }).record.id;
   const sockData: Extract<ServerWsData, { kind: "node" }> = {
     kind: "node",
     tokenId,
