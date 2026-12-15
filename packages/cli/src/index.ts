@@ -174,15 +174,7 @@ async function relaunchWithUpdatedCode(): Promise<never> {
     stderr: "inherit",
     env: { ...process.env, [UPDATE_RELAUNCH_ENV]: "1" },
   });
-  const forward = (signal: "SIGINT" | "SIGTERM") => {
-    try {
-      child.kill(signal);
-    } catch {
-      // Child already exited.
-    }
-  };
-  process.on("SIGINT", () => forward("SIGINT"));
-  process.on("SIGTERM", () => forward("SIGTERM"));
+  onShutdown((signal) => child.kill(signal));
   const code = await child.exited;
   process.exit(code ?? 0);
 }
@@ -218,6 +210,24 @@ function startUpdateAvailabilityCheck(sourceRoot: string): () => void {
     clearInterval(timer);
     shutdown.abort();
   };
+}
+
+/** Whether this program keeps running after its terminal was closed, as with `nohup`. */
+function outlivesTerminal(): boolean {
+  try {
+    const { stdout } = Bun.spawnSync(["ps", "-o", "ignored=", "-p", String(process.pid)], { stderr: "ignore" });
+    // A bit mask in hexadecimal. SIGHUP is the lowest bit.
+    return Number.parseInt(stdout.toString().trim().slice(-1), 16) % 2 === 1;
+  } catch {
+    return true;
+  }
+}
+
+/** Calls `stop` when someone ends this program, for example with Ctrl+C or by closing its terminal. */
+function onShutdown(stop: (signal: NodeJS.Signals) => void): void {
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  if (!outlivesTerminal()) process.on("SIGHUP", stop);
 }
 
 async function cmdStart(flags: Record<string, string | boolean>) {
@@ -340,8 +350,7 @@ async function cmdStart(flags: Record<string, string | boolean>) {
     srv.stop();
     resolveShutdown();
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  onShutdown(shutdown);
   await shutdownDone;
 }
 
@@ -803,8 +812,7 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
     console.log(`  Sessions remain live locally if transport briefly drops. Press Ctrl+C to disconnect.\n`);
 
     const interrupted = Promise.withResolvers<undefined>();
-    process.on("SIGINT", () => interrupted.resolve(undefined));
-    process.on("SIGTERM", () => interrupted.resolve(undefined));
+    onShutdown(() => interrupted.resolve(undefined));
     const reason = await Promise.race([stoppedFor.promise, interrupted.promise]);
     daemon.stop();
     if (reason) throw new Error(reason);
