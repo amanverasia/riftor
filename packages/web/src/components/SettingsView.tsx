@@ -48,6 +48,43 @@ interface SecretsMeta {
   engagementWebhooksMeta?: Record<string, EngagementWebhookMeta>;
 }
 
+interface ThemeCardProps {
+  palette: "theme-light" | "theme-dark";
+  icon: typeof Sun;
+  name: string;
+  detail: string;
+  selected: boolean;
+  onSelect: () => void;
+}
+
+/**
+ * Previews a theme in its own colors. The button around the card keeps those of the page,
+ * because its focus ring is drawn on the page.
+ */
+function ThemeCard({ palette, icon: Icon, name, detail, selected, onSelect }: ThemeCardProps) {
+  return (
+    <button type="button" aria-pressed={selected} onClick={onSelect} className="group rounded-xl text-left">
+      <span
+        className={`${palette} flex h-full items-center justify-between rounded-xl border bg-canvas p-3.5 text-ink transition ${
+          selected ? "border-accent ring-1 ring-accent" : "border-border opacity-85 group-hover:opacity-100"
+        }`}
+      >
+        <span>
+          <span className="flex items-center gap-1.5 text-xs font-bold">
+            <Icon className="h-3.5 w-3.5" />
+            {name}
+          </span>
+          <span className="mt-0.5 block text-[11px] opacity-75">{detail}</span>
+        </span>
+        <span className="flex gap-1">
+          <span className="h-4 w-4 rounded border border-ink/20 bg-canvas" />
+          <span className="h-4 w-4 rounded border border-ink/20 bg-accent" />
+        </span>
+      </span>
+    </button>
+  );
+}
+
 export function SettingsView({
   engagement,
   findings,
@@ -359,52 +396,22 @@ export function SettingsView({
         </div>
 
         <div role="group" aria-labelledby="appearance-heading" className="grid gap-3 md:grid-cols-3">
-          <button
-            type="button"
-            aria-pressed={themeMode === "light"}
-            onClick={() => onThemeChange("light")}
-            className={`theme-light flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
-              themeMode === "light"
-                ? "border-accent ring-1 ring-accent bg-canvas text-ink"
-                : "border-border bg-canvas text-ink opacity-85 hover:opacity-100"
-            }`}
-          >
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold">
-                <Sun className="h-3.5 w-3.5" />
-                Paper Light
-              </div>
-              <div className="mt-0.5 text-[11px] opacity-75">Cotton paper · Deep sage ink</div>
-            </div>
-            <div className="flex gap-1">
-              <span className="h-4 w-4 rounded border border-ink/20 bg-canvas" />
-              <span className="h-4 w-4 rounded border border-ink/20 bg-accent" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={themeMode === "dark"}
-            onClick={() => onThemeChange("dark")}
-            className={`theme-dark flex items-center justify-between rounded-xl border p-3.5 text-left transition ${
-              themeMode === "dark"
-                ? "border-accent ring-1 ring-accent bg-canvas text-ink"
-                : "border-border bg-canvas text-ink opacity-85 hover:opacity-100"
-            }`}
-          >
-            <div>
-              <div className="flex items-center gap-1.5 text-xs font-bold">
-                <Moon className="h-3.5 w-3.5" />
-                Warm Ink Dark
-              </div>
-              <div className="mt-0.5 text-[11px] opacity-75">Matte charcoal · Soft sage</div>
-            </div>
-            <div className="flex gap-1">
-              <span className="h-4 w-4 rounded border border-ink/20 bg-canvas" />
-              <span className="h-4 w-4 rounded border border-ink/20 bg-accent" />
-            </div>
-          </button>
-
+          <ThemeCard
+            palette="theme-light"
+            icon={Sun}
+            name="Paper Light"
+            detail="Cotton paper · Deep sage ink"
+            selected={themeMode === "light"}
+            onSelect={() => onThemeChange("light")}
+          />
+          <ThemeCard
+            palette="theme-dark"
+            icon={Moon}
+            name="Warm Ink Dark"
+            detail="Matte charcoal · Soft sage"
+            selected={themeMode === "dark"}
+            onSelect={() => onThemeChange("dark")}
+          />
           <button
             type="button"
             aria-pressed={themeMode === "system"}

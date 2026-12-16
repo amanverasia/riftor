@@ -6,6 +6,48 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### Usage data
+
+- A day on which usage data was off, even for a part of it, is never sent. After you turn
+  it back on, the first daily summary covers the next day. See
+  [the rule](https://docs.riftor.dev/reference/telemetry/#turn-it-back-on).
+- Daily summaries no longer get stuck if a model cost, for example, exactly $0.29. Riftor
+  took such an amount for an error and held back that day and the ones after it.
+- Sessions that don't report their model appear once in a daily summary. Their tokens used
+  to be counted under another name than their starts.
+- The preview shows the next summary in the queue. If there is none, it shows yesterday's
+  counts and says that it's an example.
+- `riftor telemetry` stops with an error if `--data-dir` is there without a directory. It
+  used to read or change the default installation instead.
+
+### Mission Control
+
+- Small text is easier to read in both themes: muted text, warnings, errors, and the
+  labels of red and yellow buttons.
+- The cards in **Settings → Appearance** show the colors of their own theme. Both used to
+  show those of the current one.
+- If you choose a view in the menu on a phone, the keyboard and screen readers continue
+  in that view instead of at the menu button.
+- **Review in Settings** in the usage data notice always takes you to the setting. It did
+  nothing if Settings was open already.
+- The loading and connection indicators stand still if your OS asks for reduced motion.
+- Transcripts show code blocks with Windows line breaks, links with parentheses, numbered
+  lists that start later than 1, and table cells with a `|` as they were meant.
+
+### Websites
+
+- Commands on riftor.dev wrap on small screens. They were cut off, and not every browser
+  let you scroll them with the keyboard.
+- The figure that walks along the bottom of riftor.dev no longer catches clicks that are
+  meant for the page.
+- On very wide screens, riftor.dev no longer stacks its columns like on a phone.
+
+### For contributors
+
+- Running from source needs Bun 1.4.2 or newer, the version that CI uses. The tests didn't
+  start with older ones.
+- The page of a CI run shows the coverage that decides whether it passes.
+
 ## [1.13.0](https://github.com/amanverasia/riftor/releases/tag/v1.13.0) — 2026-12-16
 
 - Riftor can be installed with Homebrew. The old command failed, because Homebrew no

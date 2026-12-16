@@ -60,19 +60,19 @@ function dashboard(snapshot: DashboardSnapshot, now: number): string {
     <div class="charts">
       <section class="box">
         <h2>Version adoption</h2>
-        <p class="muted">Top 8 versions by installs over 7 UTC days. An install can appear under multiple versions.</p>
+        <p class="muted">Top 8 versions by installs over 7 UTC days. Each day counts the first version an install reports, so an upgrade shows up the next day. An install can appear under multiple versions.</p>
         ${chart(versions.map(({ key, installs }) => ({ name: key, value: installs })), "No heartbeats in this window.")}
       </section>
       <section class="box">
         <h2>Runtime usage</h2>
-        <p class="muted">Sessions started by runtime in the 30-day rollup window.</p>
+        <p class="muted">Sessions started by runtime over the last 30 complete UTC days.</p>
         ${chart(runtimes, "No session starts in this window.")}
       </section>
     </div>
     <section class="box models">
       <h2>Model usage</h2>
-      <p class="muted">Session starts and cost in the 30-day rollup window. Values are self-reported and unverified.</p>
-      ${models.length ? `<table aria-label="Model usage over the 30-day rollup window">
+      <p class="muted">Session starts and cost over the last 30 complete UTC days. Values are self-reported and unverified.</p>
+      ${models.length ? `<table aria-label="Model usage over the last 30 complete UTC days">
         <thead><tr><th scope="col">Model</th><th scope="col">Runtime</th>
           <th scope="col">Starts</th><th scope="col">Cost</th></tr></thead>
         <tbody>${models.map(({ provider, model, sessionsStarted, costUsd }) => `

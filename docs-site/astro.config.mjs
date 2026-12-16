@@ -16,7 +16,7 @@ export default defineConfig({
       title: 'Riftor Docs',
       lastUpdated: true,
       description: 'Documentation for Riftor, the multi-machine red-team agent harness and Mission Control.',
-      logo: { src: './src/assets/logo.svg', alt: 'Riftor' },
+      logo: { src: './src/assets/logo.svg' }, // No alt text: the title next to it names the link.
       favicon: '/favicon.svg',
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/amanverasia/riftor' }],
       editLink: { baseUrl: 'https://github.com/amanverasia/riftor/edit/main/docs-site/' },

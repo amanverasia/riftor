@@ -53,8 +53,10 @@ export interface TelemetryStatus {
 export interface TelemetryPreview {
   status: TelemetryStatus;
   heartbeat: TelemetryHeartbeat;
+  /** The default. The collector can ask for a longer interval. */
   intervalSec: number;
-  /** The rollup for the most recent complete UTC day, as it would be sent. */
+  /** Whether `rollup` is the next one to be sent. Otherwise it's an example with yesterday's counts. */
+  rollupPending: boolean;
   rollup: TelemetryRollup;
 }
 
@@ -239,6 +241,7 @@ const MODEL_PATTERNS: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
 export function normalizeTelemetryModel(raw: string | null | undefined): string {
   if (typeof raw !== "string" || !raw.trim()) return "unreported";
   let s = raw.trim().toLowerCase();
+  if (s === "unreported") return s; // The daily token table stores names that are already normalized.
   s = s.split(/[@:]/)[0] ?? "";
   s = s.slice(s.lastIndexOf("/") + 1);
   s = s.replace(DATE_SUFFIX_RE, "");
@@ -298,7 +301,8 @@ function hasValidModelBase(r: Record<string, unknown>): boolean {
     Number.isFinite(r.costUsd) &&
     r.costUsd >= 0 &&
     r.costUsd <= 10_000_000 &&
-    Math.round(r.costUsd * 100) === r.costUsd * 100 &&
+    // Whole cents. Compared in dollars, because 0.29 * 100 is 28.999999999999996.
+    Math.round(r.costUsd * 100) / 100 === r.costUsd &&
     isCount(r.sessionsStarted) &&
     isCount(r.sessionsSettled) &&
     isCount(r.findingsCreated) &&

@@ -12,6 +12,7 @@ import { migrateSchema } from "../../../packages/server/src/db/database.ts";
 import { TelemetrySender, type TelemetryStores } from "../../../packages/server/src/telemetry/sender.ts";
 import type { D1Database, D1PreparedStatement, D1Result, Env } from "./env";
 import {
+  buildStats,
   DEFAULT_HEARTBEAT_INTERVAL_SEC,
   handle,
   MAX_HEARTBEAT_INTERVAL_SEC,
@@ -19,6 +20,7 @@ import {
   prune,
   refreshDashboardSnapshot,
   RETENTION_DAYS,
+  spendWriteBudget,
 } from "./index.ts";
 import worker from "./worker.ts";
 
@@ -166,14 +168,13 @@ function getStats(token?: string): Request {
   });
 }
 
-const noPrune = { now: NOW, random: () => 0.99 };
+const atNow = { now: NOW };
 
 describe("private telemetry dashboard", () => {
   const url = "https://telemetry.riftor.dev/v1/stats/dashboard";
   const audience = "test-dashboard-audience";
   const basic = `Basic ${btoa(`riftor:${TOKEN}`)}`;
   const access = { aud: audience };
-  const waitUntil = () => {};
   const request = () => new Request(url);
 
   test("requires the dashboard Access audience from the runtime before querying D1", async () => {
@@ -186,27 +187,27 @@ describe("private telemetry dashboard", () => {
       { "cf-access-jwt-assertion": audience },
     ];
     for (const headers of untrustedHeaders) {
-      const response = await worker.fetch(new Request(url, { headers }), env, { waitUntil });
+      const response = await worker.fetch(new Request(url, { headers }), env, {});
       expect(response.status).toBe(403);
       expect(response.headers.has("www-authenticate")).toBe(false);
       expect(response.headers.get("cache-control")).toBe("no-store");
     }
-    expect((await worker.fetch(request(), env, { waitUntil, access: { aud: "different-app" } })).status).toBe(403);
+    expect((await worker.fetch(request(), env, { access: { aud: "different-app" } })).status).toBe(403);
     const { DASHBOARD_ACCESS_AUD: _, ...withoutAudience } = env;
-    expect((await worker.fetch(request(), withoutAudience, { waitUntil, access })).status).toBe(403);
-    expect((await worker.fetch(getStats(), env, { waitUntil, access })).status).toBe(401);
+    expect((await worker.fetch(request(), withoutAudience, { access })).status).toBe(403);
+    expect((await worker.fetch(getStats(), env, { access })).status).toBe(401);
   });
 
   test("serves precomputed metrics through one snapshot read and marks old data", async () => {
     const { env, db } = makeEnv({ DASHBOARD_ACCESS_AUD: audience });
     try {
-      const pending = await worker.fetch(request(), env, { waitUntil, access });
+      const pending = await worker.fetch(request(), env, { access });
       expect(pending.status).toBe(200);
       expect(pending.headers.has("www-authenticate")).toBe(false);
       expect(await pending.text()).toContain("first hourly snapshot is pending");
 
-      await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
-      await handle(post("/v1/rollup", rollup()), env, noPrune);
+      await handle(post("/v1/heartbeat", heartbeat()), env, atNow);
+      await handle(post("/v1/rollup", rollup()), env, atNow);
       // Test the render boundary independently of the ingest validator.
       db.exec("UPDATE install_days SET version = '<script>'");
       await refreshDashboardSnapshot(env, NOW);
@@ -262,18 +263,61 @@ describe("private telemetry dashboard", () => {
       db.close();
     }
   });
+
+  test("the snapshot and API count exactly 30 finished days and read live metrics together", async () => {
+    const { env, db } = makeEnv({ DASHBOARD_ACCESS_AUD: audience });
+    const dayAt = (offset: number) => new Date(NOW + offset * DAY).toISOString().slice(0, 10);
+    try {
+      // Include both outside boundaries with different weights to catch a shifted window.
+      for (let i = -31; i <= 0; i++) {
+        const weight = i === -31 ? 100 : i === 0 ? 200 : 1;
+        db.query("INSERT INTO model_daily(day, provider, model, sessions_started) VALUES (?, 'pi', 'other', ?)").run(dayAt(i), weight);
+        db.query("INSERT INTO reports_daily VALUES (?, 'html', ?, 0)").run(dayAt(i), weight);
+        db.query("INSERT INTO probes_daily VALUES (?, 'lfi', ?)").run(dayAt(i), weight);
+      }
+      const stats = await buildStats(env, NOW);
+      expect(stats.live).toEqual({ installs: 0, withRunningSessions: 0, withOnlineNodes: 0 });
+      expect(stats.last30Days.models[0]?.sessionsStarted).toBe(30);
+      expect(stats.last30Days.reports).toEqual([{ format: "html", redacted: 30, unredacted: 0 }]);
+      expect(stats.last30Days.probes).toEqual([{ probeClass: "lfi", runs: 30 }]);
+
+      const queries: string[] = [];
+      const prepare = env.DB.prepare;
+      env.DB.prepare = (sql) => {
+        queries.push(sql);
+        if (sql.includes("FROM install_days") && !db.query("SELECT * FROM installs_live").get()) {
+          // A heartbeat arrives between reads. The two subsets must agree with the earlier total.
+          db.query("INSERT INTO installs_live VALUES (?, ?, '1.0.0', 'linux', 'x64', 'binary', '1', '1')").run(ID_A, NOW);
+        }
+        return prepare(sql);
+      };
+      await refreshDashboardSnapshot(env, NOW);
+      const row = db.query("SELECT snapshot FROM dashboard_snapshots").get() as { snapshot: string };
+      expect(JSON.parse(row.snapshot)).toMatchObject({ live: stats.live, models: [{ sessionsStarted: 30 }] });
+      expect(queries.filter((q) => q.includes("FROM installs_live"))).toHaveLength(1);
+      expect(queries.join(" ")).not.toMatch(/reports_daily|probes_daily|tokens_input|SELECT os AS/);
+      expect((await buildStats(env, NOW)).live).toEqual({ installs: 1, withRunningSessions: 1, withOnlineNodes: 1 });
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe("telemetry ingest worker", () => {
   test("heartbeat is stored, replies with the interval, and writes the daily row once", async () => {
     const { env, db } = makeEnv({ STATS_TOKEN: TOKEN });
-    const res = await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
+    const res = await handle(post("/v1/heartbeat", heartbeat()), env, atNow);
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ intervalSec: DEFAULT_HEARTBEAT_INTERVAL_SEC });
     const later = NOW + MIN_HEARTBEAT_GAP_MS + 60_000;
-    await handle(post("/v1/heartbeat", heartbeat(ID_A, { version: "1.5.1" })), env, { ...noPrune, now: later });
+    await handle(post("/v1/heartbeat", heartbeat(ID_A, { version: "1.5.1" })), env, { ...atNow, now: later });
     expect(db.query("SELECT COUNT(*) AS n FROM install_days").get()).toEqual({ n: 1 });
     expect(db.query("SELECT version, last_seen FROM installs_live").get()).toEqual({ version: "1.5.1", last_seen: later });
+    expect((await buildStats(env, later)).last7Days.versions).toEqual([{ key: "1.5.0", installs: 1 }]);
+    await handle(post("/v1/heartbeat", heartbeat(ID_A, { version: "1.5.1" })), env, { now: NOW + DAY });
+    expect((await buildStats(env, NOW + DAY)).last7Days.versions).toEqual([
+      { key: "1.5.0", installs: 1 }, { key: "1.5.1", installs: 1 },
+    ]);
     // CORS is deliberately absent: only control planes call this, never browsers.
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
   });
@@ -281,18 +325,18 @@ describe("telemetry ingest worker", () => {
   test("rejects payloads outside the contract and stores nothing", async () => {
     const { env, db } = makeEnv();
     const smuggled = { ...heartbeat(), hostname: "acme-prod-db.internal" };
-    expect((await handle(post("/v1/heartbeat", smuggled), env, noPrune)).status).toBe(400);
-    expect((await handle(post("/v1/heartbeat", "{nope"), env, noPrune)).status).toBe(400);
-    expect((await handle(post("/v1/heartbeat", heartbeat(), { "content-type": "text/plain" }), env, noPrune)).status).toBe(415);
-    expect((await handle(post("/v1/heartbeat", "x".repeat(40_000)), env, noPrune)).status).toBe(413);
-    expect((await handle(post("/v1/rollup", { ...rollup(), target: "https://acme.example" }), env, noPrune)).status).toBe(400);
-    expect((await handle(post("/v1/rollup", { ...rollupV1(), target: "https://acme.example" }), env, noPrune)).status).toBe(400);
+    expect((await handle(post("/v1/heartbeat", smuggled), env, atNow)).status).toBe(400);
+    expect((await handle(post("/v1/heartbeat", "{nope"), env, atNow)).status).toBe(400);
+    expect((await handle(post("/v1/heartbeat", heartbeat(), { "content-type": "text/plain" }), env, atNow)).status).toBe(415);
+    expect((await handle(post("/v1/heartbeat", "x".repeat(40_000)), env, atNow)).status).toBe(413);
+    expect((await handle(post("/v1/rollup", { ...rollup(), target: "https://acme.example" }), env, atNow)).status).toBe(400);
+    expect((await handle(post("/v1/rollup", { ...rollupV1(), target: "https://acme.example" }), env, atNow)).status).toBe(400);
     expect(
       (
         await handle(
           post("/v1/rollup", { ...rollup(), probesRun: { ...rollup().probesRun, xss: 1 } }),
           env,
-          noPrune,
+          atNow,
         )
       ).status,
     ).toBe(400);
@@ -302,7 +346,7 @@ describe("telemetry ingest worker", () => {
 
   test("rollups are summed across installs, never double-counted, and only for finished recent days", async () => {
     const { env, db } = makeEnv();
-    const send = async (r: TelemetryRollup) => (await (await handle(post("/v1/rollup", r), env, noPrune)).json()) as { result: string };
+    const send = async (r: TelemetryRollup) => (await (await handle(post("/v1/rollup", r), env, atNow)).json()) as { result: string };
     expect((await send(rollup(ID_A))).result).toBe("accepted");
     expect((await send(rollup(ID_A))).result).toBe("duplicate");
     expect((await send(rollup(ID_B))).result).toBe("accepted");
@@ -327,10 +371,10 @@ describe("telemetry ingest worker", () => {
 
   test("accepts both v1 (v1.6.0) and v2 rollups and aggregates tokens and probes into stats", async () => {
     const { env } = makeEnv({ STATS_TOKEN: TOKEN });
-    expect((await (await handle(post("/v1/rollup", rollupV1(ID_A)), env, noPrune)).json())).toEqual({ result: "accepted" });
-    expect((await (await handle(post("/v1/rollup", rollup(ID_B)), env, noPrune)).json())).toEqual({ result: "accepted" });
+    expect((await (await handle(post("/v1/rollup", rollupV1(ID_A)), env, atNow)).json())).toEqual({ result: "accepted" });
+    expect((await (await handle(post("/v1/rollup", rollup(ID_B)), env, atNow)).json())).toEqual({ result: "accepted" });
 
-    const stats = (await (await handle(getStats(TOKEN), env, noPrune)).json()) as any;
+    const stats = (await (await handle(getStats(TOKEN), env, atNow)).json()) as any;
     expect(stats.last30Days.models[0]).toMatchObject({
       provider: "omp",
       model: "claude-opus-5.5",
@@ -352,17 +396,17 @@ describe("telemetry ingest worker", () => {
 
   test("stats are private: 401 without a configured, matching, strong token", async () => {
     const { env: noToken } = makeEnv();
-    expect((await handle(getStats(TOKEN), noToken, noPrune)).status).toBe(401);
+    expect((await handle(getStats(TOKEN), noToken, atNow)).status).toBe(401);
     const { env: weak } = makeEnv({ STATS_TOKEN: "short" });
-    expect((await handle(getStats("short"), weak, noPrune)).status).toBe(401);
+    expect((await handle(getStats("short"), weak, atNow)).status).toBe(401);
     const { env } = makeEnv({ STATS_TOKEN: TOKEN });
-    expect((await handle(getStats(), env, noPrune)).status).toBe(401);
-    expect((await handle(getStats("x".repeat(40)), env, noPrune)).status).toBe(401);
+    expect((await handle(getStats(), env, atNow)).status).toBe(401);
+    expect((await handle(getStats("x".repeat(40)), env, atNow)).status).toBe(401);
 
-    await handle(post("/v1/heartbeat", heartbeat(ID_A)), env, noPrune);
-    await handle(post("/v1/heartbeat", heartbeat(ID_B, { sessionsRunning: "0", nodesOnline: "0" })), env, { ...noPrune, now: NOW - 3 * DAY });
-    await handle(post("/v1/rollup", rollup(ID_A)), env, noPrune);
-    const res = await handle(getStats(TOKEN), env, noPrune);
+    await handle(post("/v1/heartbeat", heartbeat(ID_A)), env, atNow);
+    await handle(post("/v1/heartbeat", heartbeat(ID_B, { sessionsRunning: "0", nodesOnline: "0" })), env, { ...atNow, now: NOW - 3 * DAY });
+    await handle(post("/v1/rollup", rollup(ID_A)), env, atNow);
+    const res = await handle(getStats(TOKEN), env, atNow);
     expect(res.status).toBe(200);
     const stats = (await res.json()) as any;
     expect(stats.live).toEqual({ installs: 1, withRunningSessions: 1, withOnlineNodes: 1 });
@@ -373,9 +417,9 @@ describe("telemetry ingest worker", () => {
 
   test("unknown routes are 404 and nothing is served at the root", async () => {
     const { env } = makeEnv({ STATS_TOKEN: TOKEN });
-    expect((await handle(new Request("https://telemetry.riftor.dev/"), env, noPrune)).status).toBe(404);
-    expect((await handle(new Request("https://telemetry.riftor.dev/v1/heartbeat"), env, noPrune)).status).toBe(404);
-    expect((await handle(new Request("https://telemetry.riftor.dev/healthz"), env, noPrune)).status).toBe(200);
+    expect((await handle(new Request("https://telemetry.riftor.dev/"), env, atNow)).status).toBe(404);
+    expect((await handle(new Request("https://telemetry.riftor.dev/v1/heartbeat"), env, atNow)).status).toBe(404);
+    expect((await handle(new Request("https://telemetry.riftor.dev/healthz"), env, atNow)).status).toBe(200);
   });
 
   test("free-tier controls: interval is clamped, pause writes nothing and backs clients off", async () => {
@@ -386,22 +430,46 @@ describe("telemetry ingest worker", () => {
       ["junk", DEFAULT_HEARTBEAT_INTERVAL_SEC],
     ] as const) {
       const { env } = makeEnv({ HEARTBEAT_INTERVAL_SEC: value });
-      expect(await (await handle(post("/v1/heartbeat", heartbeat()), env, noPrune)).json()).toEqual({ intervalSec: expected });
+      expect(await (await handle(post("/v1/heartbeat", heartbeat()), env, atNow)).json()).toEqual({ intervalSec: expected });
     }
     const { env, db } = makeEnv({ INGEST_PAUSED: "1" });
-    expect(await (await handle(post("/v1/heartbeat", heartbeat()), env, noPrune)).json()).toEqual({ intervalSec: MAX_HEARTBEAT_INTERVAL_SEC });
-    expect(await (await handle(post("/v1/rollup", rollup()), env, noPrune)).json()).toEqual({ result: "paused" });
+    expect(await (await handle(post("/v1/heartbeat", heartbeat()), env, atNow)).json()).toEqual({ intervalSec: MAX_HEARTBEAT_INTERVAL_SEC });
+    expect(await (await handle(post("/v1/rollup", rollup()), env, atNow)).json()).toEqual({ result: "paused" });
     expect(db.query("SELECT COUNT(*) AS n FROM installs_live").get()).toEqual({ n: 0 });
     expect(db.query("SELECT COUNT(*) AS n FROM model_daily").get()).toEqual({ n: 0 });
   });
 
-  test("opportunistic prune removes per-install rows past retention", async () => {
+  test("daily cleanup keeps up with 100 installs and finishes after they stop", async () => {
     const { env, db } = makeEnv();
-    const old = NOW - (RETENTION_DAYS + 5) * DAY;
-    await handle(post("/v1/heartbeat", heartbeat(ID_B)), env, { ...noPrune, now: old });
-    await handle(post("/v1/heartbeat", heartbeat(ID_A)), env, { now: NOW, random: () => 0 });
-    expect(db.query("SELECT install_id FROM installs_live").all()).toEqual([{ install_id: ID_A }]);
-    expect(db.query("SELECT install_id FROM install_days").all()).toEqual([{ install_id: ID_A }]);
+    const start = Date.parse("2026-01-01T00:00:00Z");
+    const lastActiveDay = RETENTION_DAYS + 20;
+    const rows = (where = "1") =>
+      (db.query(
+        `SELECT (SELECT COUNT(*) FROM installs_live WHERE ${where.replace("day", "date(last_seen / 1000, 'unixepoch')")})
+           + (SELECT COUNT(*) FROM install_days WHERE ${where}) + (SELECT COUNT(*) FROM rollup_receipts WHERE ${where}) AS n`,
+      ).get() as { n: number }).n;
+
+    for (let day = 0; day <= lastActiveDay + RETENTION_DAYS + 1; day++) {
+      const midnight = start + day * DAY;
+      const keepFrom = new Date(midnight - RETENTION_DAYS * DAY).toISOString().slice(0, 10);
+      const kept = rows(`day >= '${keepFrom}'`);
+      for (let hour = 0; hour < 24; hour += 6) await worker.scheduled({ scheduledTime: midnight + hour * 3_600_000 }, env);
+      expect(rows()).toBe(kept); // Everything expired is gone, and nothing else.
+      if (day > lastActiveDay) continue;
+
+      const today = new Date(midnight).toISOString().slice(0, 10);
+      for (let i = 0; i < 100; i++) {
+        // Install ids are replaced every 30 days.
+        const id = (Math.floor(day / 30) * 100 + i).toString(16).padStart(32, "0");
+        // 32 heartbeats in a working day cost two rows each, and one for the day.
+        expect(await spendWriteBudget(env, midnight, 32 * 2 + 1)).not.toBeNull();
+        db.query("INSERT INTO installs_live VALUES (?, ?, '1.0.0', 'linux', 'x64', 'binary', '0', '0') ON CONFLICT DO UPDATE SET last_seen = excluded.last_seen").run(id, midnight);
+        db.query("INSERT INTO install_days VALUES (?, ?, '1.0.0', 'linux', 'x64', 'binary')").run(today, id);
+        db.query("INSERT INTO rollup_receipts VALUES (?, ?, ?)").run(id, today, midnight);
+      }
+    }
+    expect(rows()).toBe(0);
+    db.close();
   });
 
   test("schema has no column that could hold an IP, user agent or free text", () => {
@@ -418,24 +486,30 @@ describe("abuse limits (account-wide free tier)", () => {
   const randomId = (i: number) => i.toString(16).padStart(32, "0");
   const realWrites = (db: Database) => (db.query("SELECT total_changes() AS n").get() as { n: number }).n;
 
-  test("pruning a backlog stays within today's write budget", async () => {
+  test("cleanup uses a tenth of the daily budget, and nothing when there is nothing to delete", async () => {
     const { env, db } = makeEnv({ WRITE_BUDGET_PER_DAY: "100" });
     const old = NOW - (RETENTION_DAYS + 5) * DAY;
     for (let i = 0; i < 40; i++) {
-      await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, {
-        ...noPrune,
-        now: old - i * DAY,
-      });
+      await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, { now: old - i * DAY });
     }
+    await handle(post("/v1/heartbeat", heartbeat(ID_A)), env, atNow);
+    const left = () => (db.query("SELECT (SELECT COUNT(*) FROM installs_live) + (SELECT COUNT(*) FROM install_days) AS n").get() as { n: number }).n;
+
+    await prune({ ...env, INGEST_PAUSED: "1" }, NOW);
+    expect(left()).toBe(82);
+    let runs = 0;
+    for (let now = NOW + DAY; left() > 2; now += DAY) {
+      const before = realWrites(db);
+      await prune(env, now);
+      expect(realWrites(db) - before).toBeLessThanOrEqual(10);
+      expect(++runs).toBeLessThan(20);
+    }
+    expect(db.query("SELECT install_id FROM install_days").all()).toEqual([{ install_id: ID_A }]);
+
     const before = realWrites(db);
     await prune(env, NOW);
-    expect(db.query("SELECT COUNT(*) AS n FROM installs_live").get()).toEqual({ n: 20 });
-    expect(db.query("SELECT COUNT(*) AS n FROM install_days").get()).toEqual({ n: 20 });
-    expect(realWrites(db) - before).toBeLessThanOrEqual(100);
-
-    const after = realWrites(db);
-    await prune(env, NOW);
-    expect(realWrites(db)).toBe(after);
+    expect(realWrites(db)).toBe(before);
+    db.close();
   });
 
   test("a flood of forged installs can never write more rows than the daily budget", async () => {
@@ -443,7 +517,7 @@ describe("abuse limits (account-wide free tier)", () => {
     const before = realWrites(db);
     let lastInterval = 0;
     for (let i = 1; i <= 200; i++) {
-      const res = await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, noPrune);
+      const res = await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, atNow);
       expect(res.status).toBe(200);
       lastInterval = ((await res.json()) as { intervalSec: number }).intervalSec;
     }
@@ -455,30 +529,45 @@ describe("abuse limits (account-wide free tier)", () => {
     expect(lastInterval).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC * 4);
 
     // Rollups over budget get 503 so real clients keep the day and retry; nothing is counted.
-    const r = await handle(post("/v1/rollup", rollup(ID_A)), env, noPrune);
+    const r = await handle(post("/v1/rollup", rollup(ID_A)), env, atNow);
     expect(r.status).toBe(503);
     expect(db.query("SELECT COUNT(*) AS n FROM model_daily").get()).toEqual({ n: 0 });
 
     // The budget resets at midnight UTC.
     const tomorrow = NOW + DAY;
-    const ok = await handle(post("/v1/rollup", rollup(ID_A, "2026-12-08")), env, { ...noPrune, now: tomorrow });
+    const ok = await handle(post("/v1/rollup", rollup(ID_A, "2026-12-08")), env, { ...atNow, now: tomorrow });
     expect(await ok.json()).toEqual({ result: "accepted" });
   });
 
   test("replaying a known install within 10 minutes costs no writes", async () => {
     const { env, db } = makeEnv();
-    await handle(post("/v1/heartbeat", heartbeat()), env, noPrune);
+    await handle(post("/v1/heartbeat", heartbeat()), env, atNow);
     const before = realWrites(db);
-    for (let i = 0; i < 50; i++) await handle(post("/v1/heartbeat", heartbeat()), env, { ...noPrune, now: NOW + i * 1000 });
+    for (let i = 0; i < 50; i++) await handle(post("/v1/heartbeat", heartbeat()), env, { ...atNow, now: NOW + i * 1000 });
     expect(realWrites(db)).toBe(before);
+  });
+
+  test("repeated heartbeats preserve the adaptive interval until UTC midnight without writing", async () => {
+    const { env, db } = makeEnv({ WRITE_BUDGET_PER_DAY: "100" });
+    const now = Date.parse("2026-12-08T23:59:00Z");
+    const send = async (time: number) => (await handle(post("/v1/heartbeat", heartbeat()), env, { now: time })).json();
+    await send(now);
+    for (const [used, factor] of [[49, 1], [50, 2], [80, 4], [90, 4]] as const) {
+      db.query("UPDATE ingest_budget SET writes = ?").run(used);
+      const before = realWrites(db);
+      expect(await send(now + 1000)).toEqual({ intervalSec: DEFAULT_HEARTBEAT_INTERVAL_SEC * factor });
+      expect(realWrites(db)).toBe(before);
+    }
+    expect(await send(now + 60_000)).toEqual({ intervalSec: DEFAULT_HEARTBEAT_INTERVAL_SEC });
+    db.close();
   });
 
   test("duplicate rollups are answered without spending budget", async () => {
     const { env, db } = makeEnv();
-    await handle(post("/v1/rollup", rollup()), env, noPrune);
+    await handle(post("/v1/rollup", rollup()), env, atNow);
     const before = realWrites(db);
     for (let i = 0; i < 20; i++) {
-      expect(await (await handle(post("/v1/rollup", rollup()), env, noPrune)).json()).toEqual({ result: "duplicate" });
+      expect(await (await handle(post("/v1/rollup", rollup()), env, atNow)).json()).toEqual({ result: "duplicate" });
     }
     expect(realWrites(db)).toBe(before);
   });
@@ -487,13 +576,13 @@ describe("abuse limits (account-wide free tier)", () => {
     const { env } = makeEnv({ WRITE_BUDGET_PER_DAY: "100", STATS_TOKEN: TOKEN });
     const intervals: number[] = [];
     for (let i = 1; i <= 30; i++) {
-      const res = await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, noPrune);
+      const res = await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, atNow);
       intervals.push(((await res.json()) as { intervalSec: number }).intervalSec);
     }
     expect(intervals[0]).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC); // 3/100 used
     expect(intervals[19]).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC * 2); // 60/100
     expect(intervals[29]).toBe(DEFAULT_HEARTBEAT_INTERVAL_SEC * 4); // 90/100
-    const stats = (await (await handle(getStats(TOKEN), env, noPrune)).json()) as any;
+    const stats = (await (await handle(getStats(TOKEN), env, atNow)).json()) as any;
     expect(stats.writeBudget).toEqual({ limit: 100, usedToday: 90 });
   });
 
@@ -502,7 +591,7 @@ describe("abuse limits (account-wide free tier)", () => {
     // A v2 rollup with 1 receipt + 1 model + 3 probe classes + 1 budget row = 6 writes -> 503.
     const { env, db } = makeEnv({ WRITE_BUDGET_PER_DAY: "100" });
     for (let i = 1; i <= 32; i++) {
-      await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, noPrune);
+      await handle(post("/v1/heartbeat", heartbeat(randomId(i))), env, atNow);
     }
     const before = realWrites(db);
     const v2 = rollup(ID_A);
@@ -514,7 +603,7 @@ describe("abuse limits (account-wide free tier)", () => {
       html: { redacted: 0, unredacted: 0 },
       pdf: { redacted: 0, unredacted: 0 },
     };
-    const res = await handle(post("/v1/rollup", v2), env, noPrune);
+    const res = await handle(post("/v1/rollup", v2), env, atNow);
     expect(res.status).toBe(503);
     expect(realWrites(db)).toBe(before);
     expect(db.query("SELECT COUNT(*) AS n FROM probes_daily").get()).toEqual({ n: 0 });
@@ -532,7 +621,7 @@ describe("control plane sender against the worker", () => {
     migrateSchema(db);
     const stores = { listSessions: () => [], listMachines: () => [], db } as unknown as TelemetryStores;
     const fetchImpl = (async (url: string, init?: RequestInit) =>
-      handle(new Request(url, init), env, noPrune)) as unknown as typeof fetch;
+      handle(new Request(url, init), env, atNow)) as unknown as typeof fetch;
     return new TelemetrySender({ dataDir: dir, stores, env: {}, release: true, fetchImpl: override ?? fetchImpl });
   }
 

@@ -26,7 +26,7 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 ## Quickstart
 
 Requirements:
-- [Bun](https://bun.sh) (`>= 1.3`)
+- [Bun](https://bun.sh) (`>= 1.4.2`)
 - At least one supported agent CLI installed and authenticated (`omp` and/or `pi`)
 
 ```bash
@@ -126,7 +126,7 @@ Release builds of the control plane send anonymous usage counts. Remote nodes (`
 
 Never sent: targets, hostnames, IPs, scope, finding text, evidence, severities, reports, prompts, agent output, credentials, file paths, engagement names or ids, or operator identities.
 
-Telemetry is on by default. Turn it off via `riftor telemetry off`, in **Settings → Usage data** (admins), or by setting `DO_NOT_TRACK=1` or `RIFTOR_TELEMETRY=0` (which override the setting). Run `riftor telemetry preview` or open **Settings → Usage data → Show exactly what's sent** to inspect the next payload. The setting lives in `~/.riftor/telemetry.json`; if that file can't be read, nothing is sent.
+Telemetry is on by default. Turn it off via `riftor telemetry off`, in **Settings → Usage data** (admins), or by setting `DO_NOT_TRACK=1` or `RIFTOR_TELEMETRY=0` (which override the setting). Run `riftor telemetry preview` or open **Settings → Usage data → Show exactly what's sent** to inspect the next payload, or an example if no daily summary is in the queue. The setting lives in `~/.riftor/telemetry.json`; if that file can't be read, nothing is sent. A day on which telemetry was off, even for a part of it, is never sent later.
 
 ## CLI Reference
 

@@ -89,7 +89,8 @@ img, svg { display: block; }
 .pixel { image-rendering: pixelated; }
 .px { font-family: 'Silkscreen', 'JetBrains Mono', monospace; }
 
-.wrap { max-width: 1240px; margin: 0 auto; padding-inline: max(5vw, 16px); }
+/* 62px is 5% of the maximum width. Wider screens must not take more away from the content. */
+.wrap { max-width: 1240px; margin: 0 auto; padding-inline: clamp(16px, 5vw, 62px); }
 .band { padding-block: clamp(56px, 8vw, 96px); }
 .band.panel { background: var(--panel); border-block: 2px solid var(--edge); }
 .muted { color: var(--muted); }
@@ -123,15 +124,16 @@ h1, h2, h3 { margin: 0; }
 .btn.primary { background: var(--amber); color: var(--bg); border-color: var(--amber); box-shadow: 4px 4px 0 var(--ink); }
 .btn.primary:hover { box-shadow: 6px 6px 0 var(--ink); }
 
-.term { background: var(--term); color: var(--term-ink); border: 2px solid var(--edge); padding: 18px 20px; font-size: 14px; line-height: 1.85; overflow-x: auto; }
+/* Long lines wrap. Not every browser lets the keyboard scroll a box sideways. */
+.term { background: var(--term); color: var(--term-ink); border: 2px solid var(--edge); padding: 18px 20px; font-size: 14px; line-height: 1.85; }
 .term .p { color: #5eead4; }
 .term .dim { color: var(--term-dim); }
 .term .ok { color: #7ee787; }
 .term .warn { color: #f5b942; }
-.term pre { margin: 0; font: inherit; white-space: pre; }
+.term pre { margin: 0; font: inherit; white-space: pre-wrap; }
 
 .copy { position: relative; display: flex; align-items: center; gap: 12px; }
-.copy code { flex: 1; font: inherit; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.copy code { flex: 1; font: inherit; white-space: pre-wrap; }
 .copy button { font: 12px 'Silkscreen', monospace; color: var(--term-ink); background: transparent; border: 2px solid #3a3850; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
 .copy button:hover { border-color: #f5b942; color: #f5b942; }
 

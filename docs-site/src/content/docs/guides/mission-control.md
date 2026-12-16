@@ -24,9 +24,13 @@ The sidebar groups the app into engagement views and infrastructure views.
 - `Escape` closes one menu, drawer or dialog at a time and returns focus to its
   opener. For example, closing a dialog over the mobile navigation drawer
   leaves the drawer open.
+- On a narrow screen, choosing a view in the navigation menu moves the focus to
+  that view. Closing the menu without a choice returns it to the menu button.
 - On a dashboard card, the title and **Transcript** are separate tab stops.
   Screen readers announce when the transcript is updating and how many entries
   it contains. Tab to **Session transcript** to read the text at your own pace.
+- If your OS asks for reduced motion, the loading and connection indicators stand
+  still. Their text tells you the status.
 
 ## Engagement views
 
