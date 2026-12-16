@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   type ActivityEvent,
@@ -128,10 +129,12 @@ export class RiftorStores {
         let slug = baseSlug;
         let suffix = 2;
         const slugStmt = this.db.query("SELECT 1 FROM engagements WHERE slug = ?");
-        while (slugStmt.get(slug)) {
+        const folder = () => join(this.defaultWorkdirRoot, "engagements", slug);
+        // A deleted engagement leaves its files behind, and a new one must not get to see them.
+        while (slugStmt.get(slug) || (!input.workdir && existsSync(folder()))) {
           slug = `${baseSlug}-${suffix++}`;
         }
-        const workdir = input.workdir || join(this.defaultWorkdirRoot, "engagements", slug);
+        const workdir = input.workdir || folder();
         const ts = nowIso();
         const noiseProfile = input.noiseProfile ?? "balanced";
         const scope = omitUndefined<Scope>({

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDatabase } from "./database.ts";
@@ -18,6 +18,23 @@ describe("RiftorStores & Evidence Hash Chain", () => {
   afterEach(() => {
     stores.db.close();
     rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("a new engagement doesn't get the folder of a deleted one with the same name", () => {
+    const create = (workdir?: string) => stores.createEngagement({
+      name: "Acme", workdir, scope: { target: "acme.test", inScope: [], outOfScope: [], mode: "strict" },
+    }, { skipScaffold: true });
+    const old = create();
+    expect(old.workdir).toBe(join(tmpDir, "engagements", "acme"));
+    mkdirSync(old.workdir, { recursive: true });
+    writeFileSync(join(old.workdir, "report.md"), "Confidential");
+    stores.deleteEngagement(old.id);
+
+    const next = create();
+    expect(next).toMatchObject({ slug: "acme-2", workdir: join(tmpDir, "engagements", "acme-2") });
+    // A folder that someone chose is used in any case.
+    stores.deleteEngagement(next.id);
+    expect(create(old.workdir)).toMatchObject({ slug: "acme", workdir: old.workdir });
   });
 
   test("seeds methodology, scaffolds workdir, and tracks assets/exploration/findings", () => {

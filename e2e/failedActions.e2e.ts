@@ -155,6 +155,7 @@ test("the delete dialog stays on its engagement when the live event arrives firs
   await page.getByRole("button", { name: "Edit or delete engagement" }).click();
   await page.getByRole("menuitem", { name: "Delete Engagement" }).click();
   const dialog = page.getByRole("alertdialog", { name: 'Delete "Synthetic disposable"?' });
+  await expect(dialog).toContainText(`stay on disk, in ${engagement.workdir}.`);
   await dialog.getByRole("button", { name: "Delete Permanently" }).click();
   await expect.poll(() => deletions.length).toBe(1);
 

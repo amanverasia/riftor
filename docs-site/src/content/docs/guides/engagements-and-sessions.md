@@ -27,6 +27,8 @@ Pausing does **not** stop agents that are already working. [Stop](#finish-a-sess
 
 **Delete Engagement** is in the same menu. It stops the engagement's sessions and removes its assets, findings, evidence, transcripts and approvals from the database. You can't undo it, so export an archive first if you might need anything again. Deleting needs a token that isn't limited to one engagement.
 
+Files that agents saved, such as reports, stay on disk. The dialog shows the folder, so you can delete it yourself. A new engagement with the same name gets a folder of its own.
+
 ## Start a session
 
 In **Ops Console**, the two buttons above the session list start work. Both need a machine with `omp` or `pi` [installed and signed in](/guides/runtimes/).
