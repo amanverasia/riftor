@@ -245,22 +245,25 @@ describe("runStandaloneUpdate (installer)", () => {
 describe("runStandaloneUpdate (homebrew)", () => {
   const install: StandaloneInstall = { kind: "homebrew", binary: "/opt/homebrew/Cellar/riftor/1.0.0/libexec/riftor" };
 
-  test("installs the pinned release formula URL so the keg upgrades", async () => {
-    const brewCalls: string[][] = [];
-    const result = await runStandaloneUpdate(
+  test("upgrades the formula, and notices if Homebrew doesn't have the new version yet", async () => {
+    const commands: string[] = [];
+    let installed = "1.1.0";
+    const update = () => runStandaloneUpdate(
       install,
       { currentVersion: "1.0.0" },
       fakeDeps(new Map(), "v1.1.0", [], {
-        runInherit: async (cmd) => {
-          brewCalls.push(cmd);
-          return 0;
-        },
+        // Another tap that can't be reached makes `brew update` fail.
+        runInherit: async (cmd) => (commands.push(cmd.join(" ")), cmd[1] === "update" ? 1 : 0),
+        run: async (cmd) => (commands.push(cmd.join(" ")), { code: 0, stdout: `riftor ${installed}\n`, stderr: "" }),
       }),
     );
-    expect(result.updated).toBe(true);
-    expect(brewCalls).toEqual([
-      ["brew", "install", "--formula", "https://github.com/amanverasia/riftor/releases/download/v1.1.0/riftor.rb"],
+    expect((await update()).updated).toBe(true);
+    expect(commands).toEqual([
+      "brew update", "brew upgrade amanverasia/riftor/riftor", "/opt/homebrew/opt/riftor/bin/riftor --version",
     ]);
+
+    installed = "1.0.0";
+    await expect(update()).rejects.toThrow("Homebrew doesn't have Riftor 1.1.0 yet");
   });
 
   test("surfaces a brew failure and requires brew on PATH", async () => {

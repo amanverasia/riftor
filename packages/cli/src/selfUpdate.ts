@@ -296,6 +296,31 @@ async function replaceInstallerBundle(
   }
 }
 
+/** The formula in Riftor's repository, which people add as a tap. */
+const HOMEBREW_FORMULA = "amanverasia/riftor/riftor";
+
+async function upgradeWithHomebrew(
+  binary: string,
+  expectedVersion: string,
+  deps: SelfUpdateDeps,
+  log: (line: string) => void,
+): Promise<void> {
+  if (!deps.which("brew")) throw new Error("This Riftor was installed with Homebrew, but `brew` is not on PATH.");
+  log(`Upgrading with Homebrew: brew update && brew upgrade ${HOMEBREW_FORMULA}`);
+  // Homebrew looks for new versions only once a day by itself. If this fails, it may be because of another tap.
+  await deps.runInherit(["brew", "update"]);
+  const code = await deps.runInherit(["brew", "upgrade", HOMEBREW_FORMULA]);
+  if (code !== 0) throw new Error(`brew upgrade ${HOMEBREW_FORMULA} failed (exit ${code}).`);
+
+  // The formula is updated a little after the release. Until then, Homebrew succeeds without doing anything.
+  const linked = join(binary.slice(0, binary.indexOf("/Cellar/")), "opt/riftor/bin/riftor");
+  const { stdout } = await deps.run([linked, "--version"]);
+  const installed = /\d+\.\d+\.\d+\S*/.exec(stdout)?.[0];
+  if (!installed || compareVersions(installed, expectedVersion) < 0) {
+    throw new Error(`Homebrew doesn't have Riftor ${expectedVersion} yet. Please try again later.`);
+  }
+}
+
 /**
  * Updates a standalone (Homebrew or installer-script) install to the latest
  * release. Never downgrades. `RIFTOR_VERSION`, `RIFTOR_REPO` and
@@ -329,14 +354,7 @@ export async function runStandaloneUpdate(
   if (!base.updateAvailable || options.checkOnly) return base;
 
   if (install.kind === "homebrew") {
-    if (!deps.which("brew")) throw new Error("This Riftor was installed with Homebrew, but `brew` is not on PATH.");
-    // The formula is installed from a release-asset URL rather than a tap, so
-    // `brew upgrade` never sees new versions. Installing the newer formula URL
-    // upgrades the existing keg in place.
-    const formulaUrl = `${baseUrl}/riftor.rb`;
-    log(`Upgrading with Homebrew: brew install --formula ${formulaUrl}`);
-    const code = await deps.runInherit(["brew", "install", "--formula", formulaUrl]);
-    if (code !== 0) throw new Error(`brew install --formula ${formulaUrl} failed (exit ${code}).`);
+    await upgradeWithHomebrew(install.binary, latestVersion, deps, log);
   } else {
     await replaceInstallerBundle(install.installDir, baseUrl, latestVersion, deps, log);
   }

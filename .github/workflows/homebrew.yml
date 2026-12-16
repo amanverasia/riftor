@@ -1,0 +1,40 @@
+name: Homebrew
+
+# Installs the formula for real. It changes after every release, so this also tries the published binaries.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Formula/**"
+      - ".github/workflows/homebrew.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install with Homebrew (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest, macos-15-intel]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Add Homebrew to the PATH
+        if: runner.os == 'Linux'
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+
+      - name: Install Riftor as documented, but with the formula of this commit
+        run: |
+          brew tap amanverasia/riftor "$GITHUB_WORKSPACE"
+          brew install amanverasia/riftor/riftor
+
+      - name: Check that it runs and finds its files
+        run: |
+          riftor --version
+          riftor doctor

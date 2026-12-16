@@ -6,6 +6,10 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- Riftor can be installed with Homebrew. The old command failed, because Homebrew no
+  longer installs formulas from a URL, and our formula didn't install the `riftor`
+  command. See [the new commands](https://docs.riftor.dev/getting-started/install/#homebrew).
+  `riftor update` uses them as well.
 - The installers and `riftor update` try up to five times if a download breaks off. They
   used to give up right away.
 - If you abort a turn right after it has started, it's no longer reported as failed.

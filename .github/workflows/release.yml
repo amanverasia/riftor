@@ -79,11 +79,46 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.tar.gz
 
+  start-binaries:
+    name: Start (${{ matrix.artifact }})
+    needs: build-binaries
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: riftor-linux-x64
+            runner: ubuntu-latest
+          - artifact: riftor-linux-arm64
+            runner: ubuntu-24.04-arm
+          - artifact: riftor-darwin-arm64
+            runner: macos-latest
+          - artifact: riftor-darwin-x64
+            runner: macos-15-intel
+    steps:
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.artifact }}
+
+      - name: Start it and load Mission Control
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+          DO_NOT_TRACK: "1"
+        run: |
+          tar -xzf "$ARTIFACT.tar.gz"
+          "$ARTIFACT/riftor" --version
+          "$ARTIFACT/riftor" doctor
+          "$ARTIFACT/riftor" start --no-open &
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:4777/api/health
+          curl --fail --silent --show-error http://127.0.0.1:4777/ | grep -q 'id="root"'
+
   publish:
     name: Publish Release Assets
     permissions:
       contents: write
-    needs: build-binaries
+    needs: start-binaries
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
