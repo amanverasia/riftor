@@ -45,7 +45,7 @@ In **Ops Console**, the two buttons above the session list start work. Both need
 | `baseline` | Recon, then tester | Also check for known vulnerabilities, hidden directories and missing security headers. |
 | `full` | Recon, then tester, then analyst | Also test for access control, injection and similar flaws, then deduplicate the findings and write a Markdown report. |
 
-Each agent starts when the one before it finishes its turn without an error. If one fails, the scan stops there. The step it worked on is marked as blocked, with the reason, under **Attack Surface → Exploration Lineage**.
+Each agent starts when the one before it finishes its turn without an error. If one fails, the scan stops there. The goal of the scan is then marked as blocked, with the reason, under **Attack Surface → Exploration Lineage** and on the Dashboard. It is marked as completed once the last agent has finished.
 
 ### An autonomous goal
 
