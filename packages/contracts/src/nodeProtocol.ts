@@ -2,6 +2,9 @@ import type { BrowserFramePayload, BrowserRuntimeStatus } from "./browser.ts";
 import type { MachineCapabilities } from "./machine.ts";
 import type { AgentRole, ProviderKind } from "./session.ts";
 
+/** The control plane closes the connection of a node that sends more than this in one frame. */
+export const MAX_NODE_FRAME_BYTES = 16 * 1024 * 1024;
+
 export interface NodeHelloPayload {
   machineId?: string;
   name: string;

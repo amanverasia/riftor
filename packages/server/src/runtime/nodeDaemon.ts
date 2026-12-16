@@ -9,7 +9,7 @@ import type {
   NodeSessionStartSpec,
   NodeToControlFrame,
 } from "@riftor/contracts";
-import { trimEndMatching, omitUndefined, type NodeExtensionStatus } from "@riftor/contracts";
+import { MAX_NODE_FRAME_BYTES, trimEndMatching, omitUndefined, type NodeExtensionStatus } from "@riftor/contracts";
 import { BrowserManager, type BrowserManagerOptions } from "../browser/browserManager.ts";
 import { PiRpcClient } from "./piRpcClient.ts";
 import { buildAgentBaseEnv } from "./sessionEnv.ts";
@@ -84,6 +84,22 @@ function nodeFramePriority(frame: NodeToControlFrame): number {
     default:
       return 1;
   }
+}
+
+/**
+ * Takes the place of a frame that is too large. Otherwise the control plane would close the
+ * connection, and again after every reconnect.
+ */
+function tooLargeNotice(frame: NodeToControlFrame): NodeToControlFrame {
+  const seq = frame.seq === undefined ? {} : { seq: frame.seq };
+  const limit = `${MAX_NODE_FRAME_BYTES / 1024 / 1024} MB`;
+  if (frame.type === "node.rpc.result") {
+    return { ...seq, type: frame.type, requestId: frame.requestId, ok: false, error: `The result is larger than ${limit}` };
+  }
+  const message = `[riftor-node] A frame of type ${frame.type} was left out, because it is larger than ${limit}.`;
+  return "sessionId" in frame
+    ? { ...seq, type: "node.session.stderr", sessionId: frame.sessionId, chunk: message }
+    : { ...seq, type: "node.warning", warning: { code: "frame_too_large", message } };
 }
 
 /** How many frames were given up, because the queue was full. */
@@ -288,8 +304,10 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
 
   const transmit = (frame: NodeToControlFrame) => {
     if (ws?.readyState !== WebSocket.OPEN) return;
+    const text = JSON.stringify(frame);
+    const fits = Buffer.byteLength(text) <= MAX_NODE_FRAME_BYTES;
     try {
-      ws.send(JSON.stringify(frame));
+      ws.send(fits ? text : JSON.stringify(tooLargeNotice(frame)));
     } catch {
       return; // What matters is sent again on the next connection.
     }

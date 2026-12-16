@@ -1,9 +1,15 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import net from "node:net";
 import { join } from "node:path";
-import type { ControlToNodeFrame, MachineCapabilities, NodeToControlFrame } from "@riftor/contracts";
+import {
+  type ControlToNodeFrame,
+  MAX_NODE_FRAME_BYTES,
+  type MachineCapabilities,
+  type NodeToControlFrame,
+} from "@riftor/contracts";
 import type { ServerWebSocket } from "bun";
 import { WsHub, type ServerWsData } from "../api/wsHub.ts";
+import { BrowserManager } from "../browser/browserManager.ts";
 import { loadConfig } from "../config.ts";
 import { openDatabase } from "../db/database.ts";
 import { RiftorStores } from "../db/stores.ts";
@@ -19,6 +25,7 @@ describe("nothing gets lost if the connection of a node dies without anyone noti
   let srv: RiftorServerHandle;
   let node: NodeDaemonHandle;
   let relay: net.Server;
+  let machineId: string;
   let sessionId: string;
   /** The connections so far, and what still gets through on them. */
   let lines: Array<{ toRiftor: boolean; toNode: boolean }>;
@@ -56,7 +63,7 @@ describe("nothing gets lost if the connection of a node dies without anyone noti
       token: srv.stores.tokens.createNodeToken({ label: "kali" }).rawToken,
       name: "kali", workdir: join(dir.path, "node"), heartbeatMs: 50,
     });
-    const machineId = await node.waitConnected();
+    machineId = await node.waitConnected();
     const { capabilities } = srv.stores.getMachine(machineId)!;
     srv.stores.updateMachineProbe(machineId, "online", { ...capabilities, providers: { omp: agent.path } });
     const engagementId = srv.stores.createEngagement({
@@ -91,6 +98,17 @@ describe("nothing gets lost if the connection of a node dies without anyone noti
     process.kill(agent.of(sessionId).pid, "SIGKILL");
     await until(() => status() === "error");
     expect(srv.stores.getSession(sessionId)?.statusDetail).toBe("The agent exited with code 137");
+  });
+
+  test("a result that is too large doesn't cost the connection, or the node would send it again forever", async () => {
+    const image = (bytes: number) => ({ image: "x".repeat(bytes) });
+    const screenshot = () => srv.nodeHub.sendBrowserRpc<{ image: string }>(machineId, "screenshot");
+    using rpc = spyOn(BrowserManager.prototype, "handleRpc");
+    rpc.mockResolvedValueOnce(image(MAX_NODE_FRAME_BYTES));
+    await expect(screenshot()).rejects.toThrow("The result is larger than 16 MB");
+    rpc.mockResolvedValueOnce(image(MAX_NODE_FRAME_BYTES - 1_000));
+    expect((await screenshot()).image).toHaveLength(MAX_NODE_FRAME_BYTES - 1_000);
+    expect(lines).toHaveLength(1);
   });
 });
 
