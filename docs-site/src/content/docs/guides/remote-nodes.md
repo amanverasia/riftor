@@ -53,6 +53,8 @@ The daemon downloads the current extension bundle from the control plane, verifi
 
 Manage tokens with `riftor node token list` and `riftor node token revoke <tokenId>`.
 
+To get rid of a node, remove its machine in **Node Fleet**. This stops its sessions, revokes its join token and ends the daemon.
+
 ### Network drops
 
 Remote `omp` and `pi` sessions keep running locally on the node through brief network or Tailscale drops. When a node disconnects, Mission Control shows a `machine_offline` warning right away. If the node comes back within the grace window the warning clears. After the window (60 seconds by default) it escalates. With a [webhook](/guides/webhooks/) configured, you get a `machine.offline` alert.

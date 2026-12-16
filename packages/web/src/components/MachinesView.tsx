@@ -563,7 +563,11 @@ export function MachinesView({
         title={pendingRemove ? `Remove machine "${pendingRemove.name}"?` : "Remove machine?"}
         message={
           pendingRemove
-            ? `"${pendingRemove.name}" will be removed from Node Fleet. Sessions assigned to it lose their execution host until you enroll it again. The remote host itself is not changed.`
+            ? `Its running sessions are stopped, and can't be resumed afterwards. ${
+                pendingRemove.kind === "remote_daemon"
+                  ? "Its join token is revoked, which also ends the node. To use this machine again, generate a new token."
+                  : "Nothing else changes on the machine itself."
+              }`
             : ""
         }
         confirmLabel="Remove machine"

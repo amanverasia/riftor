@@ -197,6 +197,27 @@ test("Caido says why it isn't connected, but only to someone who set it up", asy
   }
 });
 
+test("a removed machine also disappears from other windows", async ({ page, context }) => {
+  const response = await fetch(`${server.url}/api/machines`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${server.masterToken}` },
+    body: JSON.stringify({ name: "synthetic-host", kind: "ssh", sshTarget: "nobody@host.example.test" }),
+  });
+  expect(response.status).toBe(201);
+  const other = await context.newPage();
+  await open(page, "machines");
+  await open(other, "machines");
+  const remove = (window: Page) => window.getByRole("button", { name: "Remove machine synthetic-host" });
+  await expect(remove(other)).toBeVisible();
+
+  await remove(page).click();
+  const dialog = page.getByRole("alertdialog", { name: 'Remove machine "synthetic-host"?' });
+  await expect(dialog).toContainText("Its running sessions are stopped, and can't be resumed afterwards. Nothing else changes on the machine itself.");
+  await dialog.getByRole("button", { name: "Remove machine" }).click();
+  await expect(dialog).toHaveCount(0);
+  for (const window of [page, other]) await expect(remove(window)).toHaveCount(0);
+});
+
 test("copying works without the clipboard API, as on a plain-HTTP Tailnet address", async ({ page }) => {
   const errors = watchForUnhandledErrors(page);
   await page.addInitScript(() => {

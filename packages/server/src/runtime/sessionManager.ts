@@ -2164,10 +2164,11 @@ export class SessionManager {
     return updated;
   }
 
-  stopSession(sessionId: string): AgentSession | null {
+  stopSession(sessionId: string, reason?: string): AgentSession | null {
     this.teardownRuntime(sessionId);
     const updated = this.stores.updateSessionState(sessionId, {
       status: "stopped",
+      statusDetail: reason ?? null,
       errorCategory: null,
       connectionWarning: null,
       lastActivity: "Stopped",

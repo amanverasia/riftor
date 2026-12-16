@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { AgentSession } from "@riftor/contracts";
+import type { AgentSession, ServerWsEvent } from "@riftor/contracts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
 import { installFakeAgent } from "../test/fakeAgent.ts";
 import { tempDirectory } from "../test/tempDirectory.ts";
@@ -11,6 +11,7 @@ describe("agents on a remote node", () => {
   let agent: ReturnType<typeof installFakeAgent>;
   let srv: RiftorServerHandle;
   let nodeToken: string;
+  let stoppedBecause: string | undefined;
   let node: NodeDaemonHandle;
   let machineId: string;
   let engagementId: string;
@@ -19,6 +20,9 @@ describe("agents on a remote node", () => {
   const joinNode = () =>
     startRiftorNodeDaemon({
       controlPlaneUrl: srv.url, token: nodeToken, name: "kali", workdir: join(dir.path, "node"), heartbeatMs: 100,
+      onStopped: (reason) => {
+        stoppedBecause = reason;
+      },
     });
 
   async function until(condition: () => boolean): Promise<void> {
@@ -81,6 +85,7 @@ describe("agents on a remote node", () => {
     await until(() => srv.stores.getSession(id)?.status === "idle");
 
     expect((await request("POST", `/api/sessions/${id}/stop`)).status).toBe(200);
+    expect(srv.stores.getSession(id)?.statusDetail).toBeUndefined();
     await until(() => !agent.isRunning(id));
     expect((await request("GET", `/api/engagements/${engagementId}/snapshot`, undefined, token)).status).toBe(401);
     expect(srv.stores.db.query("SELECT * FROM session_tokens").all()).toEqual([]);
@@ -113,6 +118,27 @@ describe("agents on a remote node", () => {
     useFakeAgent(machineId);
     expect((await srv.sessionManager.resumeSession(id)).status).toBe("idle");
     expect(agent.isRunning(id)).toBe(true);
+  });
+
+  test("end when their machine is removed, and its node can't come back by itself", async () => {
+    const { id } = await start(machineId, "Go");
+    const settled = await start(machineId);
+    srv.sessionManager.settleSession(settled.id);
+    await until(() => srv.stores.listApprovals("pending").length === 1);
+    const events: ServerWsEvent[] = [];
+    srv.wsHub.addListener((event) => events.push(event));
+
+    expect((await request("DELETE", `/api/machines/${machineId}`)).status).toBe(200);
+    expect(events.at(-1)).toEqual({ type: "machine.deleted", machineId });
+    expect(srv.stores.getSession(id)).toMatchObject({ status: "stopped", statusDetail: "The machine was removed" });
+    expect(srv.stores.getSession(settled.id)?.status).toBe("settled");
+    expect(srv.stores.listApprovals("pending")).toEqual([]);
+    await until(() => !agent.isRunning(id) && stoppedBecause !== undefined);
+    expect(stoppedBecause).toBe("The control plane refused this node: The machine was removed");
+
+    node = await joinNode();
+    await expect(node.waitConnected()).rejects.toThrow("refused the join token");
+    expect(srv.stores.listMachines().map(({ kind }) => kind)).toEqual(["local"]);
   });
 
   test("end at the next heartbeat if the request to stop them got lost", async () => {
