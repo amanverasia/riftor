@@ -50,19 +50,11 @@ const NON_QUEUEABLE_FRAME_TYPES: ReadonlySet<NodeToControlFrame["type"]> = new S
 ]);
 
 /**
- * Streaming deltas are superseded by the next full message snapshot, and the control plane doesn't
- * use the others, so replaying them after a reconnect only wastes the bounded buffer.
+ * Streaming deltas are superseded by the next full message snapshot, so
+ * replaying them after a reconnect only wastes the bounded buffer.
  */
-const NON_REPLAYABLE_SESSION_FRAMES: ReadonlySet<unknown> = new Set([
-  "message_start",
-  "message_update",
-  "tool_execution_update",
-  "turn_start",
-  "turn_end",
-]);
-
 function isReplayable(frame: NodeToControlFrame): boolean {
-  if (frame.type === "node.session.frame") return !NON_REPLAYABLE_SESSION_FRAMES.has(frame.frame.type);
+  if (frame.type === "node.session.frame") return frame.frame.type !== "message_update";
   return !NON_QUEUEABLE_FRAME_TYPES.has(frame.type) && frame.type !== "node.browser.frame";
 }
 
