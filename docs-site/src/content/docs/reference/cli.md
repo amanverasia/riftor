@@ -78,7 +78,7 @@ riftor update [--check] [--no-build] [--dir <path>]
 
 Updates Riftor in place, whichever way it was installed:
 
-- **Shell installer** (`install.sh`): looks up the latest release, downloads the tarball for your platform, verifies it against the release's `SHA256SUMS.txt`, checks that the new binary runs, then swaps the install directory. Your existing wrapper in `~/.local/bin` keeps working. A failed or interrupted update leaves the old install untouched.
+- **Shell installer** (`install.sh`): looks up the latest release, downloads the tarball for your platform, verifies it against the release's `SHA256SUMS.txt`, checks that the new binary runs, then swaps the install directory. If a download breaks off, it tries up to five times. Your existing wrapper in `~/.local/bin` keeps working. A failed or interrupted update leaves the old install untouched.
 - **Homebrew**: runs `brew install --formula` with the latest release's `riftor.rb`, which upgrades the installed keg. (`brew upgrade` can't see new versions of a formula installed from a URL.)
 - **Git source checkout**: verifies the branch tracks an upstream and has no uncommitted tracked changes, then fetches, fast-forwards, runs `bun install` and `bun run build`. It finds the checkout from the CLI location or the current directory.
 

@@ -11,7 +11,7 @@ Riftor ships as a standalone binary for macOS and Linux (arm64 and x64). The bin
 curl -fsSL https://riftor.dev/install.sh | sh
 ```
 
-The script detects your OS and CPU, downloads the matching release tarball, checks it against the release's `SHA256SUMS.txt`, and installs the binary, the extension bundle and the Web UI assets. A wrapper is placed in `~/.local/bin`, so make sure that directory is on your `PATH`.
+The script detects your OS and CPU, downloads the matching release tarball, checks it against the release's `SHA256SUMS.txt`, and installs the binary, the extension bundle and the Web UI assets. If a download breaks off, it tries up to five times. A wrapper is placed in `~/.local/bin`, so make sure that directory is on your `PATH`.
 
 When you run it from a terminal, the installer shows a progress bar for the download and asks which profile you want:
 

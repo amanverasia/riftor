@@ -6,6 +6,8 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- The installers and `riftor update` try up to five times if a download breaks off. They
+  used to give up right away.
 - If you abort a turn right after it has started, it's no longer reported as failed.
 
 ## [1.12.0](https://github.com/amanverasia/riftor/releases/tag/v1.12.0) — 2026-12-16
