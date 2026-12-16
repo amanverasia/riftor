@@ -21,6 +21,10 @@ updates:
       interval: weekly
     cooldown:
       default-days: 3
+    # `astro check` doesn't work with TypeScript 7 yet: https://github.com/withastro/astro/issues/17268
+    ignore:
+      - dependency-name: typescript
+        versions: [">=7"]
     groups:
       sites-minor-patch:
         update-types: [minor, patch]
