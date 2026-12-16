@@ -6,6 +6,8 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+## [1.13.0](https://github.com/amanverasia/riftor/releases/tag/v1.13.0) — 2026-12-16
+
 - Riftor can be installed with Homebrew. The old command failed, because Homebrew no
   longer installs formulas from a URL, and our formula didn't install the `riftor`
   command. See [the new commands](https://docs.riftor.dev/getting-started/install/#homebrew).
