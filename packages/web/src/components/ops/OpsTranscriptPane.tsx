@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AgentSession, AvailableModel } from "@riftor/contracts";
+import { type AgentSession, type AvailableModel, THINKING_LEVELS } from "@riftor/contracts";
 import {
   Archive,
   ArrowDown,
@@ -36,7 +36,6 @@ import { OpsToolGroupCard } from "./OpsToolGroupCard.tsx";
 import { LiveMessage, TranscriptMessage, TranscriptStatus } from "./TranscriptEntries.tsx";
 import {
   STATUS_DOT,
-  THINKING_LEVELS,
   canResumeSession,
   isLiveSession,
 } from "./types.ts";
@@ -313,7 +312,8 @@ export function OpsTranscriptPane({
                   className="rounded-lg border border-border bg-canvas px-2 py-1 font-mono text-[11px] text-ink-2"
                   title="Thinking level"
                 >
-                  {THINKING_LEVELS.map((lvl) => (
+                  {/* A level that only this agent has can be active as well. */}
+                  {[...new Set<string>([...THINKING_LEVELS, activeSession.thinkingLevel || "medium"])].map((lvl) => (
                     <option key={lvl} value={lvl}>
                       think:{lvl}
                     </option>

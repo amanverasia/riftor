@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 import { ExpectedError } from "../expectedError.ts";
 import { type AgentProcess, type AgentProcessOptions, startAgentProcess, stopAgentProcess, watchAgentProcess } from "./agentProcess.ts";
 
+export interface AgentSettings {
+  /** `provider/id` */
+  model?: string;
+  thinkingLevel?: string;
+}
+
 export type RpcResponseFrame = {
   id?: string;
   type: "response";
@@ -229,8 +235,20 @@ export class PiRpcClient {
     return Array.isArray(models) ? (models as Array<Record<string, unknown>>) : [];
   }
 
+  /** The agent can adjust what it was asked for, for example to what a model supports. */
+  async getSettings(timeoutMs?: number): Promise<AgentSettings> {
+    const state = await this.getState(timeoutMs);
+    const model = state?.model as { provider?: unknown; id?: unknown } | undefined;
+    const thinkingLevel = state?.configuredThinkingLevel ?? state?.thinkingLevel;
+    return {
+      ...(typeof model?.provider === "string" && typeof model.id === "string" ? { model: `${model.provider}/${model.id}` } : {}),
+      ...(typeof thinkingLevel === "string" ? { thinkingLevel } : {}),
+    };
+  }
+
+  /** Starts a turn, or waits for the end of the current one to do so. */
   async prompt(message: string): Promise<void> {
-    const res = await this.request({ type: "prompt", message }, 30_000);
+    const res = await this.request({ type: "prompt", message, streamingBehavior: "followUp" }, 30_000);
     if (!res.success) throw new ExpectedError(res.error || "prompt failed", 502);
   }
 
@@ -244,14 +262,16 @@ export class PiRpcClient {
     if (!res.success) throw new ExpectedError(res.error || "abort failed", 502);
   }
 
-  async setModel(provider: string, modelId: string): Promise<void> {
+  async setModel(provider: string, modelId: string): Promise<AgentSettings> {
     const res = await this.request({ type: "set_model", provider, modelId }, 10_000);
     if (!res.success) throw new ExpectedError(res.error || "set_model failed", 502);
+    return await this.getSettings();
   }
 
-  async setThinkingLevel(level: string): Promise<void> {
+  async setThinkingLevel(level: string): Promise<AgentSettings> {
     const res = await this.request({ type: "set_thinking_level", level }, 10_000);
     if (!res.success) throw new ExpectedError(res.error || "set_thinking_level failed", 502);
+    return await this.getSettings();
   }
 
   respondUiConfirm(id: string, confirmed: boolean): void {

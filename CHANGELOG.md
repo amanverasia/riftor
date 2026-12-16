@@ -42,6 +42,12 @@ history, release artifacts and checksums.
 - **Stop** now always ends an agent on a remote node. If the node was offline at that
   moment, the agent used to keep running unnoticed after the node came back. The same
   applies to settling, archiving and deleting a session.
+- Aborting a turn no longer marks the session as failed. If it was the first agent of a
+  scan, the scan stops, and an orchestrator is told that the work isn't finished.
+- A session shows the thinking level that its agent really uses. Agents adjust it to the
+  model without saying so, and it can change when you switch the model.
+- A prompt sent through the API while an agent works waits for the end of the turn. It
+  used to fail, and marked the session as failed too.
 - When an agent can't start or ends by itself, Riftor shows the reason it gave, such as
   `No default model selected`. It used to say `RPC process exited (1) before completing
   rpc_…`, and the reason was only in the transcript.
