@@ -63,16 +63,23 @@ describe("riftor start", () => {
 
   test("an error that nobody handles doesn't end it, and its text stays private", async () => {
     const fault = join(home.path, "fault.ts");
-    writeFileSync(fault, `process.on("SIGUSR2", () => {
-      setTimeout(() => { throw new RangeError("private text"); });
+    const trigger = join(home.path, "fail-now");
+    writeFileSync(fault, `const timer = setInterval(() => {
+      if (!require("fs").existsSync(${JSON.stringify(trigger)})) return;
+      clearInterval(timer);
       void Promise.reject(Object.assign(new Error("private text"), { code: "SQLITE_FULL" }));
-    });`);
+      throw new RangeError("private text");
+    }, 20);`);
     const { riftor, sessionId, api, output } = await start({ preload: ["--preload", fault] });
-    riftor.kill("SIGUSR2");
-    await until(() => output().split("unexpected_error").length > 2);
-    expect(output()).toMatch(/"during":"background work","error":"RangeError","locations":\["fault.ts:2:/);
-    expect(output()).toContain('"error":"Error","code":"SQLITE_FULL"');
-    expect(output()).not.toContain("private text");
+    const before = output().length;
+    writeFileSync(trigger, "");
+    const deadline = Date.now() + 5_000;
+    await until(() => output().split("unexpected_error").length > 2 || riftor.exitCode !== null || Date.now() > deadline);
+    const logged = output().slice(before);
+    expect(riftor.exitCode, logged).toBeNull();
+    expect(logged).toMatch(/"during":"background work","error":"RangeError","locations":\["fault.ts:5:/);
+    expect(logged).toContain('"error":"Error","code":"SQLITE_FULL"');
+    expect(logged).not.toContain("private text");
     await api("state");
     expect(agent.isRunning(sessionId)).toBe(true);
   });
