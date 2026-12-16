@@ -48,7 +48,7 @@ Keep `*.test.ts` and `*.test.js` out of `docs-site/` to avoid root test discover
   how you checked it, and any outstanding work. Use `Closes #…` only for a full fix.
 - Update the matching page in `docs-site/src/content/docs/` in the same PR as
   a CLI, API or UI change. Include a short [Unreleased](CHANGELOG.md#unreleased)
-  entry for changes people need to know about.
+  entry for changes people need to know about, under the heading that fits.
 - Review automated dependency PRs like any other change. Keep action references
   pinned to full commit SHAs with a version comment.
 

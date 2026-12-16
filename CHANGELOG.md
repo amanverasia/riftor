@@ -6,24 +6,8 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
-- Redacted reports no longer fail when an engagement has captured thousands of
-  different tokens, and a hostile response can no longer stall the server while a
-  report is created.
-- Redaction now also hides a cookie's value if it equals the cookie's name, and the
-  values of names that start with an underscore, such as `_token`.
-- Streaming agent output no longer slows down the rest of Mission Control.
-  A token now updates only the transcript or dashboard card that shows it.
-- Mission Control notices a connection that died without closing, for example
-  after sleep, and reconnects. It used to keep showing **Live**.
-- Failed saves, launches and checks now show the reason next to the control
-  instead of doing nothing. Scope and noise profile are saved together.
-- The browser mirror pauses in background tabs, no longer shows frames out of
-  order, and sends scrolling as a few requests instead of one per wheel event.
-- Copy buttons work on plain-HTTP Tailnet addresses.
-- Long transcripts and large captures load much faster. Transcripts open at the
-  newest 200 messages, with **Load earlier messages** for the rest, and receipts
-  load what they captured when you open them. Mission Control also fills in
-  transcript messages it missed while offline.
+### Changes to the API and MCP
+
 - **API and MCP change:** evidence lists, engagement snapshots and
   `evidence.created` no longer include captured requests and responses. Use
   `GET /api/engagements/<id>/evidence?ids=<id>` or the new `riftor_evidence_get`
@@ -33,29 +17,35 @@ history, release artifacts and checksums.
   is now refused with a message that names the field. Some were accepted before:
   `"approved": "false"` as text approved a request, and `"mode": "Strict"` turned
   strict scope off.
-- An engagement can be imported again if a session or finding was deleted before the
-  export. Such archives were rejected with `unknown reference`. Archives made with
-  earlier versions work too.
-- Reports work again for findings that were saved with text in place of a list.
-- A session no longer starts or resumes on the local machine when its own machine was
-  removed. It now says that the machine wasn't found.
-- **Stop** now always ends an agent on a remote node. If the node was offline at that
-  moment, the agent used to keep running unnoticed after the node came back. The same
-  applies to settling, archiving and deleting a session.
-- Riftor works better with `pi` only. Agents that were started by another agent always
-  used `omp`, even if it wasn't installed. They now use the same one as the agent that
-  starts them. On machines with only `pi`, it's also the default for new sessions.
-- Aborting a turn no longer marks the session as failed. If it was the first agent of a
-  scan, the scan stops, and an orchestrator is told that the work isn't finished.
-- A session shows the thinking level that its agent really uses. Agents adjust it to the
-  model without saying so, and it can change when you switch the model.
-- A prompt sent through the API while an agent works waits for the end of the turn. It
-  used to fail, and marked the session as failed too.
+- Failures such as an agent that isn't installed, a node that is offline or a session
+  that isn't running no longer count as server errors. They have the HTTP status `502`,
+  `503` or `409` instead of `500`.
+- API JSON and report downloads opt out of caching. Unexpected HTTP 500 errors
+  return a request ID instead of private exception text.
+
+### Agents and sessions
+
 - When an agent can't start or ends by itself, Riftor shows the reason it gave, such as
   `No default model selected`. It used to say `RPC process exited (1) before completing
   rpc_…`, and the reason was only in the transcript.
-- `acp` is no longer offered for sessions on remote nodes, where it could never start.
-  `omp` and `pi` work there.
+- **Stop** also ends the commands that the agent is running. Some used to go on without
+  anyone seeing it, such as a scan in the background. Quitting Riftor with Ctrl+C left
+  them running as well. Closing its terminal now works the same way as Ctrl+C.
+- Aborting a turn no longer marks the session as failed. If it was the first agent of a
+  scan, the scan stops, and an orchestrator is told that the work isn't finished.
+- Aborting a turn also ends a recon scan when you use `pi`.
+- A prompt sent through the API while an agent works waits for the end of the turn. It
+  used to fail, and marked the session as failed too.
+- A session shows the thinking level that its agent really uses. Agents adjust it to the
+  model without saying so, and it can change when you switch the model.
+- Riftor works better with `pi` only. Agents that were started by another agent always
+  used `omp`, even if it wasn't installed. They now use the same one as the agent that
+  starts them. On machines with only `pi`, it's also the default for new sessions.
+- A session no longer starts or resumes on the local machine when its own machine was
+  removed. It now says that the machine wasn't found.
+
+### Scans and their results
+
 - Agents get reliable results from `riftor_recon`. A batch used to show the results of
   its scans under the wrong headings. Errors were hidden or reported as a missing
   program, and a scan that was cut off after 3 minutes looked complete. Agents can now
@@ -63,33 +53,25 @@ history, release artifacts and checksums.
   `httpx` on Kali.
 - The methodology checklist only marks automatic checks as done if they worked. A port
   scan used to count even if `nmap` had failed, was missing or had been cut off.
-- Aborting a turn also ends a recon scan when you use `pi`.
+- The goal of a scan is marked as completed once its last agent has finished, and as
+  blocked if one fails or is stopped. It used to stay in progress forever.
+- When an agent can't start, its goal is marked as blocked with the reason. It
+  used to stay in progress.
+- The Dashboard shows the goal that is being worked on, and why a goal is blocked. It
+  used to show the first one forever, even if that never started.
+
+### Remote nodes and SSH machines
+
 - Sessions on machines added with `riftor machines add --ssh` work. They never started
   before, and failed with `mkdir: missing operand`. They also use the keys in your
   `ssh-agent` and the model you chose, and keep tokens and API keys out of the process
   list. When you stop one or the connection is lost, the agent ends with its commands.
-- **Stop** also ends the commands that the agent is running. Some used to go on without
-  anyone seeing it, such as a scan in the background. Quitting Riftor with Ctrl+C left
-  them running as well. Closing its terminal now works the same way as Ctrl+C.
-- An approval is closed when its session is stopped, settled, archived or deleted, or
-  when its agent crashes. It used to stay open, asking for a decision that nobody was
-  waiting for. Aborting a turn now also releases an agent that waits for one.
-- A new engagement with the same name as a deleted one no longer works in its folder,
-  where its agents could read the old reports. The dialog for deleting an engagement now
-  says that its files stay on disk, and where.
-- The goal of a scan is marked as completed once its last agent has finished, and as
-  blocked if one fails or is stopped. It used to stay in progress forever.
+- **Stop** now always ends an agent on a remote node. If the node was offline at that
+  moment, the agent used to keep running unnoticed after the node came back. The same
+  applies to settling, archiving and deleting a session.
 - Agents on remote nodes survive a normal restart of the control plane, including
   their approvals and tools. Their sessions used to be marked as stopped, while the
   agents kept running without anyone being able to see or control them.
-- An approval can't hide a part of its command anymore. Control characters could erase
-  it in a terminal, and others could reverse the order in which it is shown. Both now
-  appear as codes such as `\u001b`. The same protects everything else the CLI prints,
-  so a response from a target can no longer fill your clipboard.
-- The Dashboard shows the goal that is being worked on, and why a goal is blocked. It
-  used to show the first one forever, even if that never started.
-- Mission Control says why Caido isn't connected, for example because it refused the
-  token or another program answers at that address. It only said **Disconnected**.
 - If an agent can't start on a remote node, the reason appears immediately. It used
   to take 20 seconds, and then the node looked offline.
 - `riftor node join` says why it can't connect, for example because of a refused
@@ -98,65 +80,109 @@ history, release artifacts and checksums.
 - Two nodes with the same join token no longer take the connection from each other
   every second: the newer one keeps it. A node that reconnects is no longer shown as
   offline until its next heartbeat.
-- Failures such as an agent that isn't installed, a node that is offline or a session
-  that isn't running no longer count as server errors. They have the HTTP status `502`,
-  `503` or `409` instead of `500`.
+- `acp` is no longer offered for sessions on remote nodes, where it could never start.
+  `omp` and `pi` work there.
+
+### Approvals and privacy
+
+- An approval can't hide a part of its command anymore. Control characters could erase
+  it in a terminal, and others could reverse the order in which it is shown. Both now
+  appear as codes such as `\u001b`. The same protects everything else the CLI prints,
+  so a response from a target can no longer fill your clipboard.
+- An approval is closed when its session is stopped, settled, archived or deleted, or
+  when its agent crashes. It used to stay open, asking for a decision that nobody was
+  waiting for. Aborting a turn now also releases an agent that waits for one.
 - A pending approval no longer drops out of Mission Control after 100 newer ones.
+- Evidence that agents read back is marked as untrusted target output.
+- A cURL command made from captured traffic can no longer run part of that
+  traffic in your shell.
+- Redaction now also hides a cookie's value if it equals the cookie's name, and the
+  values of names that start with an underscore, such as `_token`.
+- Mission Control removes rejected tokens and hides private views after sign-out
+  or a change of identity in another tab. Connection failures no longer retry
+  indefinitely after a rejected sign-in.
+- Security and privacy issues can be [reported privately](SECURITY.md).
+- The configuration error message now explains that replacing the master token
+  does not revoke separately issued access tokens.
+
+### Engagements, evidence and reports
+
+- A new engagement with the same name as a deleted one no longer works in its folder,
+  where its agents could read the old reports. The dialog for deleting an engagement now
+  says that its files stay on disk, and where.
+- An engagement can be imported again if a session or finding was deleted before the
+  export. Such archives were rejected with `unknown reference`. Archives made with
+  earlier versions work too.
+- Reports work again for findings that were saved with text in place of a list.
+- Redacted reports no longer fail when an engagement has captured thousands of
+  different tokens, and a hostile response can no longer stall the server while a
+  report is created.
 - Saving evidence or a large batch of assets no longer fails now and then in big
   databases. Two ids could be the same, so new ones are four digits longer.
+- The Caido integration works with Caido 0.56 and later, which rejected Riftor's
+  request list. Captured requests and responses are saved as text instead of
+  base64, so they are readable and redaction can find the secrets in them.
+- Mission Control says why Caido isn't connected, for example because it refused the
+  token or another program answers at that address. It only said **Disconnected**.
+
+### Mission Control
+
+- Streaming agent output no longer slows down the rest of Mission Control.
+  A token now updates only the transcript or dashboard card that shows it.
+- Long transcripts and large captures load much faster. Transcripts open at the
+  newest 200 messages, with **Load earlier messages** for the rest, and receipts
+  load what they captured when you open them. Mission Control also fills in
+  transcript messages it missed while offline.
+- Mission Control notices a connection that died without closing, for example
+  after sleep, and reconnects. It used to keep showing **Live**.
 - Mission Control no longer misses updates after its connection stalled, for
   example on a phone in the background. It reconnects and loads the current
   state. Live updates and the extension sent to nodes are compressed.
-- Evidence that agents read back is marked as untrusted target output.
-- Mission Control keeps the usage notice in sync with opt-outs, distinguishes
-  unavailable settings from a confirmed opt-out and lets you retry failed previews.
+- Failed saves, launches and checks now show the reason next to the control
+  instead of doing nothing. Scope and noise profile are saved together.
+- The browser mirror pauses in background tabs, no longer shows frames out of
+  order, and sends scrolling as a few requests instead of one per wheel event.
+- Copy buttons work on plain-HTTP Tailnet addresses.
+- Mission Control keeps keyboard focus in the top dialog, labels the engagement
+  selector and announces transcript updates to screen readers. `Tab`, `Shift+Tab`
+  and `Escape` now leave the browser viewport.
 - Screen readers can identify the selected appearance. The sidebar theme button
   now follows OS changes, and mobile visitors can change themes on the docs
   homepage and 404 page. The website menu closes when keyboard focus leaves it,
   and the website now syncs theme changes across open tabs.
-- Mission Control keeps keyboard focus in the top dialog, labels the engagement
-  selector and announces transcript updates to screen readers. `Tab`, `Shift+Tab`
-  and `Escape` now leave the browser viewport.
-- The Caido integration works with Caido 0.56 and later, which rejected Riftor's
-  request list. Captured requests and responses are saved as text instead of
-  base64, so they are readable and redaction can find the secrets in them.
-- A cURL command made from captured traffic can no longer run part of that
-  traffic in your shell.
-- When an agent can't start, its goal is marked as blocked with the reason. It
-  used to stay in progress.
-- Mission Control removes rejected tokens and hides private views after sign-out
-  or a change of identity in another tab. Connection failures no longer retry
-  indefinitely after a rejected sign-in.
-- API JSON and report downloads opt out of caching. Unexpected HTTP 500 errors
-  return a request ID instead of private exception text.
+- Mission Control keeps the usage notice in sync with opt-outs, distinguishes
+  unavailable settings from a confirmed opt-out and lets you retry failed previews.
+
+### Command line, monitoring and documentation
+
+- The CLI starts about three times as fast. Over the network, Mission Control and
+  API responses are compressed, and browsers keep files that an update didn't
+  change. The extension sent to remote nodes is a third smaller.
 - `GET /api/health` now checks the database and reports uptime. The new
   `GET /api/metrics` counts requests, sessions and connections, and
   `riftor start --log-requests` logs each request without private details. See
   [Monitoring and logs](https://docs.riftor.dev/guides/monitoring/).
 - In release binaries, the log entry for an HTTP 500 says where it failed. The
   locations used to be empty.
-- The CLI starts about three times as fast. Over the network, Mission Control and
-  API responses are compressed, and browsers keep files that an update didn't
-  change. The extension sent to remote nodes is a third smaller.
-- The public sites serve fonts locally and improve keyboard navigation,
-  contrast and theme selection. The docs theme can follow the system again.
-- The docs clarify telemetry opt-out, token lifetimes and which reports show
-  evidence integrity. Pages now show the date of the last committed edit.
+- The CLI help no longer suggests that access and node tokens expire by default.
 - New guides explain how to [manage engagements and sessions](https://docs.riftor.dev/guides/engagements-and-sessions/)
   and [find the cause of common problems](https://docs.riftor.dev/guides/troubleshooting/).
   A new reference lists the [tools agents can use](https://docs.riftor.dev/reference/agent-tools/).
-- The CLI help no longer suggests that access and node tokens expire by default.
-- Security and privacy issues can be [reported privately](SECURITY.md).
-- The configuration error message now explains that replacing the master token
-  does not revoke separately issued access tokens.
+- The docs clarify telemetry opt-out, token lifetimes and which reports show
+  evidence integrity. Pages now show the date of the last committed edit.
+- The public sites serve fonts locally and improve keyboard navigation,
+  contrast and theme selection. The docs theme can follow the system again.
+
+### Development
+
+- `bun run test` isolates test files and cleans up temporary files after the run.
+  CI now runs the suite on macOS as well as Linux.
 - The workspace typecheck includes repository scripts and Playwright tests, and
   every project checks exact optional properties.
   The site workflows check Astro pages before building.
 - `bun install` in this repository always uses npm itself. A mirror from someone's
   own settings could end up in `bun.lock`, and from there in CI and release builds.
   New dependency versions are only picked once they are three days old.
-- `bun run test` isolates test files and cleans up temporary files after the run.
-  CI now runs the suite on macOS as well as Linux.
 
 ## [1.11.0](https://github.com/amanverasia/riftor/releases/tag/v1.11.0) — 2026-12-09
 
