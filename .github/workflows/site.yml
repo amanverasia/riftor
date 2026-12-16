@@ -58,7 +58,8 @@ jobs:
         run: cmp ../install.sh dist/install.sh
 
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps --only-shell chromium
+        # Not --with-deps: the runner has all libraries, and slow or broken package mirrors stopped this step.
+        run: npx playwright install --only-shell chromium
 
       - name: Check mobile navigation and theme changes
         run: npm run test:browser
