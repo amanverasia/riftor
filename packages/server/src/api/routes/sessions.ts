@@ -1,4 +1,4 @@
-import { AGENT_ROLES, PROVIDER_KINDS } from "@riftor/contracts";
+import { AGENT_ROLES, ALL_THINKING_LEVELS, PROVIDER_KINDS } from "@riftor/contracts";
 import { resolveScopedWorkdir } from "../../security/scopedWorkdir.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
 import { errJson, json, parseMessagePage } from "../http.ts";
@@ -22,7 +22,7 @@ export async function sessionRoutes(ctx: RouteContext): Promise<Response | null>
       role: oneOf(AGENT_ROLES),
       title: text,
       model: text,
-      thinkingLevel: text,
+      thinkingLevel: oneOf(ALL_THINKING_LEVELS),
       workdir: text,
       parentSessionId: text,
       initialPrompt: text,
@@ -81,7 +81,8 @@ export async function sessionRoutes(ctx: RouteContext): Promise<Response | null>
       return json({ session: updated });
     }
     if (sub === "thinking" && method === "POST") {
-      const body = await readBody(req, { level: requiredText });
+      const body = await readBody(req, { level: oneOf(ALL_THINKING_LEVELS) });
+      if (!body.level) return errJson("level is required");
       const updated = await sessionManager.setSessionThinkingLevel(sId, body.level);
       return json({ session: updated });
     }

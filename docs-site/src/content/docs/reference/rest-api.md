@@ -133,12 +133,12 @@ Viewers see secrets as numbered placeholders such as `[REDACTED_BEARER_1]`. The 
 | `GET /api/sessions` | Returns `sessions`. `engagementId` limits them to one engagement. |
 | `POST /api/sessions` | Needs `engagementId`. Also `machineId`, `provider` (`omp`, `pi`, `acp`), `role` (`operator`, `recon`, `tester`, `analyst`, `planner`, `orchestrator`, `red_teamer`, `report_maker`), `title`, `model`, `thinkingLevel`, `workdir`, `parentSessionId`, `initialPrompt`. |
 | `GET /api/sessions/<id>/messages` | A page of the [transcript](#paging-through-a-transcript). |
-| `POST /api/sessions/<id>/prompt` | `message`. With `steer: true` it reaches an agent in the middle of a turn. |
+| `POST /api/sessions/<id>/prompt` | `message`. If the agent is working, the message waits for the end of the turn. With `steer: true` it reaches the agent in the middle of it. |
 | `POST /api/sessions/<id>/abort` | Ends the current turn. |
 | `POST /api/sessions/<id>/stop`, `/resume` | Ends the agent process, or starts it again. |
 | `POST /api/sessions/<id>/settle`, `/archive` | Optional `summary` or `reason`. |
 | `GET /api/sessions/<id>/models` | Models the session can switch to. |
-| `POST /api/sessions/<id>/model`, `/thinking` | `provider` and `modelId`, or `level`. |
+| `POST /api/sessions/<id>/model`, `/thinking` | `provider` and `modelId`, or `level`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, and for `omp` also `auto` and `persistent`. The returned `session` shows what the agent really uses, because it adjusts the level to the model. |
 | `POST /api/sessions/<id>/reparent` | `parentSessionId`, or `null` for none. |
 | `DELETE /api/sessions/<id>` | Stops the session and deletes its transcript. |
 | `POST /api/engagements/<id>/scans` | `scanType` (`quick`, `baseline`, `full`), `target`, `customInstructions`. With `autonomous: true` and a `goal`, starts a planner instead. Also `machineId`, `provider`, `model`. |

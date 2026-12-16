@@ -18,7 +18,7 @@ import type { ServerWsData, WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { ExpectedError } from "../expectedError.ts";
-import type { RpcUiRequestFrame } from "./piRpcClient.ts";
+import type { AgentSettings, RpcUiRequestFrame } from "./piRpcClient.ts";
 
 export interface NodeHubOptions {
   /**
@@ -86,6 +86,15 @@ function parseHelloPayload(payload: unknown): ParsedHello | null {
     name: p.name as string | undefined,
     capabilities: p.capabilities as MachineCapabilities,
     activeSessionIds,
+  };
+}
+
+/** Takes only what it knows, because a node can send anything. Older ones send nothing. */
+function readSettings(data: unknown): AgentSettings {
+  const { model, thinkingLevel } = (data ?? {}) as Record<string, unknown>;
+  return {
+    ...(typeof model === "string" ? { model } : {}),
+    ...(typeof thinkingLevel === "string" ? { thinkingLevel } : {}),
   };
 }
 
@@ -575,8 +584,8 @@ export class NodeHub {
   async startRemoteSession(
     machineId: string,
     spec: Loose<NodeSessionStartSpec>,
-  ): Promise<{ model?: string; thinkingLevel?: string }> {
-    return await this.requestToNode<{ model?: string; thinkingLevel?: string }>(
+  ): Promise<AgentSettings> {
+    return await this.requestToNode<AgentSettings>(
       machineId,
       (requestId) => ({ type: "ctrl.session.start", requestId, spec: omitUndefined<NodeSessionStartSpec>(spec) }),
       20_000,
@@ -591,20 +600,20 @@ export class NodeHub {
     );
   }
 
-  async setRemoteModel(machineId: string, sessionId: string, provider: string, modelId: string): Promise<void> {
-    await this.requestToNode(
+  async setRemoteModel(machineId: string, sessionId: string, provider: string, modelId: string): Promise<AgentSettings> {
+    return readSettings(await this.requestToNode(
       machineId,
       (requestId) => ({ type: "ctrl.session.set_model", requestId, sessionId, provider, modelId }),
       12_000,
-    );
+    ));
   }
 
-  async setRemoteThinking(machineId: string, sessionId: string, level: string): Promise<void> {
-    await this.requestToNode(
+  async setRemoteThinking(machineId: string, sessionId: string, level: string): Promise<AgentSettings> {
+    return readSettings(await this.requestToNode(
       machineId,
       (requestId) => ({ type: "ctrl.session.set_thinking", requestId, sessionId, level }),
       12_000,
-    );
+    ));
   }
 
   async abortRemoteSession(machineId: string, sessionId: string): Promise<void> {

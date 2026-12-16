@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type {
-  AgentRole,
-  AgentSession,
-  AvailableModel,
-  Engagement,
-  Machine,
-  ProviderKind,
+import {
+  type AgentRole,
+  type AgentSession,
+  type AvailableModel,
+  type Engagement,
+  type Machine,
+  type ProviderKind,
+  THINKING_LEVELS,
 } from "@riftor/contracts";
 import { Sparkles } from "lucide-react";
 import { apiFetch } from "../../api.ts";
@@ -13,7 +14,7 @@ import { useAsyncAction } from "../../lib/asyncAction.ts";
 import { ActionError } from "../ActionError.tsx";
 import { Modal } from "../Modal.tsx";
 import { ProviderOptions } from "../ProviderOptions.tsx";
-import { THINKING_LEVELS, type ScanType } from "./types.ts";
+import type { ScanType } from "./types.ts";
 
 interface OpsModalsProps {
   engagement: Engagement;

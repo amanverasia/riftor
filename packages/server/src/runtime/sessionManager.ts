@@ -33,7 +33,7 @@ import { approvalAlreadyResolved, ApprovalDeliveryError } from "./approvalErrors
 import { classifySessionError } from "./errorClassifier.ts";
 import { ModelCatalog } from "./modelCatalog.ts";
 import type { NodeHub, NodeSessionReconciliation } from "./nodeHub.ts";
-import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
+import { type AgentSettings, PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
 import { buildSessionBaseEnv } from "./sessionEnv.ts";
 import { prepareLaunch } from "./sessionLaunch.ts";
 import { parseSessionStats } from "./sessionStats.ts";
@@ -66,6 +66,9 @@ export interface SessionTurnResult {
   error?: string;
 }
 
+/** How a turn ended. An aborted one didn't fail, but its work isn't finished either. */
+type TurnEnd = "completed" | "aborted" | { error: string };
+
 interface LiveRuntime {
   kind: "pi_rpc" | "acp" | "remote_node";
   machineId?: string;
@@ -73,6 +76,8 @@ interface LiveRuntime {
   acpClient?: AcpClient;
   stopped?: boolean;
   lastTurnError: string | null;
+  /** The user has aborted the current turn. */
+  aborting?: boolean;
   completedTurns: number;
   lastCompletedResult: SessionTurnResult | null;
   idleListeners: Array<(res: SessionTurnResult) => void>;
@@ -744,21 +749,12 @@ export class SessionManager {
       piClient.start();
       this.runtimes.set(session.id, piRt);
       this.retiredRuntimeSessions.delete(session.id);
-      const state = await piClient.getState(12_000);
-      const modelObj = state?.model as Record<string, unknown> | undefined;
-      const modelName =
-        modelObj && typeof modelObj.provider === "string" && typeof modelObj.id === "string"
-          ? `${modelObj.provider}/${modelObj.id}`
-          : session.model;
-      const thinkingLevel =
-        typeof state?.thinkingLevel === "string" ? state.thinkingLevel : session.thinkingLevel;
-
+      const settings = await piClient.getSettings(12_000);
       const ready = this.stores.updateSessionState(session.id, {
         status: "idle",
         statusDetail: null,
         errorCategory: null,
-        ...(modelName ? { model: modelName } : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...settings,
       })!;
       this.wsHub.broadcast({ type: "session.updated", session: ready });
     } catch (err) {
@@ -818,6 +814,7 @@ export class SessionManager {
     if (type === "agent_start") {
       if (!rt || rt.stopped) return;
       rt.lastTurnError = null;
+      rt.aborting = false;
       rt.turnStartSeq = Number(
         (
           this.stores.db
@@ -837,8 +834,11 @@ export class SessionManager {
     }
 
     if (type === "agent_end") {
-      const turnError = rt?.lastTurnError ?? null;
-      if (rt) rt.lastTurnError = null;
+      const end: TurnEnd = rt?.aborting ? "aborted" : rt?.lastTurnError ? { error: rt.lastTurnError } : "completed";
+      if (rt) {
+        rt.lastTurnError = null;
+        rt.aborting = false;
+      }
       const afterSeq = rt?.turnStartSeq ?? 0;
       if (rt) rt.turnStartSeq = undefined;
 
@@ -850,7 +850,7 @@ export class SessionManager {
       const latestAssistant = candidateRows.find((m) => !isMeaninglessAssistantFiller(m.content));
       const latestText = latestAssistant?.content?.trim() ?? "";
 
-      this.finishTurn(sessionId, rt, turnError, latestText);
+      this.finishTurn(sessionId, rt, end, latestText);
 
       if (rt?.piClient) {
         void rt.piClient
@@ -892,7 +892,9 @@ export class SessionManager {
       const errorStatus = msgObj.errorStatus !== undefined ? String(msgObj.errorStatus) : undefined;
       const extracted = extractTextFromAgentMessage(msgObj);
 
-      if (stopReason === "error" || errorMessage) {
+      if (stopReason === "aborted" && rt) rt.aborting = true;
+      // Depending on the agent and the moment, an aborted turn is reported as an error as well.
+      if (!rt?.aborting && (stopReason === "error" || errorMessage)) {
         const modelTag = [msgObj.provider, msgObj.model].filter(Boolean).join("/");
         const detail = errorMessage || (errorStatus ? `HTTP ${errorStatus}` : "Provider turn failed");
         const content = modelTag ? `Provider error (${modelTag}): ${detail}` : `Provider error: ${detail}`;
@@ -958,31 +960,32 @@ export class SessionManager {
   private finishTurn(
     sessionId: string,
     rt: LiveRuntime | undefined,
-    turnError: string | null,
+    end: TurnEnd,
     latestText: string,
-    activity?: string,
   ): void {
     const current = this.stores.getSession(sessionId);
     // A late turn completion from a runtime that was already stopped or from a
     // settled/archived session must not resurrect it or re-notify its parent.
     if (!current || isTerminalSessionStatus(current.status)) return;
 
+    const turnError = typeof end === "object" ? end.error : null;
     const summary = latestText.trim() ? latestText.replace(/\s+/g, " ").slice(0, 260) : undefined;
     const updated = this.stores.updateSessionState(sessionId, {
       status: turnError ? "error" : "idle",
       statusDetail: turnError,
       errorCategory: turnError ? classifySessionError(turnError) : null,
       ...(summary ? { summary } : {}),
-      lastActivity: activity ?? (turnError ? "Turn failed" : "Turn completed"),
+      lastActivity: turnError ? "Turn failed" : `Turn ${end}`,
     });
     if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
 
     if (updated?.parentSessionId && !rt?.stopped) {
-      this.notifyParentOfChildCompletion(updated, latestText, turnError);
+      this.notifyParentOfChildCompletion(updated, latestText, end);
     }
 
     if (rt) {
-      const result: SessionTurnResult = turnError ? { ok: false, error: turnError } : { ok: true };
+      const result: SessionTurnResult =
+        end === "completed" ? { ok: true } : { ok: false, error: turnError ?? "the turn was aborted" };
       rt.completedTurns += 1;
       rt.lastCompletedResult = result;
       const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
@@ -1157,6 +1160,7 @@ export class SessionManager {
     const client = rt.acpClient;
     if (!client) throw new Error("Missing ACP client");
     const turn = client.startPrompt(message);
+    rt.aborting = false;
     rt.acpTurnActive = true;
     rt.acpTurnText = "";
     void turn.done
@@ -1194,19 +1198,21 @@ export class SessionManager {
     }
 
     if (stopReason === "refusal") {
-      this.finishTurn(sessionId, rt, "ACP agent refused the turn", text);
-    } else if (stopReason === "cancelled") {
-      this.finishTurn(sessionId, rt, null, text, "Turn cancelled");
+      this.finishTurn(sessionId, rt, { error: "ACP agent refused the turn" }, text);
     } else {
-      this.finishTurn(sessionId, rt, null, text);
+      this.finishTurn(sessionId, rt, stopReason === "cancelled" ? "aborted" : "completed", text);
     }
   }
 
   private failAcpTurn(sessionId: string, rt: LiveRuntime, err: unknown): void {
     rt.acpTurnText = "";
+    if (rt.aborting) {
+      this.finishTurn(sessionId, rt, "aborted", "");
+      return;
+    }
     const errMsg = err instanceof Error ? err.message : String(err);
     this.recordDiagnostic(sessionId, errMsg, true);
-    this.finishTurn(sessionId, rt, errMsg, "");
+    this.finishTurn(sessionId, rt, { error: errMsg }, "");
   }
 
   private drainAcpQueue(sessionId: string, rt: LiveRuntime): void {
@@ -1736,7 +1742,7 @@ export class SessionManager {
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         this.recordDiagnostic(sessionId, errMsg, true);
-        this.finishTurn(sessionId, rt, errMsg, "");
+        this.finishTurn(sessionId, rt, { error: errMsg }, "");
         throw err;
       }
       return { dispatched: true };
@@ -1787,23 +1793,24 @@ export class SessionManager {
     if (!session) throw notFound("Session", sessionId);
     if (!rt) throw new ExpectedError(`Session ${sessionId} is not running — click Resume first, or choose the model when you create a session`, 409);
 
+    let settings: AgentSettings;
     if (rt.kind === "remote_node") {
       if (!rt.machineId || !this.nodeHub) throw new ExpectedError("Remote node offline", 503);
-      await this.nodeHub.setRemoteModel(rt.machineId, sessionId, provider, modelId);
+      settings = await this.nodeHub.setRemoteModel(rt.machineId, sessionId, provider, modelId);
     } else if (rt.piClient) {
-      await rt.piClient.setModel(provider, modelId);
+      settings = await rt.piClient.setModel(provider, modelId);
     } else {
       throw new ExpectedError(`Session ${sessionId} does not support live model switching`, 409);
     }
-    const fullModel = `${provider}/${modelId}`;
     const updated = this.stores.updateSessionState(sessionId, {
-      model: fullModel,
+      model: `${provider}/${modelId}`,
+      ...settings,
       statusDetail: null,
       errorCategory: null,
       ...(session.status === "error" ? { status: "idle" } : {}),
     })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
-    this.recordDiagnostic(sessionId, `Switched model to ${fullModel}`);
+    this.recordDiagnostic(sessionId, `Switched model to ${updated.model}`);
     return updated;
   }
 
@@ -1813,23 +1820,25 @@ export class SessionManager {
     if (!session) throw notFound("Session", sessionId);
     if (!rt) throw new ExpectedError(`Session ${sessionId} is not running — click Resume first`, 409);
 
+    let settings: AgentSettings;
     if (rt.kind === "remote_node") {
       if (!rt.machineId || !this.nodeHub) throw new ExpectedError("Remote node offline", 503);
-      await this.nodeHub.setRemoteThinking(rt.machineId, sessionId, level);
+      settings = await this.nodeHub.setRemoteThinking(rt.machineId, sessionId, level);
     } else if (rt.piClient) {
-      await rt.piClient.setThinkingLevel(level);
+      settings = await rt.piClient.setThinkingLevel(level);
     } else {
       throw new ExpectedError(`Session ${sessionId} does not support live thinking changes`, 409);
     }
-    const updated = this.stores.updateSessionState(sessionId, { thinkingLevel: level })!;
+    const updated = this.stores.updateSessionState(sessionId, { thinkingLevel: level, ...settings })!;
     this.wsHub.broadcast({ type: "session.updated", session: updated });
-    this.recordDiagnostic(sessionId, `Switched thinking level to ${level}`);
+    this.recordDiagnostic(sessionId, `Switched thinking level to ${updated.thinkingLevel}`);
     return updated;
   }
 
   async abortSession(sessionId: string): Promise<void> {
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
+    rt.aborting = true;
     this.dismissAgentRequests(sessionId, rt);
     if (rt.kind === "acp") rt.acpClient?.cancel();
     else if (rt.kind === "pi_rpc") await rt.piClient?.abort();
@@ -1885,22 +1894,24 @@ export class SessionManager {
   private notifyParentOfChildCompletion(
     child: AgentSession,
     latestText: string,
-    turnError: string | null,
+    end: TurnEnd,
   ): void {
     if (!child.parentSessionId || child.parentSessionId === child.id) return;
-    if (!latestText.trim() && !turnError) return;
+    if (!latestText.trim() && end === "completed") return;
 
     const parent = this.stores.getSession(child.parentSessionId);
     if (!parent || parent.status === "settled" || parent.status === "archived") return;
 
+    const turnError = typeof end === "object" ? end.error : null;
+    const aborted = end === "aborted" ? "An operator aborted this turn, so its work isn't finished." : "";
     const rawDetail = (turnError || latestText).trim();
     this.emitOrchestrationEvent({
       engagementId: child.engagementId,
       kind: "report_up",
       fromSessionId: child.id,
       toSessionId: parent.id,
-      label: turnError ? "Reported error" : "Reported output",
-      detail: rawDetail.replace(/\s+/g, " ").slice(0, 220),
+      label: turnError ? "Reported error" : aborted ? "Turn aborted" : "Reported output",
+      detail: (aborted || rawDetail).replace(/\s+/g, " ").slice(0, 220),
     });
 
     const childUpd = this.stores.updateSessionState(child.id, {
@@ -1916,7 +1927,8 @@ export class SessionManager {
     const excerpt = rawDetail.slice(0, 1600);
     const reportText = [
       `[SUBAGENT REPORT] ${child.title} (${child.id}) [${child.role}] on ${child.machineId} -> ${child.status}`,
-      turnError ? `Error: ${turnError}` : `Output summary:\n${excerpt}`,
+      ...(aborted ? [aborted] : []),
+      turnError ? `Error: ${turnError}` : `Output summary:\n${excerpt || "(none)"}`,
       "",
       `Next actions via riftor_sessions:`,
       `- Inspect full log: action="read", sessionId="${child.id}"`,

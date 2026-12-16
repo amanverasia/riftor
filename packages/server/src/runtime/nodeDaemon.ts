@@ -485,8 +485,8 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         return;
       }
       try {
-        await entry.client.setModel(frame.provider, frame.modelId);
-        sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true });
+        const data = await entry.client.setModel(frame.provider, frame.modelId);
+        sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true, data });
       } catch (err) {
         sendNodeFrame({
           type: "node.rpc.result",
@@ -510,8 +510,8 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
         return;
       }
       try {
-        await entry.client.setThinkingLevel(frame.level);
-        sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true });
+        const data = await entry.client.setThinkingLevel(frame.level);
+        sendNodeFrame({ type: "node.rpc.result", requestId: frame.requestId, ok: true, data });
       } catch (err) {
         sendNodeFrame({
           type: "node.rpc.result",
@@ -707,20 +707,13 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
 
     try {
       client.start();
-      const state = await client.getState(12_000);
-      const modelObj = state?.model as Record<string, unknown> | undefined;
-      const modelName =
-        modelObj && typeof modelObj.provider === "string" && typeof modelObj.id === "string"
-          ? `${modelObj.provider}/${modelObj.id}`
-          : spec.model;
-      const thinkingLevel = typeof state?.thinkingLevel === "string" ? state.thinkingLevel : spec.thinkingLevel;
-
+      const { model = spec.model, thinkingLevel = spec.thinkingLevel } = await client.getSettings(12_000);
       sendNodeFrame({
         type: "node.session.started",
         requestId,
         sessionId: spec.sessionId,
         ok: true,
-        ...(modelName ? { model: modelName } : {}),
+        ...(model ? { model } : {}),
         ...(thinkingLevel ? { thinkingLevel } : {}),
       });
     } catch (err) {

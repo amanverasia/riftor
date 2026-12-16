@@ -36,8 +36,6 @@ export const STATUS_DOT: Record<AgentSession["status"], string> = {
   error: "bg-danger",
 };
 
-export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
 export function isLiveSession(session: AgentSession | null): boolean {
   return Boolean(
     session &&
