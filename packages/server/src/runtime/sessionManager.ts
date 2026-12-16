@@ -430,6 +430,9 @@ export class SessionManager {
     // Never use another machine instead: the agent's traffic would come from the wrong host.
     if (machineId && !chosen) throw notFound("Machine", machineId);
     if (!chosen) throw new ExpectedError("No machine registered", 409);
+    if (provider === "acp" && chosen.kind === "remote_daemon") {
+      throw new ExpectedError("ACP sessions don't run on remote nodes. Choose omp or pi instead.", 400);
+    }
 
     const providers = chosen.capabilities.providers;
     const binary =
