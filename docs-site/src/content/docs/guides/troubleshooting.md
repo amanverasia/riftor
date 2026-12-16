@@ -39,7 +39,9 @@ riftor machines probe <machineId> --refresh
 | `Executable not found in $PATH`, `no such file or directory` | The agent isn't installed on that machine, or the user who runs Riftor there can't find it. Install it, or correct the `PATH`, then probe again. |
 | `Remote node "…" is offline` | The control plane has no connection to that machine. See [A node doesn't connect](#a-node-doesnt-connect). |
 | `Machine not found` | The machine was removed, so its sessions can't continue. Start a new session on another machine. |
-| `… has no working model credentials` | The agent is installed but not signed in. Run `omp` or `pi` on that machine and use `/login`, or set a provider API key where the agent runs. |
+| `Host key verification failed`, `Permission denied (publickey)` | Riftor starts `ssh`, but can't answer its questions. Connect to the machine once by hand to confirm its host key, and load a key that has a passphrase into your `ssh-agent`. |
+| `The agent exited with code …` | The text after it comes from the agent and usually says why. If there is none, start `omp` or `pi` on that machine by hand to see what happens. |
+| `No default model selected`, `… has no working model credentials` | The agent is installed but not signed in. Run `omp` or `pi` on that machine and use `/login`, or set a provider API key where the agent runs. |
 | `… credentials have expired`, `Provider authentication failed` | Sign in again in the same way, probe with `--refresh`, then select **Resume** in the session. |
 | `Engagement budget exceeded` | The session waits for your decision. See [Budgets](/guides/budgets/). |
 | `scope_unavailable` | The agent can't load the engagement's scope, so it won't contact any target without your approval. The connection between the machine and the control plane is usually down. |

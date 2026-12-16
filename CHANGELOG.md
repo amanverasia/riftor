@@ -42,6 +42,9 @@ history, release artifacts and checksums.
 - **Stop** now always ends an agent on a remote node. If the node was offline at that
   moment, the agent used to keep running unnoticed after the node came back. The same
   applies to settling, archiving and deleting a session.
+- When an agent can't start or ends by itself, Riftor shows the reason it gave, such as
+  `No default model selected`. It used to say `RPC process exited (1) before completing
+  rpc_…`, and the reason was only in the transcript.
 - Agents get reliable results from `riftor_recon`. A batch used to show the results of
   its scans under the wrong headings. Errors were hidden or reported as a missing
   program, and a scan that was cut off after 3 minutes looked complete. Agents can now

@@ -132,10 +132,10 @@ export class SessionManager {
       onFrame: (sessionId, frame) => this.handlePiFrame(sessionId, frame),
       onUiRequest: (sessionId, req) => this.handleUiRequest(sessionId, req),
       onStderr: (sessionId, chunk) => this.stderr.add(sessionId, chunk),
-      onExit: (sessionId, code) => {
+      onExit: (sessionId, code, message) => {
         const activeRt = this.runtimes.get(sessionId);
         if (activeRt && activeRt.kind === "remote_node") {
-          this.handleProcessExit(sessionId, activeRt, code);
+          this.handleProcessExit(sessionId, activeRt, code, message);
         }
       },
       onNodeDisconnected: (machineId) => this.handleNodeDisconnected(machineId),
@@ -678,7 +678,7 @@ export class SessionManager {
               this.stderr.add(session.id, chunk);
             }
           },
-          onExit: (code) => this.handleProcessExit(session.id, acpRt, code),
+          onExit: (code, message) => this.handleProcessExit(session.id, acpRt, code, message),
         },
       });
       acpRt.acpClient = acpClient;
@@ -732,7 +732,7 @@ export class SessionManager {
         onFrame: (frame) => this.handlePiFrame(session.id, frame),
         onUiRequest: (req) => this.handleUiRequest(session.id, req),
         onStderr: (chunk) => this.stderr.add(session.id, chunk),
-        onExit: (code) => this.handleProcessExit(session.id, piRt, code),
+        onExit: (code, message) => this.handleProcessExit(session.id, piRt, code, message),
       },
     });
     piRt.piClient = piClient;
@@ -1572,7 +1572,12 @@ export class SessionManager {
     this.wsHub.broadcast({ type: "session.message", message: msg });
   }
 
-  private handleProcessExit(sessionId: string, exitedRt: LiveRuntime, code: number | null): void {
+  private handleProcessExit(
+    sessionId: string,
+    exitedRt: LiveRuntime,
+    code: number | null,
+    message = `The agent exited with code ${code}`,
+  ): void {
     // Ignore late process-exit callbacks from superseded or explicitly stopped runtimes
     if (this.shuttingDown || exitedRt.stopped) return;
     const activeRt = this.runtimes.get(sessionId);
@@ -1585,7 +1590,7 @@ export class SessionManager {
       this.budgetTurnOverrides.delete(sessionId);
       const listeners = exitedRt.idleListeners.splice(0, exitedRt.idleListeners.length);
       for (const fn of listeners) {
-        fn(code === 0 || code === null ? { ok: true } : { ok: false, error: `Exited with code ${code}` });
+        fn(code === 0 || code === null ? { ok: true } : { ok: false, error: message });
       }
       this.runtimes.delete(sessionId);
       void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
@@ -1596,7 +1601,7 @@ export class SessionManager {
       const existing = this.stores.getSession(sessionId);
       if (existing && existing.status !== "stopped" && existing.status !== "error") {
         const nextStatus = code === 0 || code === null ? "stopped" : "error";
-        const errDetail = code && code !== 0 ? `Exited with code ${code}` : null;
+        const errDetail = code && code !== 0 ? message : null;
         const updated = this.stores.updateSessionState(sessionId, {
           status: nextStatus,
           statusDetail: errDetail,
