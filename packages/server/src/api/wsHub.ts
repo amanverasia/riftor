@@ -4,7 +4,14 @@ import { redactWsEventForViewer } from "../security/viewerRedaction.ts";
 
 export type ServerWsData =
   | { kind: "ui"; principal: AuthPrincipal; tokenKind: "master" | "access"; tokenId?: string | undefined; expiresAt?: number | undefined }
-  | { kind: "node"; tokenId: string; label: string; machineId?: string | undefined };
+  | {
+      kind: "node";
+      tokenId: string;
+      label: string;
+      machineId?: string | undefined;
+      /** Only for nodes that number their frames: this run of the daemon, and its last frame that arrived. */
+      run?: { id: string; received: number } | undefined;
+    };
 
 export type WsClientData = ServerWsData;
 

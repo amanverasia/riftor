@@ -57,6 +57,8 @@ Manage tokens with `riftor node token list` and `riftor node token revoke <token
 
 Remote `omp` and `pi` sessions keep running locally on the node through brief network or Tailscale drops. When a node disconnects, Mission Control shows a `machine_offline` warning right away. If the node comes back within the grace window the warning clears. After the window (60 seconds by default) it escalates. With a [webhook](/guides/webhooks/) configured, you get a `machine.offline` alert.
 
+Nothing gets lost in the meantime. The node keeps what its agents do until the control plane has received it, and catches up when the connection is back. The same goes for your answers to approvals. Only after a very long outage, older parts of a transcript can be missing, and the transcript then says so. Both sides notice within about a minute if a connection has died, for example because your laptop was asleep. Part of this happens on the node, so keep Riftor up to date there as well.
+
 Stopping or restarting the control plane works the same way. Agents on remote nodes keep running, their scans go on, and their pending approvals stay pending. `riftor start` tells you how many there are when you stop it. After a restart, their sessions show `machine_offline` until the node reconnects. The node then reports which sessions it still runs: those are reattached and their output flows again, and the rest are marked lost with their approvals expired. If the node does not reconnect within the grace window, the waiting sessions escalate as above. Local sessions still stop on restart, because their agent processes ended with the server.
 
 If you stop, settle, archive or delete a session while its node is offline, its agent ends as soon as the node is back.

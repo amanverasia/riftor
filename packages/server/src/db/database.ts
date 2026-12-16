@@ -221,6 +221,13 @@ export function migrateSchema(db: Database): void {
       revoked_at TEXT
     );
 
+    -- The last numbered frame that arrived from each node, so that none is handled twice.
+    CREATE TABLE IF NOT EXISTS node_runs (
+      machine_id TEXT PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+      run_id TEXT NOT NULL,
+      received INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS orchestration_events (
       id TEXT PRIMARY KEY,
       engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,

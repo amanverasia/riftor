@@ -56,6 +56,11 @@ export interface NodeBrowserEventHandlers {
   onNodeDisconnected?: (machineId: string) => void;
 }
 
+type UiResponseFrame = Extract<ControlToNodeFrame, { type: "ctrl.session.ui_response" }>;
+
+/** How many numbered frames may arrive before the node is told, if no heartbeat comes first. */
+const CONFIRM_EVERY = 50;
+
 interface PendingRpc {
   machineId: string;
   resolve: (data: unknown) => void;
@@ -68,7 +73,12 @@ interface ParsedHello {
   name?: string | undefined;
   capabilities: MachineCapabilities;
   activeSessionIds?: string[] | undefined;
+  workingSessionIds?: string[] | undefined;
+  runId?: string | undefined;
 }
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
 
 function parseHelloPayload(payload: unknown): ParsedHello | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
@@ -76,16 +86,16 @@ function parseHelloPayload(payload: unknown): ParsedHello | null {
   if (p.machineId != null && (typeof p.machineId !== "string" || !p.machineId.trim())) return null;
   if (p.name != null && typeof p.name !== "string") return null;
   if (!p.capabilities || typeof p.capabilities !== "object" || Array.isArray(p.capabilities)) return null;
-  let activeSessionIds: string[] | undefined;
-  if (p.activeSessionIds != null) {
-    if (!Array.isArray(p.activeSessionIds) || !p.activeSessionIds.every((x) => typeof x === "string")) return null;
-    activeSessionIds = p.activeSessionIds as string[];
-  }
+  if (p.activeSessionIds != null && !isStringArray(p.activeSessionIds)) return null;
+  if (p.workingSessionIds != null && !isStringArray(p.workingSessionIds)) return null;
+  if (p.runId != null && (typeof p.runId !== "string" || !p.runId || p.runId.length > 100)) return null;
   return {
     machineId: (p.machineId as string | undefined) || undefined,
     name: p.name as string | undefined,
     capabilities: p.capabilities as MachineCapabilities,
-    activeSessionIds,
+    activeSessionIds: p.activeSessionIds ?? undefined,
+    workingSessionIds: p.workingSessionIds ?? undefined,
+    runId: p.runId ?? undefined,
   };
 }
 
@@ -110,6 +120,8 @@ export class NodeHub {
   private readonly pendingRpc = new Map<string, PendingRpc>();
   private readonly heartbeatTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly extensionIssues = new Map<string, NodeExtensionStatus>();
+  /** Answers to agents that their node hasn't confirmed yet, by request. */
+  private readonly unconfirmedAnswers = new Map<string, { machineId: string; answer: UiResponseFrame }>();
   private readonly heartbeatTimeoutMs: number;
   private sessionHandlers?: NodeSessionEventHandlers;
   private browserHandlers?: NodeBrowserEventHandlers;
@@ -327,6 +339,8 @@ export class NodeHub {
         this.clearHeartbeatWatchdog(prevMachineId);
       }
       ws.data.machineId = machine.id;
+      const { runId } = hello;
+      ws.data.run = runId ? { id: runId, received: this.stores.getReceivedFrame(machine.id, runId) } : undefined;
       this.sockets.set(machine.id, ws);
       this.tokenToMachine.set(ws.data.tokenId, machine.id);
       this.armHeartbeatWatchdog(machine.id);
@@ -362,12 +376,14 @@ export class NodeHub {
         machineId: machine.id,
         machineName: machine.name,
         ...(extensionBundleSource && extensionHash ? { extensionBundleSource, extensionHash } : {}),
+        ...(ws.data.run ? { received: ws.data.run.received } : {}),
       };
       ws.send(JSON.stringify(welcome), true);
       this.wsHub.broadcast({ type: "machine.updated", machine });
       this.sessionHandlers?.onNodeReconnected?.(machine.id);
       if (hello.activeSessionIds) {
-        this.reconcileSessions(machine.id, hello.activeSessionIds);
+        this.reconcileSessions(machine.id, hello.activeSessionIds, hello.workingSessionIds);
+        this.repeatAnswers(ws, machine.id, hello.activeSessionIds);
       }
       return;
     }
@@ -379,7 +395,17 @@ export class NodeHub {
     if (this.sockets.get(machineId) !== ws) return;
     this.armHeartbeatWatchdog(machineId);
 
+    const { run } = ws.data;
+    if (run && frame.seq !== undefined) {
+      // Sent again after a reconnect, because the node couldn't know that it had arrived.
+      if (!(frame.seq > run.received)) return;
+      run.received = frame.seq;
+      this.stores.saveReceivedFrame(machineId, run.id, run.received);
+      if (run.received % CONFIRM_EVERY === 0) this.confirmReceived(ws);
+    }
+
     if (frame.type === "node.heartbeat") {
+      this.confirmReceived(ws);
       if (frame.capabilities) {
         const status = this.extensionIssues.has(machineId) ? "degraded" : "online";
         const updated = this.stores.updateMachineProbe(machineId, status, frame.capabilities);
@@ -418,6 +444,10 @@ export class NodeHub {
     }
 
     if (frame.type === "node.rpc.result") {
+      if (this.unconfirmedAnswers.get(frame.requestId)?.machineId === machineId) {
+        this.unconfirmedAnswers.delete(frame.requestId);
+        return;
+      }
       const pending = this.pendingRpc.get(frame.requestId);
       if (!pending) return;
       if (pending.machineId !== machineId) {
@@ -465,6 +495,21 @@ export class NodeHub {
 
     if (frame.type === "node.browser.status") {
       this.browserHandlers?.onStatus(machineId, frame.status);
+    }
+  }
+
+  /** Tells a node that numbers its frames what has arrived. It keeps the rest to send it again. */
+  private confirmReceived(ws: ServerWebSocket<ServerWsData>): void {
+    if (ws.data.kind !== "node" || !ws.data.run) return;
+    ws.send(JSON.stringify({ type: "ctrl.received", seq: ws.data.run.received } satisfies ControlToNodeFrame));
+  }
+
+  /** Sends answers again that may have got lost with the last connection. Agents ignore those they know. */
+  private repeatAnswers(ws: ServerWebSocket<ServerWsData>, machineId: string, activeSessionIds: string[]): void {
+    for (const [requestId, { machineId: recipient, answer }] of this.unconfirmedAnswers) {
+      if (recipient !== machineId) continue;
+      if (activeSessionIds.includes(answer.sessionId)) ws.send(JSON.stringify(answer));
+      else this.unconfirmedAnswers.delete(requestId);
     }
   }
 
@@ -521,7 +566,11 @@ export class NodeHub {
    * - gone from the node: surface them as lost instead of leaving them stale.
    * Runtime-level reattachment/teardown is delegated to `onSessionsReconciled`.
    */
-  reconcileSessions(machineId: string, activeSessionIds: string[]): NodeSessionReconciliation {
+  reconcileSessions(
+    machineId: string,
+    activeSessionIds: string[],
+    workingSessionIds: string[] = [],
+  ): NodeSessionReconciliation {
     this.stopUnwantedSessions(machineId, activeSessionIds);
     const alive = new Set(activeSessionIds);
     const machineName = this.nameOf(machineId);
@@ -538,11 +587,14 @@ export class NodeHub {
       if (alive.has(session.id)) {
         reattachedSessionIds.push(session.id);
         const clearOfflineCategory = session.errorCategory === "machine_offline";
-        if (!session.connectionWarning && !clearOfflineCategory) continue;
+        const status = clearOfflineCategory && session.status === "blocked" ? "idle" : session.status;
+        // A long outage hides that the agent is still in the middle of its turn.
+        const isWorking = status === "idle" && workingSessionIds.includes(session.id);
+        if (!session.connectionWarning && !clearOfflineCategory && !isWorking) continue;
         const updated = this.stores.updateSessionState(session.id, {
           connectionWarning: null,
           ...(clearOfflineCategory ? { errorCategory: null, statusDetail: null } : {}),
-          ...(clearOfflineCategory && session.status === "blocked" ? { status: "idle" as const } : {}),
+          status: isWorking ? "working" : status,
         });
         if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
         continue;
@@ -652,12 +704,11 @@ export class NodeHub {
     rpcRequestId: string,
     decision: { confirmed?: boolean; value?: string; cancelled?: boolean },
   ): void {
-    this.sendFrame(machineId, {
-      type: "ctrl.session.ui_response",
-      sessionId,
-      rpcRequestId,
-      ...decision,
-    });
+    const requestId = randomUUID();
+    const answer: UiResponseFrame = { type: "ctrl.session.ui_response", requestId, sessionId, rpcRequestId, ...decision };
+    this.sendFrame(machineId, answer);
+    const { data } = this.sockets.get(machineId)!;
+    if (data.kind === "node" && data.run) this.unconfirmedAnswers.set(requestId, { machineId, answer });
   }
 
   async listRemoteModels(
