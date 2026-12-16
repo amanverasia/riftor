@@ -42,6 +42,12 @@ history, release artifacts and checksums.
   meant for the page.
 - On very wide screens, riftor.dev no longer stacks its columns like on a phone.
 
+### For contributors
+
+- Running from source needs Bun 1.4.2 or newer, the version that CI uses. The tests didn't
+  start with older ones.
+- The page of a CI run shows the coverage that decides whether it passes.
+
 ## [1.13.0](https://github.com/amanverasia/riftor/releases/tag/v1.13.0) — 2026-12-16
 
 - Riftor can be installed with Homebrew. The old command failed, because Homebrew no

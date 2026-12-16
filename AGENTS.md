@@ -4,7 +4,7 @@ Guidance for coding agents and contributors working in `amanverasia/riftor`.
 
 ## Project Overview
 
-Riftor is a TypeScript + Bun monorepo (`bun >= 1.3`) providing a multi-machine red-team agent harness and Mission Control UI. It uses SQLite (`bun:sqlite` in WAL mode — no Docker or Postgres required) and a Vite + React 19 + Tailwind CSS v4 web frontend.
+Riftor is a TypeScript + Bun monorepo (`bun >= 1.4.2`) providing a multi-machine red-team agent harness and Mission Control UI. It uses SQLite (`bun:sqlite` in WAL mode — no Docker or Postgres required) and a Vite + React 19 + Tailwind CSS v4 web frontend.
 
 Read these alongside this file before making architectural changes:
 - `README.md` — CLI usage, Tailscale / `riftor node join` setup, and integrations
@@ -77,7 +77,7 @@ bun run riftor start  # Start built control plane locally
 - `docs-site/` is the docs.riftor.dev Astro Starlight site. It uses npm, not Bun, and sits outside the Bun workspace. Pages are Markdown in `docs-site/src/content/docs/`; the sidebar lives in `docs-site/astro.config.mjs`. CI is `.github/workflows/docs-site.yml`, and the build fails on broken internal links.
 - **User-facing CLI, API, or UI changes must update the matching docs.riftor.dev page in `docs-site/` in the same PR.**
 - **Deploys are automatic:** Cloudflare Workers Builds deploys Worker `riftor-docs` on every push to `main` that touches `docs-site/*`. Nothing to run after merging. `cd docs-site && npm run deploy` is only a manual fallback.
-- Keep `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src` in `docs-site/public/_headers`. Do not name files in `docs-site/` `*.test.ts` or `*.test.js`, or the root `bun test` will pick them up.
+- Keep `https://static.cloudflareinsights.com` in `script-src` and `https://cloudflareinsights.com` in `connect-src` in `docs-site/public/_headers`. Both Astro projects are excluded from root Bun test discovery and run their own npm checks.
 
 ## Parallel Collaboration Guidelines
 

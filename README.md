@@ -26,7 +26,7 @@ Riftor combines multi-machine agent orchestration (inspired by [T3 Code](https:/
 ## Quickstart
 
 Requirements:
-- [Bun](https://bun.sh) (`>= 1.3`)
+- [Bun](https://bun.sh) (`>= 1.4.2`)
 - At least one supported agent CLI installed and authenticated (`omp` and/or `pi`)
 
 ```bash

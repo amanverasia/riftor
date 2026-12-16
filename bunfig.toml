@@ -4,3 +4,6 @@ registry = "https://registry.npmjs.org/"
 # Don't pick versions from the last three days. Malicious releases are usually
 # found and removed within that time. Versions already in bun.lock still install.
 minimumReleaseAge = 259200
+
+[test]
+pathIgnorePatterns = ["site/**", "docs-site/**"]
