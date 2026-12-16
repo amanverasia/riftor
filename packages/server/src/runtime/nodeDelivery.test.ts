@@ -13,6 +13,7 @@ import { BrowserManager } from "../browser/browserManager.ts";
 import { loadConfig } from "../config.ts";
 import { openDatabase } from "../db/database.ts";
 import { RiftorStores } from "../db/stores.ts";
+import { ExpectedError } from "../expectedError.ts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
 import { installFakeAgent } from "../test/fakeAgent.ts";
 import { fullDiskError } from "../test/fullDisk.ts";
@@ -65,12 +66,23 @@ describe("nothing gets lost if the connection of a node dies without anyone noti
       name: "kali", workdir: join(dir.path, "node"), heartbeatMs: 50,
     });
     machineId = await node.waitConnected();
-    const { capabilities } = srv.stores.getMachine(machineId)!;
-    srv.stores.updateMachineProbe(machineId, "online", { ...capabilities, providers: { omp: agent.path } });
     const engagementId = srv.stores.createEngagement({
       name: "Acme", scope: { target: "acme.test", inScope: ["acme.test"], outOfScope: [], mode: "strict" },
     }).id;
-    sessionId = (await srv.sessionManager.createSession({ engagementId, machineId, title: "Recon" })).id;
+    // With the short heartbeat, a slow computer can pause long enough for the node to take the
+    // connection for dead while the session starts. It connects again, but the start has failed.
+    for (let attempt = 1; ; attempt++) {
+      await until(() => srv.nodeHub.isConnected(machineId));
+      // Each connection reports the capabilities again, without the fake agent.
+      const { capabilities } = srv.stores.getMachine(machineId)!;
+      srv.stores.updateMachineProbe(machineId, "online", { ...capabilities, providers: { omp: agent.path } });
+      try {
+        sessionId = (await srv.sessionManager.createSession({ engagementId, machineId, title: "Recon" })).id;
+        break;
+      } catch (error) {
+        if (attempt === 3 || !(error instanceof ExpectedError && error.statusCode === 503)) throw error;
+      }
+    }
   });
 
   afterEach(() => {
