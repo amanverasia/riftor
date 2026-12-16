@@ -43,11 +43,14 @@ Releases older than this installer can't pre-install Chromium. With `--full` the
 
 ## Homebrew
 
-The formula is published as a release asset:
+Riftor's repository is also a Homebrew tap:
 
 ```sh
-brew install --formula https://github.com/amanverasia/riftor/releases/latest/download/riftor.rb
+brew tap amanverasia/riftor https://github.com/amanverasia/riftor
+brew install amanverasia/riftor/riftor
 ```
+
+Use the full name. Homebrew only installs formulas from a tap that you trust, and giving the full name counts as trust. The formula is updated a little after each release.
 
 ## Release binaries
 
@@ -81,7 +84,7 @@ To upgrade that checkout later, run `riftor update` from inside it (or pass `--d
 
 ## Upgrading
 
-Run `riftor update` whichever way you installed. Installer and release-binary installs download and verify the latest release and swap it in place. Homebrew installs upgrade through `brew`. Source checkouts pull and rebuild. Use `riftor update --check` to see whether an update is waiting. Versions before 1.8.0 can't update standalone installs this way, so re-run the installer or the `brew install` command above once to get onto 1.8.0.
+Run `riftor update` whichever way you installed. Installer and release-binary installs download and verify the latest release and swap it in place. Homebrew installs upgrade through `brew`. Source checkouts pull and rebuild. Use `riftor update --check` to see whether an update is waiting. Versions before 1.8.0 can't update standalone installs this way, so re-run the installer once to get onto a newer one.
 
 ## Check the install
 

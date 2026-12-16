@@ -60,3 +60,11 @@ any required action first. Keep an empty Unreleased section for the next PR.
 The tag workflow builds the archives, checksums and Homebrew formula, and
 generates the full list of changes on GitHub. Coordinate
 security notes with the private advisory before publishing them.
+
+This repository is also the Homebrew tap. After the release is published, update
+the formula in a separate PR. The Homebrew workflow then installs it on Linux
+and macOS.
+
+```bash
+gh release download vX.Y.Z -p riftor.rb -D Formula --clobber
+```
