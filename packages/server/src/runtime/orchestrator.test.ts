@@ -80,6 +80,17 @@ describe("scan pipelines", () => {
     expect(roles()).toEqual(expected.slice(0, 2));
     await finish("tester");
     expect(roles()).toEqual([...expected]);
+    await finish("analyst");
+    for (const { title, status } of stores.listExploration(engagement.id)) expect({ title, status }).toEqual({ title, status: "completed" });
+  });
+
+  test("a goal that the analyst has proven stays proven", async () => {
+    const { goalId } = await scan("full");
+    await finish("recon");
+    await finish("tester");
+    stores.updateExplorationNode(goalId, { status: "proven" });
+    await finish("analyst");
+    expect(node("goal").status).toBe("proven");
   });
 
   test("the later stages keep the machine, agent, model and instructions, and belong to the goal", async () => {
@@ -110,7 +121,9 @@ describe("scan pipelines", () => {
     await finish("recon");
     await finish("tester", { ok: false, error: "" });
     expect(roles()).toEqual(["recon", "tester"]);
-    expect(node("intent")).toMatchObject({ status: "blocked", detail: "Testing halted: session error" });
+    const halted = { status: "blocked", detail: "Testing halted: session error" };
+    expect(node("intent")).toMatchObject(halted);
+    expect(stores.listExploration(engagement.id).filter(({ kind }) => kind === "goal").at(-1)).toMatchObject(halted);
     expect(events.at(-1)).toMatchObject({ type: "exploration.upserted", node: { status: "blocked" } });
   });
 
@@ -130,7 +143,8 @@ describe("scan pipelines", () => {
     }
     expect(roles().at(-1)).toBe(role);
     expect(node(kind)).toMatchObject({ status: "blocked", detail });
-    expect(events.at(-1)).toMatchObject({ type: "exploration.upserted", node: { id: node(kind).id, status: "blocked" } });
+    expect(node("goal")).toMatchObject({ status: "blocked", detail });
+    expect(events.at(-1)).toMatchObject({ type: "exploration.upserted", node: { id: node("goal").id, status: "blocked" } });
   });
 
   test("testing doesn't start in an engagement that was paused or deleted during recon", async () => {
@@ -138,6 +152,7 @@ describe("scan pipelines", () => {
     stores.updateEngagement(engagement.id, { status: "paused" });
     await finish("recon");
     expect(roles()).toEqual(["recon"]);
+    expect(node("goal")).toMatchObject({ status: "blocked", detail: "Testing didn't start, because the engagement is paused" });
 
     stores.updateEngagement(engagement.id, { status: "active" });
     await scan("baseline");
