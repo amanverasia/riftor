@@ -695,10 +695,10 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
             request: req as unknown as Record<string, unknown>,
           }),
         onStderr: (chunk) => sendNodeFrame({ type: "node.session.stderr", sessionId: spec.sessionId, chunk }),
-        onExit: (code) => {
+        onExit: (code, message) => {
           if (record.stopped) return;
           liveSessions.delete(spec.sessionId);
-          sendNodeFrame({ type: "node.session.exit", sessionId: spec.sessionId, code });
+          sendNodeFrame({ type: "node.session.exit", sessionId: spec.sessionId, code, message });
         },
       },
     });
