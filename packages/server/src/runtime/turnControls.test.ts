@@ -7,17 +7,20 @@ import { tempDirectory } from "../test/tempDirectory.ts";
 import { type NodeDaemonHandle, startRiftorNodeDaemon } from "./nodeDaemon.ts";
 
 // Sends what omp and pi send. A prompt with "wait" keeps it busy until it's aborted, or until
-// another prompt arrives. With "overloaded", its provider fails at first.
+// another prompt arrives. With "late", it only reports its start when it's being aborted. With
+// "overloaded", its provider fails at first.
 const AGENT = `#!${process.execPath}
 let model = { provider: "acme", id: "large" };
 let thinkingLevel = "medium";
 let busy = false;
+let late = false;
 const queue = [];
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
 const say = (message) => send({ type: "message_end", message: { role: "assistant", ...message } });
 function turn(text) {
   busy = true;
-  send({ type: "agent_start" });
+  late = text.includes("late");
+  if (!late) send({ type: "agent_start" });
   if (text.includes("overloaded")) {
     say({ content: [], stopReason: "error", errorMessage: "529 Overloaded" });
     send({ type: "agent_end", messages: [], willRetry: true });
@@ -47,6 +50,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
     queue.push(args.message);
     return end({ content: [{ type: "text", text: "First answer" }], stopReason: "stop" });
   }
+  if (type === "abort" && late) send({ type: "agent_start" });
   answer();
   if (type === "prompt") turn(args.message);
   // This is how pi reports it during a command. Otherwise, the reason is "aborted".
@@ -113,8 +117,8 @@ describe("controls of a session", () => {
   describe.each(["this machine", "a remote node"])("on %s", (where) => {
     const machine = () => (where === "this machine" ? "mch_local" : remoteId);
 
-    test("aborting a turn isn't an error", async () => {
-      const id = await start(machine(), { initialPrompt: "wait" });
+    test.each(["wait", "wait, and start late"])("aborting a turn isn't an error (%s)", async (prompt) => {
+      const id = await start(machine(), { initialPrompt: prompt });
       await until(() => session(id).status === "working");
       expect((await post(`/${id}/abort`)).status).toBe(200);
       await until(() => session(id).status !== "working");
@@ -123,7 +127,7 @@ describe("controls of a session", () => {
 
       await post(`/${id}/prompt`, { message: "Go on" });
       await until(() => session(id).lastActivity === "Turn completed");
-      expect(transcript(id)).toEqual(["user: wait", "user: Go on", "assistant: Answer to: Go on"]);
+      expect(transcript(id)).toEqual([`user: ${prompt}`, "user: Go on", "assistant: Answer to: Go on"]);
     });
 
     test("a prompt during a turn waits for its end", async () => {

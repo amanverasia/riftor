@@ -80,6 +80,8 @@ interface LiveRuntime {
   lastTurnError: string | null;
   /** The user has aborted the current turn. */
   aborting?: boolean;
+  /** The agent hasn't answered the abort yet. */
+  abortPending?: boolean;
   lastCompletedResult: SessionTurnResult | null;
   /** ACP only: an in-flight `session/prompt` turn. */
   acpTurnActive?: boolean;
@@ -814,7 +816,8 @@ export class SessionManager {
     if (type === "agent_start") {
       if (!rt || rt.stopped) return;
       rt.lastTurnError = null;
-      rt.aborting = false;
+      // The start of the aborted turn can still be on its way when the user aborts it.
+      if (!rt.abortPending) rt.aborting = false;
       rt.turnStartSeq = Number(
         (
           this.stores.db
@@ -1843,10 +1846,15 @@ export class SessionManager {
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     rt.aborting = true;
-    this.dismissAgentRequests(sessionId, rt);
-    if (rt.kind === "acp") rt.acpClient?.cancel();
-    else if (rt.kind === "pi_rpc") await rt.piClient?.abort();
-    else if (rt.machineId) await this.nodeHub?.abortRemoteSession(rt.machineId, sessionId);
+    rt.abortPending = true;
+    try {
+      this.dismissAgentRequests(sessionId, rt);
+      if (rt.kind === "acp") rt.acpClient?.cancel();
+      else if (rt.kind === "pi_rpc") await rt.piClient?.abort();
+      else if (rt.machineId) await this.nodeHub?.abortRemoteSession(rt.machineId, sessionId);
+    } finally {
+      rt.abortPending = false;
+    }
   }
 
   /**
