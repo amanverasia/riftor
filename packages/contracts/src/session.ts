@@ -1,5 +1,9 @@
 export const PROVIDER_KINDS = ["omp", "pi", "acp"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+/** The levels that all agents know. */
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** With those that only omp has. Agents don't refuse an unknown level, but some stop thinking. */
+export const ALL_THINKING_LEVELS = [...THINKING_LEVELS, "auto", "persistent"] as const;
 export const AGENT_ROLES = [
   "orchestrator",
   "red_teamer",
