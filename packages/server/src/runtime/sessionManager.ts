@@ -670,7 +670,6 @@ export class SessionManager {
       };
       const acpClient = new AcpClient({
         ...launch,
-        env: injectedEnv,
         handlers: {
           onNotification: (method, params) => this.handleAcpNotification(session.id, acpRt, method, params),
           onRequest: (req) => this.handleAcpRequest(session.id, acpRt, req),
@@ -729,7 +728,6 @@ export class SessionManager {
     };
     const piClient = new PiRpcClient({
       ...launch,
-      env: injectedEnv,
       handlers: {
         onFrame: (frame) => this.handlePiFrame(session.id, frame),
         onUiRequest: (req) => this.handleUiRequest(session.id, req),

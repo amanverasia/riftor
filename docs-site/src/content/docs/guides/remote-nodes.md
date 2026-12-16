@@ -87,6 +87,10 @@ riftor machines add kali-lab --ssh user@host --port 22 --identity ~/.ssh/id_ed25
 
 Riftor stages the extension on the host and starts the agent over SSH with a reverse tunnel (`-R`) so the extension can call back to the control plane. After adding, it runs the same readiness check. Pass `--no-auth` to skip the sign-in probe. Adding a machine needs an `admin` token.
 
+It uses your own `ssh` with its settings and keys, but can't answer questions. Before you add the host, connect to it once by hand to confirm its host key. If your key has a passphrase, load it into your `ssh-agent`.
+
+Unlike on a node, an agent ends with its commands when the connection is lost. Choose **Resume** to start it again with its earlier context.
+
 `riftor machines list` shows every machine.
 
 ## Tailscale helpers

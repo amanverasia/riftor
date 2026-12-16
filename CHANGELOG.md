@@ -42,6 +42,10 @@ history, release artifacts and checksums.
 - **Stop** now always ends an agent on a remote node. If the node was offline at that
   moment, the agent used to keep running unnoticed after the node came back. The same
   applies to settling, archiving and deleting a session.
+- Sessions on machines added with `riftor machines add --ssh` work. They never started
+  before, and failed with `mkdir: missing operand`. They also use the keys in your
+  `ssh-agent` and the model you chose, and keep tokens and API keys out of the process
+  list. When you stop one or the connection is lost, the agent ends with its commands.
 - **Stop** also ends the commands that the agent is running. Some used to go on without
   anyone seeing it, such as a scan in the background. Quitting Riftor with Ctrl+C left
   them running as well. Closing its terminal now works the same way as Ctrl+C.
