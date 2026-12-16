@@ -250,7 +250,7 @@ export function DeleteEngagementModal({ engagement, onDeleted, onClose }: {
     <ConfirmDialog
       open
       title={`Delete "${engagement.name}"?`}
-      message="This will stop running sessions in this engagement and remove all associated assets, exploration nodes, findings, evidence records, and approval history from SQLite."
+      message={`This stops its running sessions and removes its assets, plan, findings, evidence, transcripts and approvals from the database. Files that agents saved stay on disk, in ${engagement.workdir}.`}
       confirmLabel="Delete Permanently"
       busy={busy}
       error={error}
