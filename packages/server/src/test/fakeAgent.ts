@@ -13,7 +13,7 @@ const shell = Bun.spawnSync(["sh", "-c", '"$@" > /dev/null 2>&1 & echo $!', "sh"
 const background = Number(shell.stdout.toString());
 require("fs").writeFileSync(
   __dirname + "/" + RIFTOR_SESSION_ID,
-  JSON.stringify({ pid: process.pid, commands: [running, background], token: RIFTOR_SESSION_TOKEN }),
+  JSON.stringify({ pid: process.pid, args: process.argv.slice(2), commands: [running, background], token: RIFTOR_SESSION_TOKEN }),
 );
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
 let waiting = false;
@@ -47,7 +47,9 @@ export function installFakeAgent(dir: string) {
   writeFileSync(path, SCRIPT);
   chmodSync(path, 0o755);
   const of = (sessionId: string) =>
-    JSON.parse(readFileSync(join(dir, sessionId), "utf8")) as { pid: number; commands: number[]; token: string };
+    JSON.parse(readFileSync(join(dir, sessionId), "utf8")) as {
+      pid: number; args: string[]; commands: number[]; token: string;
+    };
   return {
     path,
     of,

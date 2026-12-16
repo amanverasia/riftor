@@ -142,6 +142,7 @@ export async function runProcessWithTimeout(
   opts: { timeoutMs: number; stdin?: Uint8Array | Buffer },
 ): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
   const proc = Bun.spawn(cmd, {
+    env: process.env, // By default, Bun uses the environment it was started with.
     stdout: "pipe",
     stderr: "pipe",
     ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
@@ -490,15 +491,9 @@ export async function stageExtensionToSshMachine(
   if (!machine.sshTarget) throw new ExpectedError("Missing sshTarget", 409);
   const bytes = await readFile(extensionBundlePath);
   const remotePath = "~/.riftor/runtime/riftor-extension.mjs";
+  const upload = `mkdir -p ~/.riftor/runtime && cat > ${remotePath}.$$ && mv -f ${remotePath}.$$ ${remotePath}`;
   const { stderr, code, timedOut } = await runProcessWithTimeout(
-    [
-      "ssh",
-      ...baseSshArgs(machine),
-      machine.sshTarget,
-      "sh",
-      "-c",
-      `mkdir -p ~/.riftor/runtime && cat > ${remotePath}`,
-    ],
+    ["ssh", ...baseSshArgs(machine), machine.sshTarget, remoteShellCommand(upload)],
     { timeoutMs, stdin: bytes },
   );
   if (timedOut) {
@@ -520,35 +515,71 @@ export function remoteShellCommand(cmd: string): string {
   return `sh -lc '${shq(cmd)}'`;
 }
 
+/** Adds the folders where agents and tools are usually installed, because `sshd` sets a short PATH. */
+const REMOTE_PATH = 'export PATH="$HOME/.bun/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"';
+
+/**
+ * Prints what `stopAgentProcess` would end: the agent's descendants, and commands whose shell has
+ * ended. The latter need the environment, which the `ps` of BusyBox can't show.
+ */
+const FIND_AGENT_PROCESSES = `columns="-o pid= -o ppid= -o pgid= -o args="
+case "$(uname)" in Darwin) environment=-E ;; *) environment=e ;; esac
+{ ps -A -ww $columns "$environment" || ps -A $columns; } | awk -v agent="$agent" -v session="$session" '
+{ parent[$1] = $2; group[$1] = $3; if (index($0, "RIFTOR_SESSION_ID=" session)) inherited[$1] = 1 }
+END {
+  family[agent] = 1
+  do {
+    more = 0
+    for (pid in parent) if (!(pid in family) && (parent[pid] in family)) { family[pid] = 1; more = 1 }
+  } while (more)
+  for (pid in parent) if ((pid in family) || ((pid in inherited) && !(group[pid] in parent))) print pid
+}'`;
+
+/**
+ * Starts an agent on an SSH machine. `sshd` leaves everything running when a connection ends, so
+ * a shell passes the input on to the agent, and ends the agent with its commands when it stops.
+ * It uses `dd`, because `cat` may wait for more input before it passes any on.
+ */
 export function buildSshRpcLaunch(opts: {
   machine: Machine;
   remoteBinary: string;
   provider: "omp" | "pi" | "acp";
   workdir: string;
-  sessionId?: string;
+  sessionId: string;
   continueSession?: boolean;
+  model?: string | undefined;
+  thinkingLevel?: string | undefined;
   localServerPort: number;
   remoteTunnelPort: number;
   env: Record<string, string>;
-}): { command: string; args: string[] } {
-  const mode = opts.provider === "acp" ? "acp" : "rpc";
-  const envExports = Object.entries(opts.env)
-    .map(([k, v]) => `${k}='${shq(v)}'`)
-    .join(" ");
-
-  const safeSessionId = opts.sessionId?.replace(/[^a-zA-Z0-9_-]/g, "");
-  const sessionDirExpr = safeSessionId ? `"$HOME/.riftor/sessions/${safeSessionId}"` : "";
-  const sessionFlags = safeSessionId
-    ? `--session-dir ${sessionDirExpr}${opts.continueSession ? " --continue" : ""}`
-    : "--no-session";
-  const prepSessionDir = safeSessionId ? `mkdir -p ${sessionDirExpr} && ` : "";
-
-  const remoteCmd = [
-    `export PATH="$HOME/.bun/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";`,
-    `${prepSessionDir}mkdir -p '${shq(opts.workdir)}' && cd '${shq(opts.workdir)}' &&`,
-    `${envExports}`,
-    `exec '${shq(opts.remoteBinary)}' --mode ${mode} ${sessionFlags} --no-extensions -e "$HOME/.riftor/runtime/riftor-extension.mjs"`,
+}): { command: string; args: string[]; input: string } {
+  const agent = [
+    `'${shq(opts.remoteBinary)}' --mode ${opts.provider === "acp" ? "acp" : "rpc"} --session-dir "$dir"`,
+    ...(opts.continueSession ? ["--continue"] : []),
+    '--no-extensions -e "$HOME/.riftor/runtime/riftor-extension.mjs"',
+    ...(opts.model ? [`--model '${shq(opts.model)}'`] : []),
+    ...(opts.thinkingLevel ? [`--thinking '${shq(opts.thinkingLevel)}'`] : []),
   ].join(" ");
+  const workdir = `'${shq(opts.workdir)}'`;
+
+  const remoteCmd = `${REMOTE_PATH}
+session='${opts.sessionId.replace(/[^a-zA-Z0-9_-]/g, "")}'
+dir="$HOME/.riftor/sessions/$session"
+mkdir -p "$dir" ${workdir} && cd ${workdir} && rm -f "$dir/input" && mkfifo -m 600 "$dir/input" || exit
+IFS= read -r variables
+exec 3<&0
+(eval "export $variables"; exec ${agent}) < "$dir/input" 3<&- &
+agent=$!
+(
+  exec > "$dir/input" 2> /dev/null
+  rm -f "$dir/input"
+  dd bs=65536 <&3
+  running=$(
+    ${FIND_AGENT_PROCESSES}
+  )
+  kill -s TERM $running; sleep 3; kill -s KILL $running
+) &
+wait "$agent"`;
 
   return {
     command: "ssh",
@@ -562,14 +593,13 @@ export function buildSshRpcLaunch(opts: {
       opts.machine.sshTarget!,
       remoteShellCommand(remoteCmd),
     ],
+    // Not in the command, because other users can see that in the process list.
+    input: `${Object.entries(opts.env).map(([name, value]) => `${name}='${shq(value)}'`).join(" ")}\n`,
   };
 }
 
 export function buildSshBareRpcLaunch(machine: Machine, remoteBinary: string): { command: string; args: string[] } {
-  const remoteCmd = [
-    `export PATH="$HOME/.bun/bin:$HOME/go/bin:/opt/homebrew/bin:/usr/local/bin:$PATH";`,
-    `exec '${shq(remoteBinary)}' --mode rpc --no-session --no-extensions`,
-  ].join(" ");
+  const remoteCmd = `${REMOTE_PATH}; exec '${shq(remoteBinary)}' --mode rpc --no-session --no-extensions`;
   return {
     command: "ssh",
     args: ["-T", ...baseSshArgs(machine), machine.sshTarget!, remoteShellCommand(remoteCmd)],

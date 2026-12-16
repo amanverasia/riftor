@@ -2,6 +2,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, Machine } from "@riftor/contracts";
 import type { RiftorConfig } from "../config.ts";
+import type { AgentProcessOptions } from "./agentProcess.ts";
 import { buildSshRpcLaunch } from "./sshTransport.ts";
 
 export interface LaunchInput {
@@ -29,10 +30,9 @@ export function prepareLaunch({
   serverPort,
   tunnelPort,
   env,
-}: LaunchInput): { command: string; args: string[]; cwd: string | undefined } {
+}: LaunchInput): AgentProcessOptions {
   let command = binary;
   let args: string[] = [];
-  let cwd: string | undefined = session.workdir;
 
   if (customCommand) {
     // New engagements get their folder in the background. Without one, starting
@@ -48,13 +48,14 @@ export function prepareLaunch({
       workdir: session.workdir,
       sessionId: session.id,
       continueSession,
+      model: session.model,
+      thinkingLevel: session.thinkingLevel,
       localServerPort: serverPort,
       remoteTunnelPort: tunnelPort,
       env,
     });
-    command = ssh.command;
-    args = ssh.args;
-    cwd = undefined;
+    // The process here is `ssh`. It needs this user's environment, for example to find their keys.
+    return { ...ssh, env: { ...process.env, RIFTOR_SESSION_ID: session.id } };
   } else {
     mkdirSync(session.workdir, { recursive: true });
     const localSessionDir = session.sessionDir || join(config.dataDir, "sessions", session.id);
@@ -74,5 +75,5 @@ export function prepareLaunch({
     if (session.thinkingLevel) args.push("--thinking", session.thinkingLevel);
   }
 
-  return { command, args, cwd };
+  return { command, args, cwd: session.workdir, env };
 }

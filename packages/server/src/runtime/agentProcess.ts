@@ -9,14 +9,16 @@ export interface AgentProcessOptions {
   args: string[];
   cwd?: string | undefined;
   env?: Record<string, string | undefined>;
+  /** What it gets to read before anything else. */
+  input?: string | undefined;
 }
 
 export type AgentProcess = ReturnType<typeof startAgentProcess>;
 
 /** Starts an agent that is controlled through its standard input and output. */
-export function startAgentProcess({ command, args, cwd, env = process.env }: AgentProcessOptions) {
+export function startAgentProcess({ command, args, cwd, env = process.env, input }: AgentProcessOptions) {
   try {
-    return Bun.spawn([command, ...args], {
+    const agent = Bun.spawn([command, ...args], {
       ...(cwd ? { cwd } : {}),
       env,
       stdin: "pipe",
@@ -25,6 +27,8 @@ export function startAgentProcess({ command, args, cwd, env = process.env }: Age
       // In its own group, so that Ctrl+C in Riftor's terminal doesn't end it before stopAgentProcess does.
       detached: true,
     });
+    if (input) void agent.stdin.write(input);
+    return agent;
   } catch (error) {
     // Without the directory, the system says that the program is missing.
     if (cwd && !existsSync(cwd)) throw new ExpectedError(`Working directory not found: ${cwd}`, 502);
@@ -46,7 +50,8 @@ function listProcesses(sessionId: string | undefined): RunningProcess[] {
   // Adds the environment to the command, as far as this user may see it.
   const withEnvironment = process.platform === "darwin" ? "-E" : "e";
   try {
-    const { stdout } = Bun.spawnSync(["ps", "-A", "-ww", "-o", "pid=,ppid=,pgid=,command=", withEnvironment]);
+    const columns = ["pid=", "ppid=", "pgid=", "command="].flatMap((column) => ["-o", column]);
+    const { stdout } = Bun.spawnSync(["ps", "-A", "-ww", ...columns, withEnvironment]);
     return [...stdout.toString().matchAll(/^ *(\d+) +(\d+) +(\d+) (.*)$/gm)].map(([, pid, parent, group, command]) => ({
       pid: Number(pid),
       parent: Number(parent),

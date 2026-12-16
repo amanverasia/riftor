@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Machine } from "@riftor/contracts";
+import { installFakeAgent } from "../test/fakeAgent.ts";
 import { buildSshBareRpcLaunch, buildSshRpcLaunch } from "./sshTransport.ts";
 
 const machine: Machine = {
@@ -34,18 +35,25 @@ describe("SSH session launch commands", () => {
   afterAll(() => rmSync(home, { recursive: true, force: true }));
 
   /** The remote command is the last ssh arg; ssh hands it to the login shell as one string. */
-  async function runAsRemoteLoginShell(args: string[]): Promise<string> {
-    const remote = args[args.length - 1]!;
-    const proc = Bun.spawn(["sh", "-c", remote], {
+  function startRemote({ args, input = "" }: { args: string[]; input?: string }) {
+    const proc = Bun.spawn(["sh", "-c", args.at(-1)!], {
+      stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
       env: { HOME: home, PATH: "/usr/bin:/bin" },
     });
+    void proc.stdin.write(input);
+    return proc;
+  }
+
+  async function runAsRemoteLoginShell(launch: { args: string[]; input?: string }): Promise<string> {
+    const proc = startRemote(launch);
     const [out, err, code] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+    await proc.stdin.end();
     if (code !== 0) throw new Error(`exit ${code}: ${err}`);
     return out;
   }
@@ -58,6 +66,9 @@ describe("SSH session launch commands", () => {
       provider: "omp",
       workdir,
       sessionId: "ses_abc",
+      continueSession: true,
+      model: "acme/it's",
+      thinkingLevel: "high",
       localServerPort: 4777,
       remoteTunnelPort: 47770,
       env: { RIFTOR_SESSION_TOKEN: "tok'with\"quotes" },
@@ -65,19 +76,47 @@ describe("SSH session launch commands", () => {
     expect(launch.command).toBe("ssh");
     expect(launch.args[launch.args.length - 2]).toBe("op@10.0.0.5");
     expect(launch.args[launch.args.length - 1]!.startsWith("sh -lc '")).toBe(true);
+    // Other users can see the arguments in the process list.
+    expect(launch.args.join(" ")).not.toContain("quotes");
 
-    const out = await runAsRemoteLoginShell(launch.args);
+    const out = await runAsRemoteLoginShell(launch);
     expect(out).toContain(`PWD=${workdir}`);
     expect(out).toContain(`TOKEN=tok'with"quotes`);
     expect(out).toContain("PATHHAS=1");
-    expect(out).toContain(`--session-dir ${home}/.riftor/sessions/ses_abc`);
+    expect(out).toContain(`--session-dir ${home}/.riftor/sessions/ses_abc --continue `);
+    expect(out).toContain("--model acme/it's --thinking high");
     expect(existsSync(join(home, ".riftor/sessions/ses_abc"))).toBe(true);
   });
 
   test("bare RPC launch (model listing) exports PATH before exec", async () => {
     const launch = buildSshBareRpcLaunch(machine, fakeAgent);
-    const out = await runAsRemoteLoginShell(launch.args);
+    const out = await runAsRemoteLoginShell(launch);
     expect(out).toContain("PATHHAS=1");
     expect(out).toContain("ARGS=--mode rpc --no-session --no-extensions");
+  });
+
+  const launchOf = (remoteBinary: string, sessionId: string) => buildSshRpcLaunch({
+    machine, remoteBinary, provider: "omp", workdir: home, sessionId, localServerPort: 4777, remoteTunnelPort: 47770,
+    env: { RIFTOR_SESSION_ID: sessionId },
+  });
+
+  test("the agent ends with its commands when the connection does", async () => {
+    const agent = installFakeAgent(home);
+    const remote = startRemote(launchOf(agent.path, "ses_end"));
+    void remote.stdin.write(`${JSON.stringify({ type: "get_state", id: "first" })}\n`);
+    for await (const chunk of remote.stdout) {
+      expect(JSON.parse(new TextDecoder().decode(chunk))).toMatchObject({ id: "first", success: true });
+      break;
+    }
+    expect(agent.runningCommands("ses_end")).toBe(2);
+    await remote.stdin.end();
+    while (agent.isRunning("ses_end") || agent.runningCommands("ses_end") > 0) await Bun.sleep(10);
+  });
+
+  test("the reason is passed on when the agent can't start", async () => {
+    const remote = startRemote(launchOf("/opt/missing/omp", "ses_missing"));
+    expect(await remote.exited).toBe(127);
+    expect(await remote.stderr.text()).toContain("/opt/missing/omp");
+    await remote.stdin.end();
   });
 });
