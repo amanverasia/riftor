@@ -115,7 +115,7 @@ describe("SSH session launch commands", () => {
 
   test("the reason is passed on when the agent can't start", async () => {
     const remote = startRemote(launchOf("/opt/missing/omp", "ses_missing"));
-    expect(await remote.exited).toBe(127);
+    expect([126, 127]).toContain(await remote.exited); // 126 with the old bash of macOS.
     expect(await remote.stderr.text()).toContain("/opt/missing/omp");
     await remote.stdin.end();
   });

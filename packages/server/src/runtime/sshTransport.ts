@@ -521,9 +521,10 @@ const REMOTE_PATH = 'export PATH="$HOME/.bun/bin:$HOME/go/bin:/opt/homebrew/bin:
 /**
  * Prints what `stopAgentProcess` would end: the agent's descendants, and commands whose shell has
  * ended. The latter need the environment, which the `ps` of BusyBox can't show.
+ * There's no `case`, because the old bash of macOS doesn't understand it inside `$( )`.
  */
 const FIND_AGENT_PROCESSES = `columns="-o pid= -o ppid= -o pgid= -o args="
-case "$(uname)" in Darwin) environment=-E ;; *) environment=e ;; esac
+if [ "$(uname)" = Darwin ]; then environment=-E; else environment=e; fi
 { ps -A -ww $columns "$environment" || ps -A $columns; } | awk -v agent="$agent" -v session="$session" '
 { parent[$1] = $2; group[$1] = $3; if (index($0, "RIFTOR_SESSION_ID=" session)) inherited[$1] = 1 }
 END {
