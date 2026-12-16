@@ -6,6 +6,8 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+## [1.13.1](https://github.com/amanverasia/riftor/releases/tag/v1.13.1) — 2026-12-16
+
 ### Usage data
 
 - A day on which usage data was off, even for a part of it, is never sent. After you turn
