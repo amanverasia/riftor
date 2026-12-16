@@ -13,6 +13,8 @@ Riftor does not ship its own model client. It drives agent CLIs you already have
 | `pi` | the `pi` CLI | `--mode rpc` over stdio |
 | `acp` | an ACP-compatible agent, started as `omp --mode acp` (or `pi` if `omp` is absent) | JSON-RPC 2.0 over stdio |
 
+`acp` works on your local machine and on SSH machines, but not on remote nodes. Use `omp` or `pi` there.
+
 Riftor looks for `omp` and `pi` on each machine's `PATH`. The probe records which are installed. A session needs a provider that is installed and signed in; use the [readiness check](/guides/remote-nodes/#readiness-checks) to see which are.
 
 ## How a session is launched

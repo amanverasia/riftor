@@ -661,7 +661,7 @@ export async function startRiftorNodeDaemon(opts: NodeDaemonOptions): Promise<No
     const extArgs = existsSync(extPath) ? ["--no-extensions", "-e", extPath] : ["--no-extensions"];
     const args = [
       "--mode",
-      spec.provider === "acp" ? "acp" : "rpc",
+      "rpc",
       "--session-dir",
       sessionDir,
       ...(spec.continueSession ? ["--continue"] : []),

@@ -187,6 +187,14 @@ describe("SessionManager ACP runtime", () => {
     });
   }
 
+  test("refuses a session on a remote node, which can't speak ACP", async () => {
+    const node = stores.addMachine({ name: "kali", kind: "remote_daemon" });
+    await expect(sessionManager.createSession({ engagementId, machineId: node.id, provider: "acp" })).rejects.toThrow(
+      "ACP sessions don't run on remote nodes. Choose omp or pi instead.",
+    );
+    expect(stores.listSessions(engagementId)).toEqual([]);
+  });
+
   test("ACP turns fire idle listeners and record completed turns", async () => {
     const session = await createAcpSession("ACP idle", outcomePath("idle"));
 
