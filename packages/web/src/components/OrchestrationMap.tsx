@@ -242,7 +242,7 @@ export const OrchestrationMap = memo(function OrchestrationMap({
             goal: params.goal?.trim() || undefined,
             parentSessionId: params.parentSessionId || undefined,
             machineId: params.machineId || machines[0]?.id || undefined,
-            provider: params.provider ?? "omp",
+            provider: params.provider,
             model: params.model?.trim() || undefined,
           }),
         },

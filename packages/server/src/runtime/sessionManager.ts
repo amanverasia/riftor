@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import {
+  defaultProvider,
   type AgentRole,
   type AgentSession,
   type ApprovalKind,
@@ -426,8 +427,8 @@ export class SessionManager {
 
   private resolveMachineAndBinary(
     machineId: string | undefined,
-    provider: ProviderKind,
-  ): { machine: Machine; binary: string } {
+    chosenProvider: ProviderKind | undefined,
+  ): { machine: Machine; provider: ProviderKind; binary: string } {
     const machines = this.stores.listMachines();
     const chosen = machineId
       ? machines.find((m) => m.id === machineId)
@@ -435,6 +436,7 @@ export class SessionManager {
     // Never use another machine instead: the agent's traffic would come from the wrong host.
     if (machineId && !chosen) throw notFound("Machine", machineId);
     if (!chosen) throw new ExpectedError("No machine registered", 409);
+    const provider = chosenProvider ?? defaultProvider(chosen);
     if (provider === "acp" && chosen.kind === "remote_daemon") {
       throw new ExpectedError("ACP sessions don't run on remote nodes. Choose omp or pi instead.", 400);
     }
@@ -447,7 +449,7 @@ export class SessionManager {
           ? providers.pi || "pi"
           : providers.omp || providers.pi || "omp";
 
-    return { machine: chosen, binary };
+    return { machine: chosen, provider, binary };
   }
 
   async createSession(input: CreateSessionInput): Promise<AgentSession> {
@@ -460,9 +462,8 @@ export class SessionManager {
       if (parent.engagementId !== engagement.id) throw new ExpectedError("Parent session belongs to another engagement", 400);
     }
 
-    const provider: ProviderKind = input.provider ?? "omp";
     const role: AgentRole = input.role ?? "operator";
-    const { machine, binary } = this.resolveMachineAndBinary(input.machineId, provider);
+    const { machine, provider, binary } = this.resolveMachineAndBinary(input.machineId, input.provider);
     const isRemote = machine.kind === "ssh" || machine.kind === "remote_daemon";
     const workdir =
       input.workdir ||

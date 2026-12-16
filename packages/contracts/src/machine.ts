@@ -122,3 +122,9 @@ export interface MachineReadiness {
   tools: { ok: string[]; broken: BrokenToolInfo[] };
   issues: ReadinessIssue[];
 }
+
+/** The agent for a session if nobody chose one: omp, unless only pi is installed there. */
+export function defaultProvider(machine: Pick<Machine, "capabilities"> | undefined): "omp" | "pi" {
+  const { omp, pi } = machine?.capabilities.providers ?? {};
+  return pi && !omp ? "pi" : "omp";
+}

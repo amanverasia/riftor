@@ -131,7 +131,7 @@ Viewers see secrets as numbered placeholders such as `[REDACTED_BEARER_1]`. The 
 | Request | Details |
 | --- | --- |
 | `GET /api/sessions` | Returns `sessions`. `engagementId` limits them to one engagement. |
-| `POST /api/sessions` | Needs `engagementId`. Also `machineId`, `provider` (`omp`, `pi`, `acp`), `role` (`operator`, `recon`, `tester`, `analyst`, `planner`, `orchestrator`, `red_teamer`, `report_maker`), `title`, `model`, `thinkingLevel`, `workdir`, `parentSessionId`, `initialPrompt`. |
+| `POST /api/sessions` | Needs `engagementId`. Also `machineId`, `provider` (`omp`, `pi`, `acp`; by default `omp`, or `pi` if only that is installed), `role` (`operator`, `recon`, `tester`, `analyst`, `planner`, `orchestrator`, `red_teamer`, `report_maker`), `title`, `model`, `thinkingLevel`, `workdir`, `parentSessionId`, `initialPrompt`. |
 | `GET /api/sessions/<id>/messages` | A page of the [transcript](#paging-through-a-transcript). |
 | `POST /api/sessions/<id>/prompt` | `message`. If the agent is working, the message waits for the end of the turn. With `steer: true` it reaches the agent in the middle of it. |
 | `POST /api/sessions/<id>/abort` | Ends the current turn. |
