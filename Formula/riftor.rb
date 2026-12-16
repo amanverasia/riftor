@@ -8,25 +8,25 @@ class Riftor < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.13.0/riftor-darwin-arm64.tar.gz"
-      sha256 "6b8c021265dbbf6ad04ae991add35102b0ba487228c90b11316908d512941dd5"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.13.1/riftor-darwin-arm64.tar.gz"
+      sha256 "0acff32f8b034ceabcc4f3e067ce0c268473df6ed00accc748559cc59fdb2654"
     end
 
     on_intel do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.13.0/riftor-darwin-x64.tar.gz"
-      sha256 "c9b49a6e05db27367529c17d3610e1564d1fadd83d3b8370acf1569176985e1b"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.13.1/riftor-darwin-x64.tar.gz"
+      sha256 "90cee8f8c41024992e10e04e3feebc0ac50adeedd23eb1da1831a16cc2507f7d"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.13.0/riftor-linux-arm64.tar.gz"
-      sha256 "fc0bf37c9968deb0cca96bfe9946ab39bfecfca24c323d1b49dc53f4cb01f769"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.13.1/riftor-linux-arm64.tar.gz"
+      sha256 "78d44ad66afc8058f9d61da9d6d5b6a4c632ade2bdbbb3d7cfe2dd75f0d745c6"
     end
 
     on_intel do
-      url "https://github.com/amanverasia/riftor/releases/download/v1.13.0/riftor-linux-x64.tar.gz"
-      sha256 "4ef2fb8c779227becac90e7eb73eed1b01cc42fad4e781be92e93cd9bd9c1f33"
+      url "https://github.com/amanverasia/riftor/releases/download/v1.13.1/riftor-linux-x64.tar.gz"
+      sha256 "0e06e2d78300df923b1654f852b45cbf2ad875d3023151159240ccbe98899f13"
     end
   end
 
