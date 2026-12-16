@@ -239,7 +239,10 @@ test("theme cards keep their own colors, and the focus ring those of the page", 
     for (const name of ["Paper Light", "Warm Ink Dark", "Follow System"]) {
       const button = group.getByRole("button", { name });
       await expect(button).toBeFocused();
-      await expect(button).toHaveCSS("outline", `${active.accent} solid 2px`);
+      // One by one, because the order in `outline` depends on the version of Chromium.
+      await expect(button).toHaveCSS("outline-color", active.accent);
+      await expect(button).toHaveCSS("outline-style", "solid");
+      await expect(button).toHaveCSS("outline-width", "2px");
       await page.keyboard.press("Tab");
     }
   }
