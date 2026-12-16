@@ -209,6 +209,14 @@ export class TokenStore {
       .run(nowIso(), id);
     return res.changes > 0;
   }
+
+  /** Revokes the tokens of the node that joined as this machine. */
+  revokeMachineTokens(machineId: string): void {
+    this.db
+      .query("UPDATE node_tokens SET revoked_at = ? WHERE machine_id = ? AND revoked_at IS NULL")
+      .run(nowIso(), machineId);
+  }
+
   /** Remembers the token of an agent on a remote node, which can outlive the control plane. */
   saveSessionToken(sessionId: string, rawToken: string): void {
     this.db

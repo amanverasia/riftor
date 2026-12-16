@@ -775,6 +775,12 @@ export class NodeHub {
     }
   }
 
+  /** Cuts off the node of a machine that is being removed. With its token, it would join again by itself. */
+  removeNode(machineId: string): void {
+    this.stores.tokens.revokeMachineTokens(machineId);
+    this.sockets.get(machineId)?.close(4003, "The machine was removed");
+  }
+
   disconnectAll(): void {
     for (const [reqId, pending] of this.pendingRpc) {
       clearTimeout(pending.timer);

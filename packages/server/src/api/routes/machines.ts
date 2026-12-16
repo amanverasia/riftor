@@ -6,6 +6,7 @@ import {
   type ProviderModelCheck,
   SESSION_PROVIDERS,
 } from "../../runtime/readiness.ts";
+import { isTerminalSessionStatus } from "../../runtime/sessionManager.ts";
 import { probeLocalMachine, probeSshMachine } from "../../runtime/sshTransport.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
 import { errJson, json } from "../http.ts";
@@ -42,7 +43,15 @@ export async function machineRoutes(ctx: RouteContext): Promise<Response | null>
     if (!machine) return errJson("Machine not found", 404);
 
     if (sub === "" && method === "DELETE") {
-      if (!stores.deleteMachine(mId)) return errJson("Cannot delete local machine", 400);
+      if (machine.kind === "local") return errJson("Cannot delete local machine", 400);
+      for (const session of stores.listSessions()) {
+        if (session.machineId === mId && !isTerminalSessionStatus(session.status)) {
+          sessionManager.stopSession(session.id, "The machine was removed");
+        }
+      }
+      nodeHub?.removeNode(mId);
+      stores.deleteMachine(mId);
+      wsHub.broadcast({ type: "machine.deleted", machineId: mId });
       return json({ ok: true });
     }
 

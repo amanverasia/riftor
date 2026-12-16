@@ -76,6 +76,9 @@ history, release artifacts and checksums.
 
 ### Remote nodes and SSH machines
 
+- Removing a machine stops its sessions. If it's a node, this also revokes its join token
+  and ends it. It used to stay connected without being visible, its agents went on, and
+  it was back in the list after the next restart.
 - Agents on nodes need much less bandwidth. They sent their whole answer again with every
   word, and every image that they looked at. Update your nodes to benefit.
 - Sessions on machines added with `riftor machines add --ssh` work. They never started

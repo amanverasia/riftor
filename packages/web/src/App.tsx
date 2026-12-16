@@ -342,6 +342,9 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
       case "machine.updated":
         setMachines((prev) => upsert(prev, event.machine));
         break;
+      case "machine.deleted":
+        setMachines((prev) => prev.filter((m) => m.id !== event.machineId));
+        break;
       case "session.updated":
         setSessions((prev) => upsertFirst(prev, event.session));
         liveDeltas.settle(event.session);
@@ -670,7 +673,7 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
       canManageInstall={canManageInstall}
       highlightMachineId={machinesHighlightId}
       onMachineUpdated={(m) => setMachines((prev) => upsert(prev, m))}
-      onMachineDeleted={(id) => setMachines((prev) => prev.filter((m) => m.id !== id))}
+      onMachineDeleted={(machineId) => applyServerEvent({ type: "machine.deleted", machineId })}
     />
   );
   const tailscaleView = <AccessTailscaleView engagements={engagements} principal={principal} />;
