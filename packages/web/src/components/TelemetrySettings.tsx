@@ -214,7 +214,8 @@ function UsageDataPreview() {
     <div className="mt-2 space-y-3">
       <div className="space-y-1">
         <p className="text-[11px] text-ink-muted">
-          Heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs:
+          Heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs, or less often if the
+          collector asks for it:
         </p>
         <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
           {JSON.stringify(preview.heartbeat, null, 2)}
@@ -222,8 +223,10 @@ function UsageDataPreview() {
       </div>
       <div className="space-y-1">
         <p className="text-[11px] text-ink-muted">
-          Daily summary for {preview.rollup.day} (UTC), sent once after the day ends. Sample engagements and
-          manual findings are left out; custom model names become <code>other</code>:
+          {preview.rollupPending
+            ? `The next daily summary in the queue, for ${preview.rollup.day} (UTC).`
+            : `An example of a daily summary, for ${preview.rollup.day} (UTC). None is in the queue.`}{" "}
+          Sample engagements and manual findings are left out; custom model names become <code>other</code>:
         </p>
         <pre className="max-h-80 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
           {JSON.stringify(preview.rollup, null, 2)}

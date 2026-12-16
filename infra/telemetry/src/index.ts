@@ -16,7 +16,7 @@
  * Free tier: the heartbeat reply tells clients how often to send (`intervalSec`,
  * from HEARTBEAT_INTERVAL_SEC). Clients only ever slow down, so raising it sheds
  * load without a release. INGEST_PAUSED=1 acknowledges everything without writing.
- * Old ingest rows are pruned opportunistically.
+ * The cron trigger deletes expired per-install rows once a day.
  */
 import {
   isValidTelemetryHeartbeat,
@@ -39,8 +39,6 @@ export const RETENTION_DAYS = 90;
 /** Matches the client default; the client never sends faster than this. */
 export const DEFAULT_HEARTBEAT_INTERVAL_SEC = 15 * 60;
 export const MAX_HEARTBEAT_INTERVAL_SEC = 24 * 60 * 60;
-/** Roughly one heartbeat in this many triggers a prune (instead of a cron trigger). */
-export const PRUNE_ONE_IN = 2000;
 /**
  * Default daily cap on D1 rows written by this Worker: 20% of the account-wide free
  * limit (100k/day), so a flood of forged payloads can never starve other databases.
@@ -118,10 +116,15 @@ export type HeartbeatResult = { stored: boolean; used: number | null; reason?: "
 
 export async function ingestHeartbeat(env: Env, hb: TelemetryHeartbeat, now: number): Promise<HeartbeatResult> {
   // One read decides everything, so replays and floods of a known id cost no writes.
-  const prev = await env.DB.prepare(`SELECT last_seen FROM installs_live WHERE install_id = ?1`)
-    .bind(hb.installId)
-    .first<{ last_seen: number }>();
-  if (prev && now - prev.last_seen < MIN_HEARTBEAT_GAP_MS) return { stored: false, used: 0, reason: "too_soon" };
+  const prev = await env.DB.prepare(
+    `SELECT last_seen, (SELECT writes FROM ingest_budget WHERE day = ?2) AS used
+     FROM installs_live WHERE install_id = ?1`,
+  )
+    .bind(hb.installId, utcDay(now))
+    .first<{ last_seen: number; used: number | null }>();
+  if (prev && now - prev.last_seen < MIN_HEARTBEAT_GAP_MS) {
+    return { stored: false, used: prev.used ?? 0, reason: "too_soon" };
+  }
   const firstToday = !prev || utcDay(prev.last_seen) !== utcDay(now);
 
   const used = await spendWriteBudget(env, now, 2 + (firstToday ? 1 : 0));
@@ -274,87 +277,112 @@ function isAuthorized(req: Request, env: Env): boolean {
   return !!m && timingSafeEqual(m[1]!.trim(), token);
 }
 
-export async function buildStats(env: Env, now: number, versionLimit = -1) {
-  const today = utcDay(now);
-  const since = (days: number) => utcDay(now - (days - 1) * DAY_MS);
-  const count = async (sql: string, ...args: unknown[]) =>
-    ((await env.DB.prepare(sql).bind(...args).first<{ n: number }>())?.n ?? 0) as number;
+function daysAgo(now: number, days: number): string {
+  return utcDay(now - days * DAY_MS);
+}
 
-  const liveSince = now - LIVE_WINDOW_MS;
-  const live = {
-    installs: await count(`SELECT COUNT(*) AS n FROM installs_live WHERE last_seen >= ?1`, liveSince),
-    withRunningSessions: await count(
-      `SELECT COUNT(*) AS n FROM installs_live WHERE last_seen >= ?1 AND sessions_running != '0'`,
-      liveSince,
-    ),
-    withOnlineNodes: await count(
-      `SELECT COUNT(*) AS n FROM installs_live WHERE last_seen >= ?1 AND nodes_online != '0'`,
-      liveSince,
-    ),
-  };
-  const distinctSince = (days: number) =>
-    count(`SELECT COUNT(DISTINCT install_id) AS n FROM install_days WHERE day >= ?1`, since(days));
-  const active = { day: await distinctSince(1), week: await distinctSince(7), month: await distinctSince(30) };
-
-  const mix = async (column: "version" | "os" | "arch" | "install_method") =>
-    (
-      await env.DB.prepare(
-        `SELECT ${column} AS key, COUNT(DISTINCT install_id) AS installs FROM install_days
-         WHERE day >= ?1 GROUP BY ${column} ORDER BY installs DESC, ${column} ASC LIMIT ?2`,
-      )
-        .bind(since(7), column === "version" ? versionLimit : -1)
-        .all<{ key: string; installs: number }>()
-    ).results;
-
-  const models = (
+/** Installs seen in the last 7 days, today included, by one of their properties. */
+async function mix(env: Env, now: number, column: "version" | "os" | "arch" | "install_method", limit = -1) {
+  return (
     await env.DB.prepare(
-      `SELECT provider, model, SUM(installs) AS installDays, SUM(sessions_started) AS sessionsStarted,
-         SUM(sessions_settled) AS sessionsSettled, SUM(cost_cents) / 100.0 AS costUsd,
-         SUM(findings_created) AS findingsCreated, SUM(reviews_approved) AS reviewsApproved,
-         SUM(reviews_rejected) AS reviewsRejected, SUM(reviews_need_more_evidence) AS reviewsNeedMoreEvidence,
-         SUM(sessions_reporting_usage) AS sessionsReportingUsage, SUM(tokens_input) AS tokensInput,
-         SUM(tokens_output) AS tokensOutput, SUM(tokens_cache_read) AS tokensCacheRead,
-         SUM(tokens_cache_write) AS tokensCacheWrite
-       FROM model_daily WHERE day >= ?1 GROUP BY provider, model ORDER BY sessionsStarted DESC`,
+      `SELECT ${column} AS key, COUNT(DISTINCT install_id) AS installs FROM install_days
+       WHERE day >= ?1 GROUP BY ${column} ORDER BY installs DESC, ${column} ASC LIMIT ?2`,
     )
-      .bind(since(30))
-      .all<DashboardModel>()
+      .bind(daysAgo(now, 6), limit)
+      .all<{ key: string; installs: number }>()
   ).results;
+}
+
+const MODEL_TOTALS = "SUM(sessions_started) AS sessionsStarted, SUM(cost_cents) / 100.0 AS costUsd";
+const MODEL_DETAILS = `${MODEL_TOTALS}, SUM(installs) AS installDays, SUM(sessions_settled) AS sessionsSettled,
+  SUM(findings_created) AS findingsCreated, SUM(reviews_approved) AS reviewsApproved,
+  SUM(reviews_rejected) AS reviewsRejected, SUM(reviews_need_more_evidence) AS reviewsNeedMoreEvidence,
+  SUM(sessions_reporting_usage) AS sessionsReportingUsage, SUM(tokens_input) AS tokensInput,
+  SUM(tokens_output) AS tokensOutput, SUM(tokens_cache_read) AS tokensCacheRead,
+  SUM(tokens_cache_write) AS tokensCacheWrite`;
+
+/**
+ * What the dashboard shows and nothing else, because this runs every hour. Counts that belong
+ * together come from one statement. A heartbeat between two statements could make them disagree.
+ */
+async function dashboardStats(
+  env: Env,
+  now: number,
+  modelColumns: string,
+  versionLimit?: number,
+): Promise<DashboardSnapshot> {
+  const today = utcDay(now);
+  const live = await env.DB.prepare(
+    `SELECT COUNT(*) AS installs,
+       COUNT(*) FILTER (WHERE sessions_running != '0') AS withRunningSessions,
+       COUNT(*) FILTER (WHERE nodes_online != '0') AS withOnlineNodes
+     FROM installs_live WHERE last_seen >= ?1`,
+  )
+    .bind(now - LIVE_WINDOW_MS)
+    .first<DashboardSnapshot["live"]>();
+  const active = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT install_id) FILTER (WHERE day >= ?1) AS day,
+       COUNT(DISTINCT install_id) FILTER (WHERE day >= ?2) AS week,
+       COUNT(DISTINCT install_id) AS month
+     FROM install_days WHERE day >= ?3`,
+  )
+    .bind(today, daysAgo(now, 6), daysAgo(now, 29))
+    .first<DashboardSnapshot["active"]>();
+  // Rollups only cover finished days, so their 30 days end before today.
+  const models = await env.DB.prepare(
+    `SELECT provider, model, ${modelColumns} FROM model_daily
+     WHERE day >= ?1 AND day < ?2 GROUP BY provider, model ORDER BY sessionsStarted DESC`,
+  )
+    .bind(daysAgo(now, 30), today)
+    .all<DashboardModel>();
+  return {
+    generatedAt: new Date(now).toISOString(),
+    live: live!, // Without GROUP BY, there is always a row.
+    active: active!,
+    versions: await mix(env, now, "version", versionLimit),
+    models: models.results,
+  };
+}
+
+export async function buildStats(env: Env, now: number) {
+  const today = utcDay(now);
+  const { generatedAt, live, active, versions, models } = await dashboardStats(env, now, MODEL_DETAILS);
 
   const reports = (
     await env.DB.prepare(
       `SELECT format, SUM(redacted) AS redacted, SUM(unredacted) AS unredacted FROM reports_daily
-       WHERE day >= ?1 GROUP BY format ORDER BY format`,
+       WHERE day >= ?1 AND day < ?2 GROUP BY format ORDER BY format`,
     )
-      .bind(since(30))
+      .bind(daysAgo(now, 30), today)
       .all()
   ).results;
 
   const probes = (
     await env.DB.prepare(
       `SELECT probe_class AS probeClass, SUM(runs) AS runs FROM probes_daily
-       WHERE day >= ?1 GROUP BY probe_class ORDER BY runs DESC, probe_class ASC`,
+       WHERE day >= ?1 AND day < ?2 GROUP BY probe_class ORDER BY runs DESC, probe_class ASC`,
     )
-      .bind(since(30))
+      .bind(daysAgo(now, 30), today)
       .all()
   ).results;
 
+  const budget = await env.DB.prepare("SELECT writes FROM ingest_budget WHERE day = ?1")
+    .bind(today)
+    .first<{ writes: number }>();
+
   return {
-    generatedAt: new Date(now).toISOString(),
+    generatedAt,
     today,
     live,
     active,
     last7Days: {
-      versions: await mix("version"),
-      os: await mix("os"),
-      arch: await mix("arch"),
-      installMethods: await mix("install_method"),
+      versions,
+      os: await mix(env, now, "os"),
+      arch: await mix(env, now, "arch"),
+      installMethods: await mix(env, now, "install_method"),
     },
     last30Days: { models, reports, probes },
-    writeBudget: {
-      limit: writeBudgetPerDay(env),
-      usedToday: await count(`SELECT writes AS n FROM ingest_budget WHERE day = ?1`, today),
-    },
+    writeBudget: { limit: writeBudgetPerDay(env), usedToday: budget?.writes ?? 0 },
   };
 }
 
@@ -364,16 +392,7 @@ export async function refreshDashboardSnapshot(env: Env, now = Date.now()): Prom
   if (env.INGEST_PAUSED === "1" || !env.DASHBOARD_ACCESS_AUD) return;
   // One row for the budget reservation and one for the snapshot upsert.
   if ((await spendWriteBudget(env, now, 2)) === null) return;
-  const stats = await buildStats(env, now, 8);
-  const snapshot: DashboardSnapshot = {
-    generatedAt: stats.generatedAt,
-    live: stats.live,
-    active: stats.active,
-    versions: stats.last7Days.versions,
-    models: stats.last30Days.models.map(({ provider, model, sessionsStarted, costUsd }) => ({
-      provider, model, sessionsStarted, costUsd,
-    })),
-  };
+  const snapshot = await dashboardStats(env, now, MODEL_TOTALS, 8);
   await env.DB.prepare(
     `INSERT INTO dashboard_snapshots (schema_version, generated_at, snapshot) VALUES (?1, ?2, ?3)
      ON CONFLICT(schema_version) DO UPDATE SET generated_at = excluded.generated_at, snapshot = excluded.snapshot
@@ -381,41 +400,36 @@ export async function refreshDashboardSnapshot(env: Env, now = Date.now()): Prom
   ).bind(DASHBOARD_SNAPSHOT_VERSION, now, JSON.stringify(snapshot)).run();
 }
 
+/**
+ * Deletes rows past their retention. Uses at most a tenth of the day's write budget, and
+ * only what it needs. Rows that don't fit stay for the next run.
+ */
 export async function prune(env: Env, now: number): Promise<void> {
-  const rowsPerTable = 20;
-  const cutoffMs = now - RETENTION_DAYS * DAY_MS;
-  const cutoffDay = utcDay(cutoffMs);
-  const statements = [
-    env.DB.prepare(
-      `DELETE FROM installs_live WHERE install_id IN (
-         SELECT install_id FROM installs_live WHERE last_seen < ?1 LIMIT ?2
-       )`,
-    ).bind(cutoffMs, rowsPerTable),
-    env.DB.prepare(
-      `DELETE FROM install_days WHERE (day, install_id) IN (
-         SELECT day, install_id FROM install_days WHERE day < ?1 LIMIT ?2
-       )`,
-    ).bind(cutoffDay, rowsPerTable),
-    env.DB.prepare(
-      `DELETE FROM rollup_receipts WHERE (install_id, day) IN (
-         SELECT install_id, day FROM rollup_receipts WHERE day < ?1 LIMIT ?2
-       )`,
-    ).bind(cutoffDay, rowsPerTable),
-    env.DB.prepare(
-      `DELETE FROM ingest_budget WHERE day IN (
-         SELECT day FROM ingest_budget WHERE day < ?1 LIMIT ?2
-       )`,
-    ).bind(utcDay(now - 7 * DAY_MS), rowsPerTable),
+  if (env.INGEST_PAUSED === "1") return;
+  const tables = [
+    // The smallest come first. Each can use an equal share of what the ones before it left over.
+    { name: "ingest_budget", key: "day", age: "day", keepFrom: daysAgo(now, 7) },
+    { name: "installs_live", key: "install_id", age: "last_seen", keepFrom: now - RETENTION_DAYS * DAY_MS },
+    { name: "install_days", key: "day, install_id", age: "day", keepFrom: daysAgo(now, RETENTION_DAYS) },
+    { name: "rollup_receipts", key: "install_id, day", age: "day", keepFrom: daysAgo(now, RETENTION_DAYS) },
   ];
-  // Reserve the maximum batch size before deleting, including the reservation write.
-  const used = await spendWriteBudget(env, now, statements.length * rowsPerTable + 1);
-  if (used !== null) await env.DB.batch(statements);
+  const deletes: D1PreparedStatement[] = [];
+  let cost = 1; // The reservation is a write, too.
+  for (const [i, { name, key, age, keepFrom }] of tables.entries()) {
+    const expired = `SELECT ${key} FROM ${name} WHERE ${age} < ?1 LIMIT ?2`;
+    const share = Math.ceil((Math.floor(writeBudgetPerDay(env) / 10) - cost) / (tables.length - i));
+    const found = await env.DB.prepare(`SELECT COUNT(*) AS n FROM (${expired})`)
+      .bind(keepFrom, share)
+      .first<{ n: number }>();
+    if (!found?.n) continue;
+    cost += found.n;
+    deletes.push(env.DB.prepare(`DELETE FROM ${name} WHERE (${key}) IN (${expired})`).bind(keepFrom, found.n));
+  }
+  if (deletes.length > 0 && (await spendWriteBudget(env, now, cost)) !== null) await env.DB.batch(deletes);
 }
 
 export interface HandleOptions {
   now?: number;
-  random?: () => number;
-  waitUntil?: (p: Promise<unknown>) => void;
   accessAudience?: string | undefined;
 }
 
@@ -434,11 +448,6 @@ export async function handle(req: Request, env: Env, opts: HandleOptions = {}): 
         if (!isValidTelemetryHeartbeat(body.value)) return json({ error: "invalid heartbeat" }, 400);
         if (paused) return json({ intervalSec: MAX_HEARTBEAT_INTERVAL_SEC });
         const result = await ingestHeartbeat(env, body.value, now);
-        if (result.stored && (opts.random ?? Math.random)() * PRUNE_ONE_IN < 1) {
-          const p = prune(env, now).catch(() => {});
-          if (opts.waitUntil) opts.waitUntil(p);
-          else await p;
-        }
         return json({ intervalSec: adaptiveIntervalSec(env, result.used) });
       }
       case "POST /v1/rollup": {

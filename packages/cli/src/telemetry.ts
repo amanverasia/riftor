@@ -11,7 +11,7 @@ import {
   telemetrySettingsPath,
   updateTelemetrySettings,
 } from "@riftor/server";
-import { assertKnownFlags, flagStr } from "./args.ts";
+import { assertKnownFlags, parseDataDir } from "./args.ts";
 
 export const TELEMETRY_USAGE = "riftor telemetry [status | on | off | preview] [--data-dir <dir>] [--json]";
 
@@ -20,7 +20,7 @@ export function resolveTelemetryDataDir(
   env: Record<string, string | undefined> = process.env,
   home: string = homedir(),
 ): string {
-  return resolve(flagStr(flags, "data-dir") || env.RIFTOR_DATA_DIR || join(home, ".riftor"));
+  return resolve(parseDataDir(flags["data-dir"]) ?? (env.RIFTOR_DATA_DIR || join(home, ".riftor")));
 }
 
 export function describeTelemetryStatus(status: TelemetryStatus): string {
@@ -52,7 +52,7 @@ export function formatTelemetryStatus(status: TelemetryStatus, settingsPath: str
 }
 
 /**
- * Builds the exact next heartbeat and daily rollup locally without starting
+ * Builds the next heartbeat and daily rollup locally without starting
  * the server or mutating `~/.riftor/telemetry.json` / `riftor.db`.
  */
 export function buildLocalTelemetryPreview(opts: {
@@ -73,7 +73,6 @@ export function buildLocalTelemetryPreview(opts: {
       env: opts.env,
       release: opts.release,
       now: opts.now,
-      readOnly: true,
     });
   } finally {
     db.close();
@@ -86,10 +85,12 @@ export function formatTelemetryPreview(preview: TelemetryPreview): string {
     `Status:   ${describeTelemetryStatus(preview.status)}`,
     `Endpoint: ${preview.status.endpoint}`,
     "",
-    `Heartbeat (every ${mins} min):`,
+    `Heartbeat (every ${mins} min, or less often if the collector asks for it):`,
     JSON.stringify(preview.heartbeat, null, 2),
     "",
-    `Daily rollup (${preview.rollup.day} UTC):`,
+    preview.rollupPending
+      ? `Next daily rollup in the queue (${preview.rollup.day} UTC):`
+      : `Example of a daily rollup (${preview.rollup.day} UTC). None is in the queue:`,
     JSON.stringify(preview.rollup, null, 2),
   ].join("\n");
 }

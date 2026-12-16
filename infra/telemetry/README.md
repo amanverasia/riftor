@@ -34,13 +34,20 @@ triggers per account).
   no secondary indexes.
 - **One hourly cron trigger** refreshes the dashboard snapshot. Each successful
   refresh uses two rows of the daily write budget, including the reservation.
-  Dashboard requests read that row by primary key. About 1 stored heartbeat in
-  2000 attempts a bounded cleanup of expired ingest rows.
+  Dashboard requests read that row by primary key.
+- **Daily cleanup.** The run at midnight UTC also deletes expired rows: those of
+  single installs (`installs_live`, `install_days`, `rollup_receipts`) after 90
+  days, and the write budgets of past days after 7. It may use a tenth of the
+  daily write budget, so about 2,000 rows by default. 100 installs that run every
+  day need about 200. It reserves only what it deletes, and the rest waits for the
+  next day. Two of the tables have no index by age, because an index would double
+  their writes. That is why this doesn't run every hour.
 - **Remote throttle without a release.** Raise `HEARTBEAT_INTERVAL_SEC` (900 to
   86400) in `wrangler.jsonc` and redeploy. Clients follow it, but never send faster
   than their own 15-minute default.
 - **Kill switch.** `INGEST_PAUSED = "1"` acknowledges everything without touching
-  D1 and backs clients off to one heartbeat a day.
+  D1 and backs clients off to one heartbeat a day. The cleanup and the dashboard
+  refresh stop, too.
 - **Daily write budget.** `WRITE_BUDGET_PER_DAY` (default 20,000, 20% of the
   account's D1 limit) caps every row this Worker writes, the budget row included.
   Once spent, heartbeats are acknowledged without writing and rollups get `503`
@@ -48,7 +55,8 @@ triggers per account).
   80%, heartbeat replies double / quadruple `intervalSec`. `GET /v1/stats` shows
   `writeBudget.usedToday`.
 - **Replays are free.** A heartbeat from an install seen in the last 10 minutes, or
-  a rollup already received, is answered from a read and writes nothing.
+  a rollup already received, is answered from a read and writes nothing. The reply
+  to such a heartbeat still has the `intervalSec` that the day's budget calls for.
 - If the free limits are hit anyway, Cloudflare rejects requests until midnight UTC.
   Clients drop failed sends silently. On the free plan there is no overage billing.
 
@@ -92,12 +100,27 @@ bun run deploy
 bun run wrangler secret put STATS_TOKEN   # >= 24 chars, e.g. openssl rand -hex 32
 ```
 
+Nothing deploys this Worker automatically. It checks payloads with the validators it
+was built with, so deploy it before a Riftor release that changes
+`packages/contracts/src/telemetry.ts`.
+
 ## Read stats
 
 ```bash
 curl -s -H "Authorization: Bearer $(cat ~/.config/riftor/telemetry-stats-token)" \
   https://telemetry.riftor.dev/v1/stats | jq
 ```
+
+All days are UTC days:
+
+- `live`: installs with a heartbeat in the last 10 minutes, and how many of them
+  have running sessions or online nodes.
+- `active`: installs seen today, in the last 7 days and in the last 30 days. Each
+  period includes today.
+- `last7Days`: the installs of those 7 days by version, OS, CPU type and install
+  method. Only the first heartbeat of a day counts, so an upgrade shows up on the
+  next day with a heartbeat. An install can count for more than one version.
+- `last30Days`: the daily rollups of the 30 finished days before today.
 
 Open `/v1/stats/dashboard` on the collector to view the latest hourly snapshot.
 Each page includes its UTC generation time. If refreshes stop, the last snapshot

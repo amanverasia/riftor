@@ -2,6 +2,7 @@ import {
   isValidTelemetryHeartbeat,
   isValidTelemetryRollup,
   type TelemetryPreview,
+  type TelemetryRollup,
   type Loose,
 } from "@riftor/contracts";
 import type { RiftorStores } from "../db/stores.ts";
@@ -15,7 +16,13 @@ import {
   setTelemetryState,
   utcDay,
 } from "./rollup.ts";
-import { detectInstallMethod, isReleaseBuild, resolveTelemetryStatus } from "./settings.ts";
+import {
+  detectInstallMethod,
+  isReleaseBuild,
+  resolveTelemetryStatus,
+  telemetryEnvOptOut,
+  type TelemetrySettingsFile,
+} from "./settings.ts";
 
 export const HEARTBEAT_INTERVAL_MS = 15 * 60 * 1000;
 /** Upper bound on a server-requested heartbeat interval. */
@@ -27,6 +34,12 @@ export const ROLLUP_RETRY_MS = 60 * 60 * 1000;
 
 const STATE_LAST_SENT_DAY = "rollup.lastSentDay";
 const STATE_LAST_ATTEMPT_AT = "rollup.lastAttemptAt";
+/**
+ * OFF while an environment variable or an unreadable settings file stops everything. Afterwards,
+ * the UTC day on which that ended. The saved setting has its own date in telemetry.json.
+ */
+const STATE_FORCED_OFF = "rollup.forcedOff";
+const OFF = "off";
 
 type Env = Record<string, string | undefined>;
 
@@ -45,31 +58,53 @@ export interface TelemetrySenderOptions {
 
 const PLACEHOLDER_INSTALL_ID = "0".repeat(32);
 
-/** Builds exactly what the sender would send next, through the same builders. */
+/**
+ * The last UTC day on which usage data was off, even if only for a part of it. Summaries
+ * for that day and for earlier ones are never sent.
+ */
+function offThrough(db: TelemetryStores["db"], settings: TelemetrySettingsFile, now: Date): string {
+  const forced = getTelemetryState(db, STATE_FORCED_OFF) ?? "";
+  const days = [settings.rollupsAfter ?? "", forced === OFF ? utcDay(now) : forced];
+  return days.sort().at(-1)!;
+}
+
+/**
+ * Shows the next summary in the queue, or yesterday's counts as an example if there is none.
+ * Reads only: it sends nothing and leaves the queue and the settings alone.
+ */
 export function buildTelemetryPreview(
-  opts: Loose<Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release" | "now"> & { readOnly?: boolean }>,
+  opts: Loose<Pick<TelemetrySenderOptions, "dataDir" | "stores" | "env" | "release" | "now">>,
 ): TelemetryPreview {
   const env = opts.env ?? process.env;
   const release = opts.release ?? isReleaseBuild(env);
   const now = opts.now?.() ?? new Date();
-  const { status, settings } = resolveTelemetryStatus({
-    dataDir: opts.dataDir,
-    env,
-    release,
-    now,
-    readOnly: opts.readOnly,
-  });
+  const { db } = opts.stores;
+  const { status, settings } = resolveTelemetryStatus({ dataDir: opts.dataDir, env, release, now, readOnly: true });
   const installId = settings?.installId ?? PLACEHOLDER_INSTALL_ID;
+
+  let queued: TelemetryRollup | undefined;
+  if (status.active && settings) {
+    const lastOff = offThrough(db, settings, now);
+    for (const day of pendingRollupDays(getTelemetryState(db, STATE_LAST_SENT_DAY), now)) {
+      if (day <= lastOff) continue;
+      const rollup = buildRollup(db, installId, day);
+      if (isEmptyRollup(rollup)) continue;
+      queued = rollup;
+      break;
+    }
+  }
   return {
     status,
     heartbeat: buildHeartbeat(opts.stores, installId, detectInstallMethod(release)),
     intervalSec: HEARTBEAT_INTERVAL_MS / 1000,
-    rollup: buildRollup(opts.stores.db, installId, addDays(utcDay(now), -1)),
+    rollupPending: queued !== undefined,
+    rollup: queued ?? buildRollup(db, installId, addDays(utcDay(now), -1)),
   };
 }
 
 /**
- * Sends a heartbeat every few minutes and each finished UTC day's rollup once.
+ * Sends a heartbeat every few minutes and each finished UTC day's rollup once,
+ * except for days on which usage data was off.
  * Status is re-resolved before every request, so an opt-out takes effect at once,
  * even mid-backfill. The sender only ever reads telemetry.json; its bookkeeping
  * lives in SQLite so it can never overwrite an admin's choice.
@@ -92,8 +127,18 @@ export class TelemetrySender {
   }
 
   start(): void {
+    if (this.stopped) return;
+    // Note this right away, and from source as well: the server could stop before the first tick,
+    // and the next start may be a release without the variable.
+    if (telemetryEnvOptOut(this.env)) {
+      try {
+        this.noteForcedOff(true);
+      } catch {
+        // Telemetry must never stop the server from starting.
+      }
+    }
     // Source checkouts and tests never schedule anything.
-    if (!this.release || this.stopped) return;
+    if (!this.release) return;
     this.schedule(this.opts.firstDelayMs ?? FIRST_HEARTBEAT_DELAY_MS);
   }
 
@@ -117,8 +162,19 @@ export class TelemetrySender {
     return Math.max(this.opts.intervalMs ?? HEARTBEAT_INTERVAL_MS, this.serverIntervalMs);
   }
 
+  private noteForcedOff(off: boolean): void {
+    const { db } = this.opts.stores;
+    const wasOff = getTelemetryState(db, STATE_FORCED_OFF) === OFF;
+    if (off && !wasOff) setTelemetryState(db, STATE_FORCED_OFF, OFF);
+    if (!off && wasOff) setTelemetryState(db, STATE_FORCED_OFF, utcDay(this.now()));
+  }
+
   private currentStatus() {
-    return resolveTelemetryStatus({ dataDir: this.opts.dataDir, env: this.env, release: this.release, now: this.now() });
+    const current = resolveTelemetryStatus({ dataDir: this.opts.dataDir, env: this.env, release: this.release, now: this.now() });
+    const { active, reason } = current.status;
+    if (active) this.noteForcedOff(false);
+    else if (reason === "disabled_by_env" || reason === "settings_unreadable") this.noteForcedOff(true);
+    return current;
   }
 
   private async post(path: string, endpoint: string, body: unknown): Promise<Response> {
@@ -181,6 +237,7 @@ export class TelemetrySender {
       for (const day of days) {
         const { status, settings } = this.currentStatus();
         if (!status.active || !settings) break;
+        if (day <= offThrough(db, settings, now)) continue;
         const rollup = buildRollup(db, settings.installId, day);
         if (isEmptyRollup(rollup)) {
           setTelemetryState(db, STATE_LAST_SENT_DAY, day);

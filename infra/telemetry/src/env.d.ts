@@ -37,5 +37,4 @@ export interface Env {
 export interface ExecutionContext {
   /** Set by Workers only after Cloudflare Access authenticates this invocation. */
   access?: { aud: string };
-  waitUntil(promise: Promise<unknown>): void;
 }

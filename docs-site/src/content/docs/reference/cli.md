@@ -33,9 +33,9 @@ riftor telemetry [status | on | off | preview] [--data-dir <dir>] [--json]
 | `status` (default) | Show the saved preference, effective status, endpoint and settings path. |
 | `off` | Save a local opt-out. |
 | `on` | Enable the local setting. Environment opt-outs still take precedence and source builds do not send. |
-| `preview` | Show the next heartbeat and daily summary without sending them. |
+| `preview` | Show the next heartbeat and the next daily summary in the queue, or an example if there is none. Sends nothing. |
 
-These commands use the local data directory (`--data-dir`, then `RIFTOR_DATA_DIR`, then `~/.riftor`). Only `preview` can query a running control plane: it does so when you explicitly pass `--url`, `--host`, `--port` or `--token`. See [Telemetry and opt-out](/reference/telemetry/) for the fields and environment overrides.
+These commands use the local data directory (`--data-dir`, then `RIFTOR_DATA_DIR`, then `~/.riftor`). If `--data-dir` is there without a directory, they stop with an error and change nothing. Only `preview` can query a running control plane: it does so when you explicitly pass `--url`, `--host`, `--port` or `--token`. See [Telemetry and opt-out](/reference/telemetry/) for the fields and environment overrides.
 
 ## `riftor start`
 

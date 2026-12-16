@@ -103,8 +103,8 @@ test("opening Settings refreshes the notice's status and explains a new environm
 
 test("only the current usage preview can render, and retry clears only its own error", async ({ page }) => {
   const previews: Route[] = [];
-  const payload = (version: string) => ({
-    json: { heartbeat: { version }, intervalSec: 900, rollup: { day: "2026-01-01" } },
+  const payload = (version: string, rollupPending: boolean) => ({
+    json: { heartbeat: { version }, intervalSec: 900, rollupPending, rollup: { day: "2026-01-01" } },
   });
   await page.route(telemetry, (route) => route.fulfill(
     route.request().method() === "PUT" ? unavailable : { json: { status: { ...enabled, noticeAcknowledged: true } } },
@@ -124,11 +124,12 @@ test("only the current usage preview can render, and retry clears only its own e
   await toggle.click();
   await toggle.click();
   await expect.poll(() => previews.length).toBe(2);
-  await previews[1]!.fulfill(payload("newer"));
+  await previews[1]!.fulfill(payload("newer", true));
   await expect(heartbeat).toContainText("newer");
-  await previews[0]!.fulfill(payload("older"));
+  await previews[0]!.fulfill(payload("older", false));
   await (await previews[0]!.request().response())?.finished();
   await expect(heartbeat).toContainText("newer");
+  await expect(section.getByText("The next daily summary in the queue, for 2026-01-01 (UTC).")).toBeVisible();
 
   await toggle.click();
   await toggle.click();
@@ -138,8 +139,9 @@ test("only the current usage preview can render, and retry clears only its own e
   await expect(heartbeat).toHaveCount(0);
   await section.getByRole("button", { name: "Retry" }).click();
   await expect.poll(() => previews.length).toBe(4);
-  await previews[3]!.fulfill(payload("recovered"));
+  await previews[3]!.fulfill(payload("recovered", false));
   await expect(heartbeat).toContainText("recovered");
+  await expect(section.getByText("An example of a daily summary, for 2026-01-01 (UTC). None is in the queue.")).toBeVisible();
   await expect(section.getByRole("alert")).toHaveCount(1);
   await expect(saveError).toBeVisible();
 });

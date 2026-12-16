@@ -26,6 +26,7 @@ import {
   isEmptyRollup,
   pendingRollupDays,
   recordReportGenerated,
+  recordSessionTokenUsage,
   setTelemetryState,
 } from "./rollup.ts";
 import { ROLLUP_RETRY_MS, TelemetrySender, buildTelemetryPreview } from "./sender.ts";
@@ -110,14 +111,34 @@ describe("model id normalization", () => {
     expect(normalizeTelemetryModel("claude-opus-5-5@acme-arn")).toBe("claude-opus-5.5");
     expect(normalizeTelemetryModel("arn:aws:bedrock:us-east-1:123456789012:acme")).toBe("other");
     expect(normalizeTelemetryModel("claude-opus-5-5-acme")).toBe("other");
-    // Canonical outputs are fixed points, which is what the validator relies on.
-    for (const id of ["claude-opus-5.5", "gpt-6.2-astra", "o4-mini", "gemini-4-neon", "qwen3-coder", "glm-5"]) {
+    // Canonical outputs are fixed points. The validator and the daily token table rely on it.
+    for (const id of [
+      "claude-opus-5.5",
+      "gpt-6.2-astra",
+      "o4-mini",
+      "gemini-4-neon",
+      "grok-5-fast",
+      "deepseek-v4.1-flash",
+      "kimi-k3.1-pro",
+      "qwen3-coder",
+      "glm-5",
+      "mistral-large",
+      "other",
+      "unreported",
+    ]) {
       expect(normalizeTelemetryModel(id)).toBe(id);
     }
   });
 });
 
 describe("rollup validator", () => {
+  test("accepts every whole cent amount", () => {
+    for (let cents = 0; cents <= 1000; cents++) {
+      const costUsd = cents / 100;
+      expect([costUsd, isValidTelemetryRollup(validRollup({ models: [{ ...emptyRow("pi", "other"), costUsd }] }))]).toEqual([costUsd, true]);
+    }
+  });
+
   test("accepts a well-formed rollup and rejects anything else", () => {
     expect(isValidTelemetryRollup(validRollup())).toBe(true);
     expect(isValidTelemetryRollup({ ...validRollup(), engagement: "x" })).toBe(false);
@@ -303,6 +324,37 @@ describe("rollup sender", () => {
     return { dir, db, stores };
   }
   const now = () => new Date("2026-12-08T09:00:00Z");
+
+  test("sends a 29 cent session without a model as one row, and then the later days", async () => {
+    const { dir, db, stores } = setup();
+    const created = at("2026-12-05");
+    db.query(
+      `INSERT INTO engagements (id, name, slug, workdir, scope_json, created_at, updated_at)
+       VALUES ('eng', 'Example', 'example', '.', '{}', ?1, ?1)`,
+    ).run(created);
+    db.query(
+      `INSERT INTO sessions (id, engagement_id, machine_id, provider, role, title, workdir, status, cost_usd, created_at, updated_at)
+       VALUES ('ses', 'eng', 'mch', 'pi', 'tester', 'Example', '.', 'idle', 0.29, ?1, ?1)`,
+    ).run(created);
+    recordSessionTokenUsage(
+      db,
+      { id: "ses", engagementId: "eng", provider: "pi" },
+      { input: 100, output: 0, cacheRead: 0, cacheWrite: 0 },
+      new Date(created),
+    );
+    setTelemetryState(db, "rollup.lastSentDay", "2026-12-04");
+    const sent: TelemetryRollup[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)) as TelemetryRollup);
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+    const sender = new TelemetrySender({ dataDir: dir, stores, env: NO_ENV, release: true, fetchImpl, now });
+    expect(await sender.sendPendingRollups()).toBe(3);
+    expect(sent[0]!.models).toEqual([
+      { ...emptyRow("pi", "unreported"), sessionsStarted: 1, costUsd: 0.29, sessionsReportingUsage: 1, tokensInput: 100 },
+    ]);
+    expect(sent.map((r) => r.day)).toEqual(["2026-12-05", "2026-12-06", "2026-12-07"]);
+  });
 
   test("backfills unsent days in order and records progress in SQLite, never telemetry.json", async () => {
     const { dir, db, stores } = setup();

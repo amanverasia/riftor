@@ -6,6 +6,20 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### Usage data
+
+- A day on which usage data was off, even for a part of it, is never sent. After you turn
+  it back on, the first daily summary covers the next day. See
+  [the rule](https://docs.riftor.dev/reference/telemetry/#turn-it-back-on).
+- Daily summaries no longer get stuck if a model cost, for example, exactly $0.29. Riftor
+  took such an amount for an error and held back that day and the ones after it.
+- Sessions that don't report their model appear once in a daily summary. Their tokens used
+  to be counted under another name than their starts.
+- The preview shows the next summary in the queue. If there is none, it shows yesterday's
+  counts and says that it's an example.
+- `riftor telemetry` stops with an error if `--data-dir` is there without a directory. It
+  used to read or change the default installation instead.
+
 ## [1.13.0](https://github.com/amanverasia/riftor/releases/tag/v1.13.0) — 2026-12-16
 
 - Riftor can be installed with Homebrew. The old command failed, because Homebrew no
