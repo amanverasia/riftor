@@ -1,4 +1,4 @@
-import type { Loose, Machine, ProviderKind, SessionProviderBinary } from "@riftor/contracts";
+import { defaultProvider, type Loose, type Machine, type ProviderKind, type SessionProviderBinary } from "@riftor/contracts";
 import { classifySessionError } from "../../runtime/errorClassifier.ts";
 import {
   assessMachineReadiness,
@@ -133,7 +133,7 @@ export async function machineRoutes(ctx: RouteContext): Promise<Response | null>
     }
 
     if (sub === "models" && method === "GET") {
-      const provider = (url.searchParams.get("provider") || "omp") as ProviderKind;
+      const provider = (url.searchParams.get("provider") || defaultProvider(machine)) as ProviderKind;
       const refresh = url.searchParams.get("refresh") === "1";
       const models = await sessionManager.models.list(mId, provider, refresh);
       return json({ models });

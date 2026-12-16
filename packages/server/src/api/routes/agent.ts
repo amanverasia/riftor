@@ -113,8 +113,8 @@ export async function agentRoutes(ctx: RouteContext): Promise<Response | null> {
       return errJson("Forbidden: token restricted to another engagement", 403);
     }
     const delegateParentId = sessionCtx?.sessionId || body.parentSessionId;
+    const parent = delegateParentId ? stores.getSession(delegateParentId) : undefined;
     if (delegateParentId) {
-      const parent = stores.getSession(delegateParentId);
       if (!parent || parent.engagementId !== engagementId) {
         return errJson("parentSessionId must be an existing session in the same engagement", 400);
       }
@@ -146,7 +146,8 @@ export async function agentRoutes(ctx: RouteContext): Promise<Response | null> {
       role: body.role ?? "recon",
       machineId,
       workdir,
-      provider: body.provider ?? "omp",
+      // The same as its parent's, because others may not be installed or signed in.
+      provider: body.provider ?? (parent?.provider === "acp" ? undefined : parent?.provider),
       title: body.title,
       initialPrompt: body.task,
     });

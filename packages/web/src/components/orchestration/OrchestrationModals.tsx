@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import type {
-  AgentSession,
-  AvailableModel,
-  Engagement,
-  Machine,
-  ProviderKind,
+import {
+  type AgentSession,
+  type AvailableModel,
+  type Engagement,
+  type Machine,
+  type ProviderKind,
+  defaultProvider,
 } from "@riftor/contracts";
 import { Network, X, Zap } from "lucide-react";
 import { apiFetch } from "../../api.ts";
@@ -49,7 +50,9 @@ export function OrchestrationModals({
   const [orchGoal, setOrchGoal] = useState("");
   const [orchParentId, setOrchParentId] = useState("");
   const [orchMachineId, setOrchMachineId] = useState(machines[0]?.id ?? "mch_local");
-  const [orchProvider, setOrchProvider] = useState<ProviderKind>("omp");
+  const orchMachine = machines.find((m) => m.id === orchMachineId);
+  const [chosenProvider, setOrchProvider] = useState<ProviderKind | null>(null);
+  const orchProvider = chosenProvider ?? defaultProvider(orchMachine);
   const [orchModel, setOrchModel] = useState("");
   const [machineModels, setMachineModels] = useState<AvailableModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -193,7 +196,7 @@ export function OrchestrationModals({
               }}
               className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs text-ink"
             >
-              <ProviderOptions machine={machines.find((m) => m.id === orchMachineId)} />
+              <ProviderOptions machine={orchMachine} />
             </select>
           </label>
           <label className="block text-xs font-medium text-ink-2">
