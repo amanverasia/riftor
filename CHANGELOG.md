@@ -6,8 +6,19 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+## [1.12.0](https://github.com/amanverasia/riftor/releases/tag/v1.12.0) — 2026-12-16
+
 Riftor is now licensed under the [Apache License 2.0](LICENSE). Release archives
 include a copy.
+
+**When you update:**
+
+- Please update soon, because this version fixes security problems. A malformed message
+  from a node could end Riftor, and a removed node kept its access. An approval could
+  hide a part of its command. A cURL command made from captured traffic could run a part
+  of that traffic in your shell.
+- Update your nodes as well. Older ones still work, but some fixes are on their side.
+- If you use the API or MCP from your own scripts, read the next section first.
 
 ### Changes to the API and MCP
 
@@ -225,5 +236,4 @@ include a copy.
 ## [1.11.0](https://github.com/amanverasia/riftor/releases/tag/v1.11.0) — 2026-12-09
 
 See the [release notes](https://github.com/amanverasia/riftor/releases/tag/v1.11.0)
-for the changes shipped in this version. The entries above describe work on
-`main` since that tag.
+for the changes shipped in this version.

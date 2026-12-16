@@ -17,7 +17,7 @@ curl -s http://127.0.0.1:4777/api/health
 {
   "ok": true,
   "service": "riftor",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "bindMode": "loopback",
   "database": "ok",
   "uptimeSec": 5231
