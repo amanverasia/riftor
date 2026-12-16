@@ -548,11 +548,11 @@ export class NodeHub {
         continue;
       }
 
+      lostSessionIds.push(session.id);
       // Already surfaced as an error: keep its original detail rather than
       // overwriting it with a generic "lost" message.
       if (session.status === "error") continue;
 
-      lostSessionIds.push(session.id);
       const updated = this.stores.updateSessionState(session.id, {
         status: "error",
         statusDetail: `Session lost after node reconnect: it is no longer running on ${machineName}. Resume to continue.`,

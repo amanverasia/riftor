@@ -10,11 +10,16 @@ describe("agents on a remote node", () => {
   let dir: ReturnType<typeof tempDirectory>;
   let agent: ReturnType<typeof installFakeAgent>;
   let srv: RiftorServerHandle;
+  let nodeToken: string;
   let node: NodeDaemonHandle;
   let machineId: string;
   let engagementId: string;
 
   const boot = (port: number) => startRiftorServer({ dataDir: join(dir.path, "server"), port, host: "127.0.0.1" });
+  const joinNode = () =>
+    startRiftorNodeDaemon({
+      controlPlaneUrl: srv.url, token: nodeToken, name: "kali", workdir: join(dir.path, "node"), heartbeatMs: 100,
+    });
 
   async function until(condition: () => boolean): Promise<void> {
     while (!condition()) await Bun.sleep(10);
@@ -43,10 +48,8 @@ describe("agents on a remote node", () => {
     engagementId = srv.stores.createEngagement({
       name: "Acme", scope: { target: "acme.test", inScope: ["acme.test"], outOfScope: [], mode: "strict" },
     }).id;
-    node = await startRiftorNodeDaemon({
-      controlPlaneUrl: srv.url, token: srv.stores.tokens.createNodeToken({ label: "kali" }).rawToken,
-      name: "kali", workdir: join(dir.path, "node"), heartbeatMs: 100,
-    });
+    nodeToken = srv.stores.tokens.createNodeToken({ label: "kali" }).rawToken;
+    node = await joinNode();
     machineId = await node.waitConnected();
   });
 
@@ -96,6 +99,20 @@ describe("agents on a remote node", () => {
     expect(agent.isRunning(id)).toBe(true);
     await until(() => srv.nodeHub.isConnected(machineId));
     await until(() => !agent.isRunning(id));
+  });
+
+  test("can be resumed after an error, even if their node has restarted since", async () => {
+    const { id } = await start(machineId);
+    srv.stores.updateSessionState(id, { status: "error", statusDetail: "Provider error: 529 Overloaded" });
+    node.stop();
+    await until(() => !agent.isRunning(id) && !srv.nodeHub.isConnected(machineId));
+    node = await joinNode();
+    await node.waitConnected();
+    expect(srv.stores.getSession(id)).toMatchObject({ status: "error", statusDetail: "Provider error: 529 Overloaded" });
+
+    useFakeAgent(machineId);
+    expect((await srv.sessionManager.resumeSession(id)).status).toBe("idle");
+    expect(agent.isRunning(id)).toBe(true);
   });
 
   test("end at the next heartbeat if the request to stop them got lost", async () => {

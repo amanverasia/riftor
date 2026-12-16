@@ -65,6 +65,7 @@ import {
   mapSession,
   mapSessionMessage,
 } from "./rows.ts";
+import { ScanStore } from "./scanStore.ts";
 import { TokenStore } from "./tokenStore.ts";
 import { nowIso, parseList, slugify } from "./util.ts";
 import { scaffoldEngagementWorkdir } from "./workdir.ts";
@@ -86,6 +87,7 @@ function isUniqueConstraintError(err: unknown): boolean {
 
 export class RiftorStores {
   readonly tokens: TokenStore;
+  readonly scans: ScanStore;
   private readonly evidenceChain: EvidenceChain;
 
   constructor(
@@ -93,6 +95,7 @@ export class RiftorStores {
     public readonly defaultWorkdirRoot: string,
   ) {
     this.tokens = new TokenStore(db);
+    this.scans = new ScanStore(db);
     this.evidenceChain = new EvidenceChain(db);
   }
 

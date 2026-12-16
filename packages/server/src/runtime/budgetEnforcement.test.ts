@@ -8,7 +8,7 @@ import { loadConfig } from "../config.ts";
 import { openDatabase } from "../db/database.ts";
 import { RiftorStores } from "../db/stores.ts";
 import { NodeHub } from "./nodeHub.ts";
-import { SessionManager } from "./sessionManager.ts";
+import { SessionManager, type SessionTurnResult } from "./sessionManager.ts";
 
 const MOCK_AGENT_SCRIPT = `
 const readline = require("readline");
@@ -256,8 +256,11 @@ describe("Active Budget Enforcement in SessionManager", () => {
     const ses = await createMockSession(eng.id);
     stores.updateSessionState(ses.id, { costUsd: 1.25 });
 
+    const results: SessionTurnResult[] = [];
+    sessionManager.onSessionIdle(ses.id, (result) => results.push(result));
     await sessionManager.sendPrompt(ses.id, "Denied prompt");
     const gate = stores.listApprovals("pending").find((a) => a.sessionId === ses.id)!;
+    expect(results).toEqual([]);
 
     const denied = sessionManager.resolveApproval(gate.id, {
       approved: false,
@@ -265,6 +268,7 @@ describe("Active Budget Enforcement in SessionManager", () => {
       resolvedBy: "operator-bob",
     });
     expect(denied.status).toBe("denied");
+    expect(results).toEqual([{ ok: false, error: "Budget override denied: Budget cap reached for today" }]);
 
     // Give runtime a moment to verify nothing was dispatched
     await new Promise((r) => setTimeout(r, 50));

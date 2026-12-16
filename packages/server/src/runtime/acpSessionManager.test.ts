@@ -212,8 +212,7 @@ describe("SessionManager ACP runtime", () => {
       .map((m) => m.content);
     expect(assistant).toContain("ACP says: hello");
 
-    // A second registration returns the completed turn immediately, which
-    // only happens when completedTurns/lastCompletedResult were recorded.
+    // A second registration returns the completed turn immediately.
     const replay: SessionTurnResult[] = [];
     sessionManager.onSessionIdle(session.id, (res) => replay.push(res));
     await new Promise((r) => setTimeout(r, 0));
