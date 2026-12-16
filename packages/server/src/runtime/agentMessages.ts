@@ -19,17 +19,20 @@ export function extractTextFromAgentMessage(msg: unknown): { text: string; think
   return { text: textParts.join("\n"), thinking: thinkingParts.join("\n"), role };
 }
 
+/** How much of a tool's output the transcript keeps. */
+export const MAX_TOOL_OUTPUT_CHARS = 12_000;
+
 export function extractToolOutputText(result: unknown): string {
   if (typeof result === "string") return result;
   if (!result || typeof result !== "object") return JSON.stringify(result ?? "");
   const rec = result as Record<string, unknown>;
   if (Array.isArray(rec.content)) {
     return rec.content
-      .map((item) =>
-        item && typeof item === "object" && "text" in item
-          ? String((item as Record<string, unknown>).text)
-          : JSON.stringify(item),
-      )
+      .map((item) => {
+        if (!item || typeof item !== "object") return JSON.stringify(item);
+        if ("text" in item) return String(item.text);
+        return "type" in item && item.type === "image" ? "[Image]" : JSON.stringify(item);
+      })
       .join("\n");
   }
   return JSON.stringify(result);

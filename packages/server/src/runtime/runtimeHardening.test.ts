@@ -269,10 +269,10 @@ describe("Runtime hardening (#155, #156, #157)", () => {
     }
   });
 
-  test("#157: PiRpcClient and AcpClient drop oversized >4MiB stdout lines and keep parsing subsequent frames", async () => {
+  test("#157: PiRpcClient and AcpClient drop oversized >16MiB stdout lines and keep parsing subsequent frames", async () => {
     const oversizedScript = `
-      process.stdout.write("A".repeat(4 * 1024 * 1024 + 128) + "\\n");
-      process.stdout.write(JSON.stringify({ type: "ready", protocolVersion: 1 }) + "\\n");
+      process.stdout.write("A".repeat(16 * 1024 * 1024 + 128) + "\\n");
+      process.stdout.write(JSON.stringify({ type: "agent_start" }) + "\\n");
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1, agentCapabilities: {} } }) + "\\n");
       setTimeout(() => {}, 200);
     `;
@@ -293,7 +293,7 @@ describe("Runtime hardening (#155, #156, #157)", () => {
     try {
       for (let i = 0; i < 40 && piFrames.length === 0; i++) await new Promise((r) => setTimeout(r, 25));
       expect(piStderr.some((s) => s.includes("[stdout truncated]"))).toBe(true);
-      expect(piFrames.some((f) => f.type === "ready")).toBe(true);
+      expect(piFrames).toEqual([{ type: "agent_start" }]);
     } finally {
       piClient.stop();
     }

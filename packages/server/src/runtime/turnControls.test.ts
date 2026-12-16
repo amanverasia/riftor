@@ -7,7 +7,7 @@ import { tempDirectory } from "../test/tempDirectory.ts";
 import { type NodeDaemonHandle, startRiftorNodeDaemon } from "./nodeDaemon.ts";
 
 // Sends what omp and pi send. A prompt with "wait" keeps it busy until it's aborted, or until
-// another prompt arrives.
+// another prompt arrives. With "overloaded", its provider fails at first.
 const AGENT = `#!${process.execPath}
 let model = { provider: "acme", id: "large" };
 let thinkingLevel = "medium";
@@ -18,7 +18,12 @@ const say = (message) => send({ type: "message_end", message: { role: "assistant
 function turn(text) {
   busy = true;
   send({ type: "agent_start" });
-  if (!text.includes("wait")) end({ content: [{ type: "text", text: "Answer to: " + text }], stopReason: "stop" });
+  if (text.includes("overloaded")) {
+    say({ content: [], stopReason: "error", errorMessage: "529 Overloaded" });
+    send({ type: "agent_end", messages: [], willRetry: true });
+    send({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 100 });
+    setTimeout(() => turn("It works again"), 100);
+  } else if (!text.includes("wait")) end({ content: [{ type: "text", text: "Answer to: " + text }], stopReason: "stop" });
 }
 function end(message) {
   say(message);
@@ -139,6 +144,18 @@ describe("controls of a session", () => {
         model: "acme/small", thinkingLevel: "off",
       });
     });
+  });
+
+  test.each(["this machine", "a remote node"])("a scan on %s goes on if the provider was only overloaded for a moment", async (where) => {
+    const { goalId, reconSession } = await srv.orchestrator.startScanPipeline({
+      engagementId, target: "overloaded.acme.test", scanType: "baseline", machineId: where === "this machine" ? "mch_local" : remoteId,
+    });
+    await until(() => session(reconSession.id).lastActivity === "Trying again after a provider error…");
+    expect(session(reconSession.id).status).toBe("working");
+    const goal = () => srv.stores.listExploration(engagementId).find(({ id }) => id === goalId)!;
+    await until(() => goal().status !== "in_progress");
+    expect(goal().status).toBe("completed");
+    expect(transcript(reconSession.id).slice(1)).toEqual(["system: Provider error: 529 Overloaded", "assistant: Answer to: It works again"]);
   });
 
   test("an unknown thinking level is refused", async () => {

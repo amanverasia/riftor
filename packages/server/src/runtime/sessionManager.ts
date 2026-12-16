@@ -28,6 +28,7 @@ import {
   extractAcpContentText,
   extractTextFromAgentMessage,
   extractToolOutputText,
+  MAX_TOOL_OUTPUT_CHARS,
   normalizeAvailableModels,
 } from "./agentMessages.ts";
 import { approvalAlreadyResolved, ApprovalDeliveryError } from "./approvalErrors.ts";
@@ -833,6 +834,8 @@ export class SessionManager {
     }
 
     if (type === "agent_end") {
+      // Older nodes also pass on ends after which the agent goes on by itself.
+      if (frame.willRetry === true || frame.yielded === false) return;
       const end: TurnEnd = rt?.aborting ? "aborted" : rt?.lastTurnError ? { error: rt.lastTurnError } : "completed";
       if (rt) {
         rt.lastTurnError = null;
@@ -871,6 +874,13 @@ export class SessionManager {
           })
           .catch(() => {});
       }
+      return;
+    }
+
+    if (type === "auto_retry_start" || type === "compaction_start" || type === "auto_compaction_start") {
+      const lastActivity = type === "auto_retry_start" ? "Trying again after a provider error…" : "Summarizing the conversation…";
+      const updated = this.stores.updateSessionState(sessionId, { lastActivity });
+      if (updated) this.wsHub.broadcast({ type: "session.updated", session: updated });
       return;
     }
 
@@ -944,7 +954,7 @@ export class SessionManager {
         kind: "tool_result",
         toolName: String(frame.toolName || "tool"),
         toolCallId: typeof frame.toolCallId === "string" ? frame.toolCallId : undefined,
-        content: extractToolOutputText(frame.result).slice(0, 12000),
+        content: extractToolOutputText(frame.result).slice(0, MAX_TOOL_OUTPUT_CHARS),
         isError: Boolean(frame.isError),
       });
       this.wsHub.broadcast({ type: "session.message", message: msg });
