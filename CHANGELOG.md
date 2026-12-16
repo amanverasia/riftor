@@ -6,6 +6,9 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- The installers and `riftor update` try up to five times if a download breaks off. They
+  used to give up right away.
+
 ## [1.12.0](https://github.com/amanverasia/riftor/releases/tag/v1.12.0) — 2026-12-16
 
 Riftor is now licensed under the [Apache License 2.0](LICENSE). Release archives

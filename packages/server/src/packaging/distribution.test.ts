@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -11,6 +11,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import { createServer as createTcpServer, type AddressInfo, type Server } from "node:net";
 import { arch as osArch, platform as osPlatform, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { resolveBundledAssetPaths } from "../config.ts";
@@ -333,6 +335,56 @@ test("scripts/riftor-install.mjs supports --dry-run, verified install, and check
   expect(tamperedRun.stderr).toContain("checksum mismatch");
   expect(existsSync(tamperedInstallDir)).toBe(false);
   expect(existsSync(join(tamperedBinDir, "riftor"))).toBe(false);
+});
+
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push({ stop: () => void server.close() });
+  return `127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+describe.each([
+  ["install.sh", ["sh", INSTALL_SH_PATH]],
+  ["riftor-install.mjs", [process.execPath, INSTALL_MJS_PATH]],
+])("if a connection breaks off, %s", (_name, command) => {
+  async function install(baseUrl: string) {
+    const root = makeTempDir("riftor-flaky-install-");
+    const installDir = join(root, "share/riftor");
+    const result = await runCmd([...command, "--base-url", baseUrl, "--install-dir", installDir, "--bin-dir", join(root, "bin")]);
+    return { ...result, isInstalled: existsSync(join(installDir, "riftor")) };
+  }
+
+  test("tries again, but not if the server has no such file", async () => {
+    const requests: string[] = [];
+    const { baseUrl } = startFixtureServer();
+    const address = await listen(createServer(async (req, res) => {
+      requests.push(req.url!);
+      const answer = await fetch(baseUrl + req.url);
+      const body = Buffer.from(await answer.arrayBuffer());
+      res.writeHead(answer.status, { "Content-Length": body.length, Connection: "close" });
+      // The first answer with the archive ends in the middle.
+      if (requests.length === 2) res.write(body.subarray(0, body.length / 2), () => req.socket.destroy());
+      else res.end(body);
+    }));
+    const { exitCode, stderr, isInstalled } = await install(`http://${address}/valid`);
+    expect({ exitCode, isInstalled, requests: requests.length }).toEqual({ exitCode: 0, isInstalled: true, requests: 3 });
+    expect(stderr).toContain("The download failed. Trying again (2 of 5)");
+
+    expect((await install(`http://${address}/missing`)).exitCode).toBe(1);
+    expect(requests.slice(3)).toEqual(["/missing/SHA256SUMS.txt"]);
+  });
+
+  test("gives up after five attempts", async () => {
+    let connections = 0;
+    // The connection opens, but ends before it is encrypted.
+    const address = await listen(createTcpServer((socket) => {
+      connections += 1;
+      socket.once("data", () => socket.destroy());
+    }));
+    const { exitCode, stderr, isInstalled } = await install(`https://${address}`);
+    expect({ exitCode, isInstalled, connections }).toEqual({ exitCode: 1, isInstalled: false, connections: 5 });
+    expect(stderr).toContain("Failed to download");
+  }, 15_000);
 });
 
 test("resolveBundledAssetPaths resolves symlinked binaries, adjacent assets, broken realpath, and env overrides", () => {

@@ -166,6 +166,29 @@ function assertSafeTargetDir(dirPath, label) {
   return resolved;
 }
 
+/**
+ * Downloads a file, with up to five attempts. GitHub's download server has several addresses, and on
+ * some networks not all of them work. A new attempt usually gets another one.
+ */
+async function download(url, headers = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    let problem;
+    let isFinal = attempt === 5;
+    try {
+      const res = await fetch(url, { headers: { "User-Agent": "riftor-installer", ...headers } });
+      if (res.ok) return Buffer.from(await res.arrayBuffer());
+      problem = `HTTP ${res.status}`;
+      isFinal ||= res.status < 500;
+    } catch (err) {
+      // Node only says "fetch failed". The reason is in the cause.
+      problem = err.cause?.message || err.message;
+    }
+    if (isFinal) throw new Error(`Failed to download ${url} (${problem})`);
+    console.error(`  The download failed. Trying again (${attempt + 1} of 5)`);
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 1_000));
+  }
+}
+
 async function resolveReleaseBaseUrl({ baseUrl, version, repo }) {
   if (baseUrl) {
     return {
@@ -181,16 +204,7 @@ async function resolveReleaseBaseUrl({ baseUrl, version, repo }) {
   let rawVersion = version.trim();
   if (!rawVersion) {
     const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
-    const res = await fetch(apiUrl, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "riftor-installer",
-      },
-    });
-    if (!res.ok) {
-      throw new Error(`Failed to query latest release from ${apiUrl} (HTTP ${res.status})`);
-    }
-    const payload = await res.json();
+    const payload = JSON.parse((await download(apiUrl, { Accept: "application/vnd.github+json" })).toString("utf8"));
     rawVersion = typeof payload?.tag_name === "string" ? payload.tag_name.trim() : "";
     if (!rawVersion) {
       throw new Error(`Could not determine latest release tag from ${apiUrl}`);
@@ -261,26 +275,13 @@ export async function installRiftor(options) {
   console.log(`  Checksums: ${sumsUrl}`);
   console.log(`  Archive:   ${archiveUrl}`);
 
-  const sumsRes = await fetch(sumsUrl, {
-    headers: { "User-Agent": "riftor-installer" },
-  });
-  if (!sumsRes.ok) {
-    throw new Error(`Failed to download ${sumsUrl} (HTTP ${sumsRes.status})`);
-  }
-  const sumsText = await sumsRes.text();
-  const checksums = parseSha256SumsText(sumsText);
+  const checksums = parseSha256SumsText((await download(sumsUrl)).toString("utf8"));
   const expectedSha = checksums[archiveName];
   if (!expectedSha || !SHA256_HEX_RE.test(expectedSha)) {
     throw new Error(`Checksum entry for ${archiveName} not found in SHA256SUMS.txt`);
   }
 
-  const archiveRes = await fetch(archiveUrl, {
-    headers: { "User-Agent": "riftor-installer" },
-  });
-  if (!archiveRes.ok) {
-    throw new Error(`Failed to download ${archiveUrl} (HTTP ${archiveRes.status})`);
-  }
-  const archiveBuffer = Buffer.from(await archiveRes.arrayBuffer());
+  const archiveBuffer = await download(archiveUrl);
   const actualSha = createHash("sha256").update(archiveBuffer).digest("hex").toLowerCase();
 
   if (actualSha !== expectedSha.toLowerCase()) {

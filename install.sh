@@ -194,24 +194,50 @@ if [ "${DOWNLOADER}" = "wget" ] && [ "${SHOW_PROGRESS}" = "1" ]; then
   fi
 fi
 
-# download_file <url> <dest> [progress]
-download_file() {
+# fetch_file <url> <dest> [progress]
+fetch_file() {
   src_url="$1"
   dest_path="$2"
   want_progress="${3:-}"
   if [ "${DOWNLOADER}" = "curl" ]; then
+    set -- --retry 2 --retry-max-time 10 --connect-timeout 15 --speed-limit 1 --speed-time 20
     if [ -n "${want_progress}" ] && [ "${SHOW_PROGRESS}" = "1" ]; then
-      curl -fL --progress-bar -H "User-Agent: riftor-installer" "$src_url" -o "$dest_path"
+      curl -fL "$@" --progress-bar -H "User-Agent: riftor-installer" "$src_url" -o "$dest_path"
     else
-      curl -fsSL -H "User-Agent: riftor-installer" "$src_url" -o "$dest_path"
+      curl -fsSL "$@" -H "User-Agent: riftor-installer" "$src_url" -o "$dest_path"
     fi
   else
-    if [ -n "${want_progress}" ] && [ "${WGET_PROGRESS}" = "1" ]; then
-      wget -q --show-progress -O "$dest_path" --header="User-Agent: riftor-installer" "$src_url"
-    else
-      wget -qO "$dest_path" --header="User-Agent: riftor-installer" "$src_url"
+    set -- -q -T 20
+    # BusyBox wget has no --tries, and only tries once.
+    if wget --help 2>&1 | grep -q -- '--tries'; then
+      set -- "$@" --tries=3
     fi
+    if [ -n "${want_progress}" ] && [ "${WGET_PROGRESS}" = "1" ]; then
+      set -- "$@" --show-progress
+    fi
+    wget "$@" -O "$dest_path" --header="User-Agent: riftor-installer" "$src_url"
   fi
+}
+
+# download_file <url> <dest> [progress]
+# GitHub's download server has several addresses, and on some networks not all of
+# them work. A new attempt usually gets another one. curl --retry only helps after
+# errors of the server, and --retry-all-errors needs curl 7.71.
+download_file() {
+  attempt=1
+  while :; do
+    status=0
+    fetch_file "$@" || status=$?
+    case "${DOWNLOADER}:${status}" in
+      *:0) return 0 ;;
+      # The name of the server is unknown, or the server said no.
+      curl:6|curl:22|wget:8) return 1 ;;
+    esac
+    [ "${attempt}" -lt 5 ] || return 1
+    attempt=$((attempt + 1))
+    printf '  The download failed. Trying again (%s of 5)\n' "${attempt}" >&2
+    sleep 1
+  done
 }
 
 step() {
