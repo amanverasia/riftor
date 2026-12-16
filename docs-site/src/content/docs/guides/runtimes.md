@@ -25,7 +25,7 @@ Locally, Riftor starts the agent with:
 <binary> --mode rpc --session-dir <dir> --no-extensions -e <riftor-extension.mjs>
 ```
 
-- `--no-extensions` stops any extensions you installed globally from interfering. Only the Riftor extension loads.
+- `--no-extensions` stops any extensions you installed globally from interfering. Only the Riftor extension loads. [Your own skills](#your-own-skills) still work.
 - `--session-dir` keeps the session on disk. Riftor adds `--continue` when you resume a session, so a stopped session can pick up where it left off.
 - Model and thinking level are passed with `--model` and `--thinking` when set, and a live session can switch them without restarting.
 
@@ -40,6 +40,18 @@ The extension is a single-file, zero-dependency bundle (`riftor-extension.mjs`).
 [Agent tools](/reference/agent-tools/) lists them all, with their actions and parameters.
 
 Output from `riftor_http`, `riftor_recon` and `riftor_burp`, and evidence read back with `riftor_evidence`, is wrapped in untrusted nonce delimiters so the model treats target content as data, not instructions.
+
+## Your own skills
+
+A skill is a folder with a `SKILL.md` that tells the agent how to do a certain task. Sessions with `omp` and `pi` can use the skills you have installed for these agents. Both of them look here, among other places:
+
+```text
+~/.agents/skills/<name>/SKILL.md
+```
+
+Put your skills on the machine where the session runs, in the home directory of the user who runs `riftor start` or `riftor node join`. On a machine connected over SSH, that's the user Riftor logs in as. The agent looks for skills when a session starts.
+
+The agent follows the instructions in a skill, so only install skills you trust. The [scope and danger rules](/guides/scope-and-approvals/) apply to its commands as usual.
 
 ## Session roles
 
