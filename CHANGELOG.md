@@ -74,6 +74,9 @@ history, release artifacts and checksums.
 - An approval is closed when its session is stopped, settled, archived or deleted, or
   when its agent crashes. It used to stay open, asking for a decision that nobody was
   waiting for. Aborting a turn now also releases an agent that waits for one.
+- A new engagement with the same name as a deleted one no longer works in its folder,
+  where its agents could read the old reports. The dialog for deleting an engagement now
+  says that its files stay on disk, and where.
 - The goal of a scan is marked as completed once its last agent has finished, and as
   blocked if one fails or is stopped. It used to stay in progress forever.
 - Agents on remote nodes survive a normal restart of the control plane, including
