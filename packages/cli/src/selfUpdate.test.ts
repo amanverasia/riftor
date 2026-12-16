@@ -55,6 +55,7 @@ function fakeDeps(
     platform: "linux",
     arch: "x64",
     env: {},
+    retryDelayMs: 0,
     async fetch(url) {
       calls.push(`fetch ${url}`);
       if (url === "https://github.com/amanverasia/riftor/releases/latest") {
@@ -193,6 +194,39 @@ describe("runStandaloneUpdate (installer)", () => {
         : realFetch(url, init);
     await expect(runStandaloneUpdate(install, { currentVersion: "1.0.0" }, hanging)).rejects.toThrow("Download stalled");
     expect(readFileSync(join(install.installDir, "riftor-extension.mjs"), "utf8")).toContain("1.0.0");
+  });
+
+  test("tries up to five times if a connection breaks off", async () => {
+    const install = installer("1.0.0");
+    const calls: string[] = [];
+    const logs: string[] = [];
+    const deps = fakeDeps(makeRelease("1.1.0"), "v1.1.0", calls);
+    const realFetch = deps.fetch!;
+    // The second request works, and for the archive only the fifth.
+    deps.fetch = async (url, init) => {
+      const response = await realFetch(url, init);
+      const attempts = calls.filter((call) => call === `fetch ${url}`).length;
+      if (attempts < (url.endsWith(".tar.gz") ? 5 : 2)) throw new Error("The socket connection was closed unexpectedly");
+      return response;
+    };
+    const update = () => runStandaloneUpdate(install, { currentVersion: "1.0.0", log: (line) => logs.push(line) }, deps);
+    expect((await update()).updated).toBe(true);
+    expect(calls.map((call) => call.split("/").pop())).toEqual([
+      "latest", "latest", "SHA256SUMS.txt", "SHA256SUMS.txt", ...Array(5).fill("riftor-linux-x64.tar.gz"),
+    ]);
+    expect(logs.filter((line) => line.includes("Trying again")).at(-1)).toBe("The connection failed. Trying again (5 of 5)…");
+
+    deps.fetch = async () => {
+      throw new Error("The socket connection was closed unexpectedly");
+    };
+    await expect(update()).rejects.toThrow("Could not reach GitHub to check for updates");
+  });
+
+  test("doesn't try again if the server says that there is no such release", async () => {
+    const calls: string[] = [];
+    const deps = fakeDeps(new Map(), "v1.1.0", calls);
+    await expect(runStandaloneUpdate(installer("1.0.0"), { currentVersion: "1.0.0" }, deps)).rejects.toThrow("SHA256SUMS.txt (HTTP 404)");
+    expect(calls).toHaveLength(2);
   });
 
   test("honours RIFTOR_VERSION and RIFTOR_RELEASE_BASE_URL like install.sh", async () => {
