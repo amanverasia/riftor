@@ -24,6 +24,7 @@ import {
   shouldShowSecretOnStdout,
   startRiftorNodeDaemon,
   startRiftorServer,
+  surviveUnexpectedErrors,
 } from "@riftor/server";
 import {
   assertKnownFlags,
@@ -258,6 +259,7 @@ async function cmdStart(flags: Record<string, string | boolean>) {
     tailscale: tailscale || serve,
     logRequests: flags["log-requests"] ? true : undefined,
   });
+  surviveUnexpectedErrors();
   const localMachine = srv.stores.listMachines().find((m) => m.kind === "local");
 
   console.log(`\n  Riftor Control Plane online (${srv.config.bindMode})`);
@@ -798,6 +800,7 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
       onStopped: stoppedFor.resolve,
     });
     const assignedId = await daemon.waitConnected(15_000);
+    surviveUnexpectedErrors();
     console.log(`\n  Riftor Node Daemon connected as ${assignedId} -> ${url}`);
     console.log(`  Sessions remain live locally if transport briefly drops. Press Ctrl+C to disconnect.\n`);
 

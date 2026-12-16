@@ -1169,7 +1169,7 @@ export class RiftorStores {
     this.db
       .query(
         `UPDATE sessions SET status = 'stopped', status_detail = 'Server restarted — click Resume to continue', connection_warning = NULL, updated_at = ?
-         WHERE status IN ('starting', 'working', 'blocked') AND machine_id NOT IN (${remoteMachineSubquery})`,
+         WHERE status IN ('starting', 'working', 'blocked', 'idle') AND machine_id NOT IN (${remoteMachineSubquery})`,
       )
       .run(ts);
     this.db

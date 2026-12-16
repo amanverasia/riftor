@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installFakeAgent } from "../../server/src/test/fakeAgent.ts";
 import { tempDirectory } from "../../server/src/test/tempDirectory.ts";
@@ -22,10 +22,10 @@ describe("riftor start", () => {
 
   const hasEnded = (sessionId: string) => !agent.isRunning(sessionId) && agent.runningCommands(sessionId) === 0;
 
-  async function start({ nohup = false } = {}) {
+  async function start({ nohup = false, preload = [] as string[] } = {}) {
     let output = "";
     const decoder = new TextDecoder();
-    const command = [process.execPath, join(import.meta.dir, "index.ts"), "start", "--no-open", "--no-auto-update"];
+    const command = [process.execPath, ...preload, join(import.meta.dir, "index.ts"), "start", "--no-open", "--no-auto-update"];
     const riftor = Bun.spawn(nohup ? ["nohup", ...command] : command, {
       cwd: home.path,
       env: {
@@ -58,8 +58,24 @@ describe("riftor start", () => {
     const { engagement } = await api("engagements", { name: "Acme", scope: { target: "acme.test", inScope: ["acme.test"] } });
     const { session } = await api("sessions", { engagementId: engagement!.id, machineId: "mch_local", provider: "omp" });
     expect(agent.runningCommands(session!.id)).toBe(2);
-    return { riftor, terminal: riftor.terminal!, sessionId: session!.id };
+    return { riftor, terminal: riftor.terminal!, sessionId: session!.id, api, output: () => output };
   }
+
+  test("an error that nobody handles doesn't end it, and its text stays private", async () => {
+    const fault = join(home.path, "fault.ts");
+    writeFileSync(fault, `process.on("SIGUSR2", () => {
+      setTimeout(() => { throw new RangeError("private text"); });
+      void Promise.reject(Object.assign(new Error("private text"), { code: "SQLITE_FULL" }));
+    });`);
+    const { riftor, sessionId, api, output } = await start({ preload: ["--preload", fault] });
+    riftor.kill("SIGUSR2");
+    await until(() => output().split("unexpected_error").length > 2);
+    expect(output()).toMatch(/"during":"background work","error":"RangeError","locations":\["fault.ts:2:/);
+    expect(output()).toContain('"error":"Error","code":"SQLITE_FULL"');
+    expect(output()).not.toContain("private text");
+    await api("state");
+    expect(agent.isRunning(sessionId)).toBe(true);
+  });
 
   test("Ctrl+C ends the agents with their commands", async () => {
     const { riftor, terminal, sessionId } = await start();

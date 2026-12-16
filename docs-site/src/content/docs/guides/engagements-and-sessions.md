@@ -80,7 +80,7 @@ All of these end the agent and the commands it's running, including those in the
 
 **Resume** starts the agent again with its earlier context. It works for stopped, settled and archived sessions, and after an error. Sessions on your local machine also stop when the control plane restarts, and can be resumed the same way. A session can't be resumed once its machine was removed. To delete a session with its transcript, use the API: `DELETE /api/sessions/<id>`.
 
-Riftor can't end commands that run as another user, for example with `sudo`. It also leaves those alone that were detached on purpose, for example in `tmux`, because you may be using the same `tmux` yourself. End these on the machine if you need to.
+Riftor can't end commands that run as another user, for example with `sudo`. It also leaves those alone that were detached on purpose, for example in `tmux`, because you may be using the same `tmux` yourself. The same goes for commands that were running when Riftor itself was killed, for example with `kill -9` or because the machine ran out of memory. End these on the machine if you need to.
 
 ## Put a session under an orchestrator
 

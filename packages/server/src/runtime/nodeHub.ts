@@ -18,6 +18,7 @@ import type { ServerWsData, WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { ExpectedError } from "../expectedError.ts";
+import { logUnexpectedError } from "../unexpectedErrors.ts";
 import type { AgentSettings, RpcUiRequestFrame } from "./piRpcClient.ts";
 
 export interface NodeHubOptions {
@@ -289,22 +290,35 @@ export class NodeHub {
     }
     if (!frame || typeof frame !== "object" || typeof (frame as { type?: unknown }).type !== "string") return;
 
+    try {
+      this.handleFrame(ws, ws.data, frame);
+    } catch (error) {
+      // A node can send anything, and without this, a single odd frame would end Riftor.
+      logUnexpectedError(`${frame.type} from a node`, error);
+    }
+  }
+
+  private handleFrame(
+    ws: ServerWebSocket<ServerWsData>,
+    data: Extract<ServerWsData, { kind: "node" }>,
+    frame: NodeToControlFrame,
+  ): void {
     if (frame.type === "node.hello") {
       const hello = parseHelloPayload((frame as { payload?: unknown }).payload);
       if (!hello) {
-        console.warn(`[riftor] Rejected malformed node.hello from token ${ws.data.tokenId}`);
+        console.warn(`[riftor] Rejected malformed node.hello from token ${data.tokenId}`);
         this.rejectHello(ws, "Malformed node.hello");
         return;
       }
       const requestedId = hello.machineId;
-      // The DB binding is authoritative: ws.data.machineId is only a snapshot
+      // The DB binding is authoritative: data.machineId is only a snapshot
       // from socket upgrade time.
-      const boundId = this.stores.tokens.getNodeTokenMachineId(ws.data.tokenId);
+      const boundId = this.stores.tokens.getNodeTokenMachineId(data.tokenId);
       let existingId: string | undefined;
       if (boundId) {
         if (requestedId && requestedId !== boundId) {
           console.warn(
-            `[riftor] Rejected node.hello: token ${ws.data.tokenId} is bound to ${boundId} but requested ${requestedId}`,
+            `[riftor] Rejected node.hello: token ${data.tokenId} is bound to ${boundId} but requested ${requestedId}`,
           );
           this.rejectHello(ws, "Node token is bound to a different machine");
           return;
@@ -313,9 +327,9 @@ export class NodeHub {
       } else if (requestedId) {
         const m = this.stores.getMachine(requestedId);
         if (m && m.kind === "remote_daemon") {
-          if (this.stores.tokens.isMachineBoundToOtherNodeToken(m.id, ws.data.tokenId)) {
+          if (this.stores.tokens.isMachineBoundToOtherNodeToken(m.id, data.tokenId)) {
             console.warn(
-              `[riftor] Rejected node.hello: machine ${requestedId} is bound to a different node token than ${ws.data.tokenId}`,
+              `[riftor] Rejected node.hello: machine ${requestedId} is bound to a different node token than ${data.tokenId}`,
             );
             this.rejectHello(ws, "Machine is bound to a different node token");
             return;
@@ -324,25 +338,25 @@ export class NodeHub {
         }
       }
 
-      const name = hello.name?.trim() || ws.data.label || "remote-node";
+      const name = hello.name?.trim() || data.label || "remote-node";
       let machine = this.stores.upsertRemoteNodeMachine({
         id: existingId,
         name,
         capabilities: hello.capabilities,
       });
-      this.stores.tokens.linkNodeTokenMachine(ws.data.tokenId, machine.id);
+      this.stores.tokens.linkNodeTokenMachine(data.tokenId, machine.id);
 
       const oldWs = this.sockets.get(machine.id);
-      const prevMachineId = ws.data.machineId;
+      const prevMachineId = data.machineId;
       if (prevMachineId && prevMachineId !== machine.id && this.sockets.get(prevMachineId) === ws) {
         this.sockets.delete(prevMachineId);
         this.clearHeartbeatWatchdog(prevMachineId);
       }
-      ws.data.machineId = machine.id;
+      data.machineId = machine.id;
       const { runId } = hello;
-      ws.data.run = runId ? { id: runId, received: this.stores.getReceivedFrame(machine.id, runId) } : undefined;
+      data.run = runId ? { id: runId, received: this.stores.getReceivedFrame(machine.id, runId) } : undefined;
       this.sockets.set(machine.id, ws);
-      this.tokenToMachine.set(ws.data.tokenId, machine.id);
+      this.tokenToMachine.set(data.tokenId, machine.id);
       this.armHeartbeatWatchdog(machine.id);
       // Only now, or closing it would count as a disconnect and mark the machine offline.
       if (oldWs && oldWs !== ws) {
@@ -376,7 +390,7 @@ export class NodeHub {
         machineId: machine.id,
         machineName: machine.name,
         ...(extensionBundleSource && extensionHash ? { extensionBundleSource, extensionHash } : {}),
-        ...(ws.data.run ? { received: ws.data.run.received } : {}),
+        ...(data.run ? { received: data.run.received } : {}),
       };
       ws.send(JSON.stringify(welcome), true);
       this.wsHub.broadcast({ type: "machine.updated", machine });
@@ -388,14 +402,14 @@ export class NodeHub {
       return;
     }
 
-    const machineId = ws.data.machineId;
+    const machineId = data.machineId;
     if (!machineId) return;
     // Frames from a superseded or heartbeat-expired socket must not keep the
     // machine alive or mutate its sessions.
     if (this.sockets.get(machineId) !== ws) return;
     this.armHeartbeatWatchdog(machineId);
 
-    const { run } = ws.data;
+    const { run } = data;
     if (run && frame.seq !== undefined) {
       // Sent again after a reconnect, because the node couldn't know that it had arrived.
       if (!(frame.seq > run.received)) return;

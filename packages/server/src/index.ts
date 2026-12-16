@@ -25,6 +25,7 @@ import { ActivityRecorder } from "./activity/activityRecorder.ts";
 import { WebhookNotifier } from "./network/webhookNotifier.ts";
 import { TelemetrySender, type TelemetrySenderOptions } from "./telemetry/sender.ts";
 import { redactForViewer } from "./security/viewerRedaction.ts";
+import { logUnexpectedError } from "./unexpectedErrors.ts";
 
 export * from "./config.ts";
 export * from "./db/archive.ts";
@@ -58,6 +59,7 @@ export * from "./telemetry/settings.ts";
 export * from "./telemetry/heartbeat.ts";
 export * from "./telemetry/rollup.ts";
 export * from "./telemetry/sender.ts";
+export * from "./unexpectedErrors.ts";
 
 export interface RiftorServerHandle {
   config: RiftorConfig;
@@ -254,27 +256,33 @@ export async function startRiftorServer(
           ws.close(4001, "Access token expired");
           return;
         }
-        // A revoke can arrive after the upgrade but before the open callback.
-        if (tokenKind === "access" && (!tokenId || !stores.tokens.isAccessTokenUnrevoked(tokenId))) {
-          ws.close(4001, "Access token revoked");
-          return;
+        try {
+          // A revoke can arrive after the upgrade but before the open callback.
+          if (tokenKind === "access" && (!tokenId || !stores.tokens.isAccessTokenUnrevoked(tokenId))) {
+            ws.close(4001, "Access token revoked");
+            return;
+          }
+          wsHub.add(ws);
+          const scopedEng = principal.engagementId;
+          const engagements = scopedEng
+            ? stores.listEngagements().filter((e) => e.id === scopedEng)
+            : stores.listEngagements();
+          const sessions = scopedEng ? stores.listSessions(scopedEng) : stores.listSessions();
+          ws.send(
+            JSON.stringify(redactForViewer(principal, {
+              type: "snapshot",
+              engagements,
+              machines: stores.listMachines(),
+              sessions,
+              approvals: stores.listApprovals(undefined, scopedEng),
+            })),
+            true,
+          );
+        } catch (error) {
+          // It tries again after a while. Without this, the error would end Riftor.
+          logUnexpectedError("the start of a live connection", error);
+          ws.close(1011, "Internal error");
         }
-        wsHub.add(ws);
-        const scopedEng = principal.engagementId;
-        const engagements = scopedEng
-          ? stores.listEngagements().filter((e) => e.id === scopedEng)
-          : stores.listEngagements();
-        const sessions = scopedEng ? stores.listSessions(scopedEng) : stores.listSessions();
-        ws.send(
-          JSON.stringify(redactForViewer(principal, {
-            type: "snapshot",
-            engagements,
-            machines: stores.listMachines(),
-            sessions,
-            approvals: stores.listApprovals(undefined, scopedEng),
-          })),
-          true,
-        );
       },
       close(ws) {
         if (ws.data?.kind === "node") {

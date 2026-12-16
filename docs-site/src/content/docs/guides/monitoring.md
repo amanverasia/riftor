@@ -58,3 +58,13 @@ The log has no tokens, query strings, IDs, names or request contents: `:id` stan
 ## Trace one request
 
 Every API response has an `X-Request-Id` header with the same ID as its log line. An unexpected failure (`500`) is always logged, even without `--log-requests`. That line has the ID and the places in Riftor's code where it failed, but not the error message, which could contain private data. Include both when you [report a problem](https://github.com/amanverasia/riftor/issues).
+
+## Errors outside of a request
+
+Riftor keeps running if something unexpected fails in the background, or if a node sends something that it can't process. It then logs what it was doing, the kind of error and where it happened:
+
+```json
+{"event":"unexpected_error","during":"node.session.frame from a node","error":"TypeError","locations":["nodeHub.ts:489:12"]}
+```
+
+The error message is left out here too. An error code is included if there is one: `SQLITE_FULL`, for example, means that the disk is full.
