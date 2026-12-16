@@ -961,6 +961,21 @@ export class RiftorStores {
     return this.getMachine(id);
   }
 
+  /** The last numbered frame that arrived from this run of a node's daemon. */
+  getReceivedFrame(machineId: string, runId: string): number {
+    const row = this.db
+      .query("SELECT received FROM node_runs WHERE machine_id = ? AND run_id = ?")
+      .get(machineId, runId) as { received: number } | null;
+    return row?.received ?? 0;
+  }
+
+  saveReceivedFrame(machineId: string, runId: string, received: number): void {
+    // A removed machine can still be connected.
+    this.db
+      .query("INSERT OR REPLACE INTO node_runs (machine_id, run_id, received) SELECT id, ?, ? FROM machines WHERE id = ?")
+      .run(runId, received, machineId);
+  }
+
   deleteMachine(id: string): boolean {
     return this.db.query("DELETE FROM machines WHERE id = ? AND kind != 'local'").run(id).changes > 0;
   }
