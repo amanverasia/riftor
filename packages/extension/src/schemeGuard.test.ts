@@ -16,7 +16,12 @@ function setup(): { tools: Map<string, Execute>; commands: string[] } {
       commands.push(args[args.length - 1] ?? "");
       return { stdout: "", stderr: "", code: 0 };
     },
-  } as never);
+  } as never, {
+    async runShell(command) {
+      commands.push(command);
+      return { stdout: "", stderr: "", code: 0, timedOut: false };
+    },
+  });
   return { tools, commands };
 }
 

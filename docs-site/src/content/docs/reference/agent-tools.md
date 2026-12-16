@@ -16,13 +16,13 @@ To connect a program of your own, use the [MCP server](/reference/mcp/) instead.
 | `riftor_scope` | `view`, `check` a `host` | Read-only. Only people can change the scope. |
 | `riftor_asset` | `list`, `add`, `bulk_add`, `update_coverage` | The shared asset graph. `list` returns 50 assets by default and 200 at most; continue with `offset`. |
 | `riftor_exploration` | `overview`, `add_intent`, `add_fact`, `add_hint`, `prove_goal` | Goals, plans and facts, linked to assets. |
-| `riftor_methodology` | `view`, `check`, `uncheck`, `add_notes` | The shared checklist. |
+| `riftor_methodology` | `view`, `check`, `uncheck`, `add_notes` | The shared checklist. `riftor_recon`, `riftor_probe` and `riftor_http` check their items themselves if they worked. |
 
 ## Testing
 
 | Tool | Parameters | Notes |
 | --- | --- | --- |
-| `riftor_recon` | `task`, `target`, `options` | **Untrusted.** See the [tasks](#recon-tasks). Doesn't follow redirects. |
+| `riftor_recon` | `task`, `target`, `batchTasks`, `timeout` | **Untrusted.** See the [tasks](#recon-tasks). Doesn't follow redirects. |
 | `riftor_http` | `url`, `method`, `headers`, `body`, `cookie`, `followRedirects`, `insecure` | **Untrusted.** Checks the scope again for every redirect, and drops credentials when one leads to another origin. |
 | `riftor_probe` | `url`, `vulnClass`, `param`, `location`, `method`, `value`, `payloads`, `maxPayloads`, `intrusive` | **Untrusted.** Tests one parameter. See [probe classes](#probe-classes). |
 | `riftor_browser` | `action` and its parameters | **Untrusted.** See [Riftor Browser](/guides/browser/#the-agent-tool). |
@@ -36,6 +36,8 @@ To connect a program of your own, use the [MCP server](/reference/mcp/) instead.
 `subdomains`, `ports`, `ports_full`, `tech`, `dirs`, `headers`, `whois`, `dns`, `nuclei`, `ssl`, `wayback`, `js_files`, `params`, `shodan` and `github_dorks`. `batch` runs several of them; choose which with `batchTasks`.
 
 Most tasks run a program such as `nmap` or `nuclei`, which must be installed on the machine. `shodan` and `github_dorks` need an [API key](/reference/configuration/#environment-variables).
+
+A task is cut off after 3 minutes, or after 15 with the `quiet` [noise profile](/guides/scope-and-approvals/#noise-profiles). The agent is told which results are incomplete, and can give a task up to an hour with `timeout`, in seconds.
 
 ### Probe classes
 
