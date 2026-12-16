@@ -42,6 +42,14 @@ history, release artifacts and checksums.
 - **Stop** now always ends an agent on a remote node. If the node was offline at that
   moment, the agent used to keep running unnoticed after the node came back. The same
   applies to settling, archiving and deleting a session.
+- Agents get reliable results from `riftor_recon`. A batch used to show the results of
+  its scans under the wrong headings. Errors were hidden or reported as a missing
+  program, and a scan that was cut off after 3 minutes looked complete. Agents can now
+  give a scan up to an hour. Targets with a self-signed certificate work, and so does
+  `httpx` on Kali.
+- The methodology checklist only marks automatic checks as done if they worked. A port
+  scan used to count even if `nmap` had failed, was missing or had been cut off.
+- Aborting a turn also ends a recon scan when you use `pi`.
 - Sessions on machines added with `riftor machines add --ssh` work. They never started
   before, and failed with `mkdir: missing operand`. They also use the keys in your
   `ssh-agent` and the model you chose, and keep tokens and API keys out of the process
