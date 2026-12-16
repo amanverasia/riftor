@@ -69,6 +69,7 @@ export type ServerWsEvent =
   | { type: "engagement.updated"; engagement: Engagement }
   | { type: "engagement.deleted"; engagementId: string }
   | { type: "machine.updated"; machine: Machine }
+  | { type: "machine.deleted"; machineId: string }
   | { type: "session.updated"; session: AgentSession }
   | { type: "session.message"; message: SessionMessage }
   | {

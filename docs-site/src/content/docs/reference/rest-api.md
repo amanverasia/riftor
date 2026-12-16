@@ -172,7 +172,7 @@ When `nextBefore` is missing, you have reached the start. Page boundaries don't 
 | --- | --- |
 | `GET /api/machines` | Returns `machines` with their capabilities. |
 | `POST /api/machines` | **admin** `name`, `sshTarget`, `sshPort`, `sshIdentityFile`, `remoteWorkdir`. |
-| `DELETE /api/machines/<id>` | **admin** The local machine can't be deleted. |
+| `DELETE /api/machines/<id>` | **admin** Stops its sessions. For a node, also revokes its join token and disconnects it. The local machine can't be deleted. |
 | `POST /api/machines/<id>/probe` | **unscoped** Checks the connection and lists installed tools. |
 | `POST /api/machines/<id>/readiness` | **unscoped** Also checks agent sign-ins, unless `checkAuth` is `false`. `refresh: true` skips the cache. |
 | `GET /api/machines/<id>/models` | `provider` is `omp` by default. `refresh=1` skips the cache. |
