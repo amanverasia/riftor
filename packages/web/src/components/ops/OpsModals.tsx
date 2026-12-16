@@ -12,6 +12,7 @@ import { apiFetch } from "../../api.ts";
 import { useAsyncAction } from "../../lib/asyncAction.ts";
 import { ActionError } from "../ActionError.tsx";
 import { Modal } from "../Modal.tsx";
+import { ProviderOptions } from "../ProviderOptions.tsx";
 import { THINKING_LEVELS, type ScanType } from "./types.ts";
 
 interface OpsModalsProps {
@@ -193,9 +194,7 @@ export function OpsModals({
                   }}
                   className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
                 >
-                  <option value="omp">omp (RPC)</option>
-                  <option value="pi">pi (RPC)</option>
-                  <option value="acp">acp (generic)</option>
+                  <ProviderOptions machine={machines.find((m) => m.id === newMachineId)} />
                 </select>
               </label>
             </div>

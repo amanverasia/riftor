@@ -9,6 +9,7 @@ import type {
 import { Network, X, Zap } from "lucide-react";
 import { apiFetch } from "../../api.ts";
 import { Modal } from "../Modal.tsx";
+import { ProviderOptions } from "../ProviderOptions.tsx";
 import {
   ORCHESTRATOR_ROLE_CARDS,
   ROLE_META,
@@ -192,9 +193,7 @@ export function OrchestrationModals({
               }}
               className="mt-1 w-full rounded-lg border border-border bg-canvas px-2 py-1.5 text-xs text-ink"
             >
-              <option value="omp">omp (RPC)</option>
-              <option value="pi">pi (RPC)</option>
-              <option value="acp">acp</option>
+              <ProviderOptions machine={machines.find((m) => m.id === orchMachineId)} />
             </select>
           </label>
           <label className="block text-xs font-medium text-ink-2">
