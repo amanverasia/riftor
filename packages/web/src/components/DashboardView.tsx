@@ -709,7 +709,7 @@ export const DashboardView = memo(function DashboardView({
                   </span>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                      goal.status === "proven"
+                      goal.status === "proven" || goal.status === "completed"
                         ? "bg-accent-surface text-accent-ink"
                         : goal.status === "blocked"
                           ? "bg-danger-surface text-danger"

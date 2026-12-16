@@ -52,14 +52,37 @@ export class EngagementOrchestrator {
     if (node) this.wsHub.broadcast({ type: "exploration.upserted", node });
   }
 
-  /** Starts the session that works on a node. If it can't start, the node must not stay in progress. */
-  private async launch(input: CreateSessionInput & { title: string; intentNodeId: string }): Promise<AgentSession> {
+  /** Shows that the work on a node is done, unless an agent already said what came of it. */
+  private complete(engagementId: string, nodeId: string): void {
+    const current = this.stores.listExploration(engagementId).find(({ id }) => id === nodeId);
+    if (current?.status !== "in_progress") return;
+    const node = this.stores.updateExplorationNode(nodeId, { status: "completed" });
+    if (node) this.wsHub.broadcast({ type: "exploration.upserted", node });
+  }
+
+  /**
+   * Starts the session that works on a node. If it can't start, neither the node nor the goal that
+   * it belongs to may stay in progress.
+   */
+  private async launch(
+    input: CreateSessionInput & { title: string; intentNodeId: string },
+    goalId = input.intentNodeId,
+  ): Promise<AgentSession> {
     try {
       return await this.sessionManager.createSession(input);
     } catch (error) {
-      this.block(input.intentNodeId, `${input.title} could not start: ${error instanceof Error ? error.message : String(error)}`);
+      const reason = `${input.title} could not start: ${error instanceof Error ? error.message : String(error)}`;
+      for (const nodeId of new Set([input.intentNodeId, goalId])) this.block(nodeId, reason);
       throw error;
     }
+  }
+
+  /** Goes on when the session has finished its turn. If that failed, blocks the nodes it worked on. */
+  private afterTurn(sessionId: string, phase: string, nodeIds: string[], next: () => void): void {
+    this.sessionManager.onSessionIdle(sessionId, (result) => {
+      if (result.ok) next();
+      else for (const nodeId of nodeIds) this.block(nodeId, `${phase} halted: ${result.error || "session error"}`);
+    });
   }
 
   private pickWorkerMachine(preferredMachineId?: string): string {
@@ -123,24 +146,19 @@ export class EngagementOrchestrator {
     });
 
     const scanType = input.scanType;
-    if (scanType === "baseline" || scanType === "full") {
-      this.sessionManager.onSessionIdle(reconSession.id, (result) => {
-        if (!result.ok) {
-          this.block(goal.id, `Recon halted: ${result.error || "session error"}`);
-          return;
-        }
-        void this.chainPostRecon(
-          engagement.id,
-          goal.id,
-          cleanTarget,
-          scanType,
-          reconMachineId,
-          reconSession.provider,
-          input.model,
-          extra,
-        );
-      });
-    }
+    this.afterTurn(reconSession.id, "Recon", [goal.id], () => {
+      if (scanType === "quick") return this.complete(engagement.id, goal.id);
+      void this.chainPostRecon(
+        engagement.id,
+        goal.id,
+        cleanTarget,
+        scanType,
+        reconMachineId,
+        reconSession.provider,
+        input.model,
+        extra,
+      );
+    });
 
     return { goalId: goal.id, reconSession };
   }
@@ -156,7 +174,10 @@ export class EngagementOrchestrator {
     extra: string,
   ): Promise<void> {
     const engagement = this.stores.getEngagement(engagementId);
-    if (!engagement || engagement.status !== "active") return;
+    if (engagement?.status !== "active") {
+      if (engagement) this.block(goalId, `Testing didn't start, because the engagement is ${engagement.status}`);
+      return;
+    }
 
     const intent = this.stores.addExplorationNode(engagementId, {
       kind: "intent",
@@ -184,17 +205,13 @@ export class EngagementOrchestrator {
         title: `Tester: ${target}`,
         intentNodeId: intent.id,
         initialPrompt: testerPrompt,
-      });
+      }, goalId);
 
-      if (scanType === "full") {
-        this.sessionManager.onSessionIdle(testerSession.id, (result) => {
-          if (!result.ok) {
-            this.block(intent.id, `Testing halted: ${result.error || "session error"}`);
-            return;
-          }
-          void this.chainAnalyst(engagementId, goalId, target, machineId, provider, model);
-        });
-      }
+      this.afterTurn(testerSession.id, "Testing", [intent.id, goalId], () => {
+        this.complete(engagementId, intent.id);
+        if (scanType === "full") void this.chainAnalyst(engagementId, goalId, target, machineId, provider, model);
+        else this.complete(engagementId, goalId);
+      });
     } catch {
       // Nobody is waiting for this step. The graph says why it didn't start.
     }
@@ -209,7 +226,7 @@ export class EngagementOrchestrator {
     model: string | undefined,
   ): Promise<void> {
     try {
-      await this.launch({
+      const analystSession = await this.launch({
         engagementId,
         machineId,
         provider,
@@ -222,6 +239,7 @@ export class EngagementOrchestrator {
           `Deduplicate, refine severity/CVSS/remediation, mark goal "${goalId}" proven with \`riftor_exploration(action: "prove_goal")\`, and generate the Markdown report via \`riftor_report(format: "markdown")\`.`,
         ].join("\n"),
       });
+      this.afterTurn(analystSession.id, "Analysis", [goalId], () => this.complete(engagementId, goalId));
     } catch {
       // As above.
     }
