@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { isStorageError } from "../db/util.ts";
 import { ExpectedError } from "../expectedError.ts";
+import { logUnexpectedError } from "../unexpectedErrors.ts";
 import { readAgentLines } from "./agentLines.ts";
 import { MAX_TOOL_OUTPUT_CHARS, extractToolOutputText } from "./agentMessages.ts";
 import { type AgentProcess, type AgentProcessOptions, startAgentProcess, stopAgentProcess, watchAgentProcess } from "./agentProcess.ts";
@@ -77,6 +79,10 @@ const USED_EVENTS: unknown[] = [
   "auto_compaction_start",
 ];
 
+/** How often to try again to save events, and how many of them to keep at most. */
+const SAVE_RETRY_MS = 2_000;
+const MAX_UNSAVED_EVENTS = 1_000;
+
 /** Large events that aren't used. It isn't worth parsing them to find out. */
 const UNUSED_EVENT =
   /^\{"type":"(?:message_start|turn_start|turn_end|tool_execution_update|entry_appended|message_end","message":\{"role":"(?:user|system|toolResult))"/;
@@ -102,6 +108,9 @@ export class PiRpcClient {
   /** Whether `pi` has ended a run, but may still go on by itself. */
   private awaitsSettled = false;
   private settleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Events that couldn't be saved yet, for example because the disk is full. */
+  private readonly unsaved: Array<Record<string, unknown>> = [];
+  private retryTimer: ReturnType<typeof setInterval> | undefined;
   public readonly availableCommands: Array<Record<string, unknown>> = [];
 
   constructor(private readonly opts: PiRpcSpawnOptions) {}
@@ -126,6 +135,8 @@ export class PiRpcClient {
         req.reject(new ExpectedError(message, 502));
       }
       this.pending.clear();
+      this.deliverUnsaved();
+      clearInterval(this.retryTimer);
       this.opts.handlers?.onExit?.(code, message);
     });
   }
@@ -142,6 +153,7 @@ export class PiRpcClient {
           else if (!UNUSED_EVENT.test(line)) report("[stdout truncated] An update from the agent was too large and is missing");
         } catch (err) {
           // The agent must not get stuck because nobody reads what it says anymore.
+          logUnexpectedError("an event of an agent", err);
           report(`[handler error] ${String(err)}`);
         }
       });
@@ -194,7 +206,7 @@ export class PiRpcClient {
     if (this.awaitsSettled) this.trackContinuation(parsed);
 
     const event = essentials(parsed);
-    if (event) this.opts.handlers?.onFrame?.(event);
+    if (event) this.deliver(event);
   }
 
   /**
@@ -244,7 +256,37 @@ export class PiRpcClient {
   private endTurn(): void {
     clearTimeout(this.settleTimer);
     this.awaitsSettled = false;
-    this.opts.handlers?.onFrame?.({ type: "agent_end" });
+    this.deliver({ type: "agent_end" });
+  }
+
+  /** Passes an event on. If it can't be saved at the moment, it waits together with all that follow. */
+  private deliver(event: Record<string, unknown>): void {
+    if (this.unsaved.length === 0) {
+      try {
+        this.opts.handlers?.onFrame?.(event);
+        return;
+      } catch (error) {
+        if (!isStorageError(error)) throw error;
+        logUnexpectedError("an event of an agent", error);
+        this.retryTimer = setInterval(() => this.deliverUnsaved(), SAVE_RETRY_MS);
+      }
+    }
+    // The complete message follows anyway.
+    if (event.type !== "message_update") this.unsaved.push(event);
+    if (this.unsaved.length > MAX_UNSAVED_EVENTS) this.unsaved.shift();
+  }
+
+  private deliverUnsaved(): void {
+    while (this.unsaved.length > 0) {
+      try {
+        this.opts.handlers?.onFrame?.(this.unsaved[0]!);
+      } catch (error) {
+        if (isStorageError(error)) return;
+        logUnexpectedError("an event of an agent", error);
+      }
+      this.unsaved.shift();
+    }
+    clearInterval(this.retryTimer);
   }
 
   sendRaw(payload: Record<string, unknown>): void {
@@ -342,6 +384,8 @@ export class PiRpcClient {
   stop(): void {
     this.closed = true;
     clearTimeout(this.settleTimer);
+    clearInterval(this.retryTimer);
+    this.unsaved.length = 0;
     for (const [id, req] of this.pending) {
       clearTimeout(req.timer);
       req.reject(new ExpectedError(`RPC client stopped before completing ${id}`, 502));

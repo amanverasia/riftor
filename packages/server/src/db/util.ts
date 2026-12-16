@@ -1,3 +1,4 @@
+import { SQLiteError } from "bun:sqlite";
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -28,4 +29,9 @@ export function stringList(value: unknown): string[] {
 
 export function parseList(raw: unknown): string[] {
   return stringList(parseJson<unknown>(String(raw ?? ""), []));
+}
+
+/** Whether something couldn't be saved for a reason that can go away, such as a full disk. */
+export function isStorageError(error: unknown): boolean {
+  return error instanceof SQLiteError && /^SQLITE_(FULL|BUSY|LOCKED|IOERR|READONLY|CANTOPEN)/.test(error.code ?? "");
 }

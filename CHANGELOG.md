@@ -188,6 +188,8 @@ history, release artifacts and checksums.
 - An unexpected error no longer ends Riftor, and all agents on its machine with it. A
   single malformed message from a node was enough. Such errors are now logged, without
   their text, because that can contain private data. The same goes for `riftor node join`.
+- A full disk no longer ends Riftor. What agents do in the meantime is saved once there is
+  space again.
 - The CLI starts about three times as fast. Over the network, Mission Control and
   API responses are compressed, and browsers keep files that an update didn't
   change. The extension sent to remote nodes is a third smaller.

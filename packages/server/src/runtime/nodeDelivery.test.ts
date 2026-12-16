@@ -15,6 +15,7 @@ import { openDatabase } from "../db/database.ts";
 import { RiftorStores } from "../db/stores.ts";
 import { startRiftorServer, type RiftorServerHandle } from "../index.ts";
 import { installFakeAgent } from "../test/fakeAgent.ts";
+import { fullDiskError } from "../test/fullDisk.ts";
 import { tempDirectory } from "../test/tempDirectory.ts";
 import { type NodeDaemonHandle, startRiftorNodeDaemon } from "./nodeDaemon.ts";
 import { NodeHub } from "./nodeHub.ts";
@@ -123,6 +124,7 @@ describe("numbered frames", () => {
   let machineId: string;
   let sessionId: string;
   let handled: string[];
+  let failure: Error | undefined;
 
   /** Riftor starts, on the same database as before. */
   function boot(): void {
@@ -130,20 +132,26 @@ describe("numbered frames", () => {
     stores = new RiftorStores(openDatabase(config.dbPath), dir.path);
     hub = new NodeHub(stores, new WsHub(), config);
     hub.setSessionEventHandlers({
-      onFrame: (_id, frame) => handled.push(String(frame.text)), onUiRequest: () => {}, onStderr: () => {}, onExit: () => {},
+      onFrame: (_id, frame) => {
+        if (failure) throw failure;
+        handled.push(String(frame.text));
+      },
+      onUiRequest: () => {}, onStderr: () => {}, onExit: () => {},
     });
   }
 
   function connect(runId: string | undefined, extra: object = {}) {
     const received: ControlToNodeFrame[] = [];
+    const closed: number[] = [];
     const ws = {
-      data: { kind: "node", tokenId, label: "kali" }, close: () => {},
+      data: { kind: "node", tokenId, label: "kali" }, close: (code: number) => closed.push(code),
       send: (message: string) => received.push(JSON.parse(message)),
     } as unknown as ServerWebSocket<ServerWsData>;
     const send = (frame: NodeToControlFrame) => hub.handleMessage(ws, JSON.stringify(frame));
     send({ type: "node.hello", payload: { name: "kali", capabilities, ...(runId ? { runId } : {}), ...extra } });
     return {
       received,
+      closed,
       send,
       say: (seq: number, text = `${runId} ${seq}`) =>
         send({ type: "node.session.frame", sessionId, seq, frame: { type: "message_end", text } }),
@@ -157,6 +165,7 @@ describe("numbered frames", () => {
   beforeEach(() => {
     dir = tempDirectory("numbered-frames");
     handled = [];
+    failure = undefined;
     boot();
     tokenId = stores.tokens.createNodeToken({ label: "kali" }).record.id;
     connect("first");
@@ -191,6 +200,26 @@ describe("numbered frames", () => {
     expect(restarted.confirmed()).toEqual([0]);
     restarted.say(1);
     expect(handled.at(-1)).toBe("second 1");
+  });
+
+  test("are sent again if they couldn't be saved, but not if they are nonsense", () => {
+    using _log = spyOn(console, "error").mockImplementation(() => {});
+    const daemon = connect("first");
+    daemon.say(1);
+    failure = new TypeError("undefined is not an object");
+    daemon.say(2);
+    failure = fullDiskError();
+    daemon.say(3);
+    expect(daemon.closed).toEqual([1011]);
+    expect(hub.isConnected(machineId)).toBe(false);
+    // Whatever was already on its way must wait for its turn.
+    failure = undefined;
+    daemon.say(4);
+
+    const again = connect("first");
+    expect(again.confirmed()).toEqual([2]);
+    for (const seq of [3, 4]) again.say(seq);
+    expect(handled).toEqual(["first 1", "first 3", "first 4"]);
   });
 
   test("are confirmed with every heartbeat, and earlier if there are many", () => {

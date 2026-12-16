@@ -67,4 +67,4 @@ Riftor keeps running if something unexpected fails in the background, or if a no
 {"event":"unexpected_error","during":"node.session.frame from a node","error":"TypeError","locations":["nodeHub.ts:489:12"]}
 ```
 
-The error message is left out here too. An error code is included if there is one: `SQLITE_FULL`, for example, means that the disk is full.
+The error message is left out here too. An error code is included if there is one: `SQLITE_FULL`, for example, means that the disk is full. Agents go on in that case, and Riftor saves what they did once there is space again.
