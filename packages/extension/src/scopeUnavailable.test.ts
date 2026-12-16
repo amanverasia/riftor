@@ -137,10 +137,15 @@ function setup(options: SetupOptions = {}) {
     async exec(_cmd: string, args: string[]) {
       const command = args[args.length - 1] ?? "";
       state.execCalls.push(command);
-      const stdout = command.includes("RIFTOR_META") ? PROBE_OK : command.includes("RIFTOR_HTTP_CODE") ? HTTP_OK : "recon-output";
+      const stdout = command.includes("RIFTOR_META") ? PROBE_OK : HTTP_OK;
       return { stdout, stderr: "", code: 0 };
     },
-  } as never);
+  } as never, {
+    async runShell(command) {
+      state.execCalls.push(command);
+      return { stdout: "recon-output", stderr: "", code: 0, timedOut: false };
+    },
+  });
 
   function makeCtx(opts: { hasUI?: boolean; confirmResult?: boolean } = {}) {
     const hasUI = opts.hasUI ?? options.hasUI ?? false;

@@ -38,6 +38,7 @@ import { registerBurpTool } from "./burpTool.ts";
 import { getPayloads, PAYLOAD_CATEGORIES, payloadsFor } from "./payloads.ts";
 import { isSubagentPollingCommand } from "./pollingGuard.ts";
 import { buildRiftorSystemPrompt } from "./prompts.ts";
+import { runShell } from "./shell.ts";
 import {
   arrSchema,
   boolSchema,
@@ -112,6 +113,20 @@ const WORDLIST_RESOLVER =
   'printf "%s\\n" admin login api robots.txt sitemap.xml .git .env config backup ' +
   "test dev staging uploads images js css assets api/v1 api/v2 health status " +
   '.well-known wp-admin wp-login.php phpinfo.php server-status > "$WL"; fi';
+
+const RECON_TASKS = [
+  "subdomains", "ports", "ports_full", "tech", "dirs", "headers", "whois", "dns",
+  "nuclei", "ssl", "wayback", "js_files", "params", "shodan", "github_dorks",
+] as const;
+
+const DEFAULT_BATCH = ["subdomains", "ports", "tech", "headers", "dns", "whois"];
+
+const MAX_RECON_SECONDS = 3600;
+
+/** Runs before each recon command. `need` says that a program is missing. */
+const RECON_PRELUDE = `export PATH="$PATH:$HOME/go/bin"
+need() { command -v "$1" > /dev/null || { echo "$1 is not installed on this machine" >&2; return 127; }; }
+`;
 
 function shq(value: string): string {
   return String(value).replace(/'/g, "'\\''");
@@ -398,11 +413,14 @@ export interface RiftorExtensionDeps {
   /** Injected DNS resolver for private-host (rebinding) checks; defaults to system DNS. */
   resolveHostAddresses?: HostAddressResolver;
   hostResolveTimeoutMs?: number;
+  /** Runs the recon commands. */
+  runShell?: typeof runShell;
 }
 
 export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtensionDeps) {
   const resolveHostAddresses: HostAddressResolver = deps?.resolveHostAddresses ?? lookupAllHostAddresses;
   const hostResolveTimeoutMs = deps?.hostResolveTimeoutMs ?? 2000;
+  const runReconCommand = deps?.runShell ?? runShell;
   const role = ((process.env.RIFTOR_ROLE || "operator") as AgentRole);
   const noiseProfile = ((process.env.RIFTOR_NOISE_PROFILE || "balanced") as NoiseProfile);
   const nonce = process.env.RIFTOR_NONCE || randomBytes(8).toString("hex");
@@ -816,40 +834,11 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
     return undefined;
   });
 
-  pi.on("tool_result", async (event) => {
-    if (event.isError || !client.isConnected) return;
-    const input = (event.input ?? {}) as Record<string, unknown>;
-    const toTick: string[] = [];
-
-    if (event.toolName === "riftor_recon") {
-      const tasks =
-        input.task === "batch"
-          ? Array.isArray(input.batchTasks)
-            ? (input.batchTasks as string[])
-            : ["subdomains", "ports", "tech", "headers", "dns", "whois"]
-          : typeof input.task === "string"
-            ? [input.task]
-            : [];
-      for (const taskName of tasks) {
-        for (const itemName of RECON_TASK_CHECKS[taskName] ?? []) {
-          toTick.push(itemName);
-        }
-      }
-    } else if (event.toolName === "riftor_http") {
-      toTick.push("Security headers review");
-    } else if (event.toolName === "riftor_probe") {
-      const cls = input.vulnClass as ProbeClass | undefined;
-      if (cls) for (const item of PROBE_CLASS_CHECKS[cls] ?? []) toTick.push(item);
-    }
-
-    for (const itemName of new Set(toTick)) {
-      try {
-        await client.updateMethodology(itemName, true, `auto: ${event.toolName}`);
-      } catch {
-        // best-effort auto tick
-      }
-    }
-  });
+  /** Marks checklist items as done. A failure doesn't matter to the tool that calls this. */
+  async function tickMethodology(items: string[], toolName: string): Promise<void> {
+    if (!client.isConnected) return;
+    for (const item of new Set(items)) await client.updateMethodology(item, true, `auto: ${toolName}`).catch(() => {});
+  }
 
   pi.registerCommand("riftor", {
     description: "Show Riftor engagement and scope status",
@@ -1037,14 +1026,10 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
     description: "Run structured, scope-checked reconnaissance (subdomains, ports, tech, dirs, headers, whois, dns, nuclei, ssl, wayback, js_files, params, shodan, github_dorks, batch). Redirects are not followed during recon; use riftor_http to walk an in-scope redirect chain.",
     promptGuidelines: ["Use batch for initial target discovery; it respects engagement scope and noise profile."],
     parameters: objSchema({
-      task: enumSchema([
-        "subdomains", "ports", "ports_full", "tech", "dirs", "headers",
-        "whois", "dns", "nuclei", "ssl", "wayback", "js_files", "params",
-        "shodan", "github_dorks", "batch",
-      ]),
+      task: enumSchema([...RECON_TASKS, "batch"]),
       target: strSchema("Target hostname, domain, or IP"),
-      options: strSchema("Extra flags", true),
-      batchTasks: arrSchema(strSchema(), "Subset of batch tasks", true),
+      batchTasks: arrSchema(enumSchema(RECON_TASKS), `Tasks for batch. Default: ${DEFAULT_BATCH.join(", ")}`, true),
+      timeout: numSchema(`Seconds until a scan is cut off. Default 180, or 900 with the quiet noise profile. At most ${MAX_RECON_SECONDS}`, true),
     }),
     async execute(_id, params, signal, _onUpdate, ctx) {
       rememberUi(ctx);
@@ -1063,51 +1048,75 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
       const githubToken = process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || "";
       const t = shq(cleanTarget);
 
-      const commands: Record<string, string> = {
-        subdomains: `( subfinder -d '${t}' -silent 2>/dev/null & curl -s --max-time 10 "https://crt.sh/?q=%25.${t}&output=json" 2>/dev/null | jq -r ".[].name_value" 2>/dev/null & wait ) | sort -u`,
-        ports: `nmap -sV --top-ports 1000 ${flags.nmap} '${t}' 2>/dev/null || echo "nmap not installed"`,
-        ports_full: `nmap -sV -p- ${flags.nmap} '${t}' 2>/dev/null || echo "nmap not installed"`,
-        tech: `( httpx -u '${t}' -tech-detect -status-code -title -silent 2>/dev/null; whatweb -q '${t}' 2>/dev/null ) || curl -sI "https://${t}"`,
-        dirs: `${WORDLIST_RESOLVER}; feroxbuster -u "https://${t}" -w "$WL" --silent ${flags.ferox} 2>/dev/null || ffuf -u "https://${t}/FUZZ" -w "$WL" -mc 200,301,302,403 ${flags.ffufRate} -s 2>/dev/null || gobuster dir -u "https://${t}" -w "$WL" -q 2>/dev/null || echo "No dir brute tool installed"`,
-        headers: `curl -sI --max-time 10 "https://${t}" && echo "---" && curl -sI --max-time 10 "http://${t}"`,
-        whois: `whois '${t}' 2>/dev/null || echo "whois not installed"`,
-        dns: `for rt in A AAAA NS MX TXT CNAME SOA; do echo "=== $rt ==="; dig "$rt" '${t}' +short 2>/dev/null; done`,
-        nuclei: `nuclei -u "https://${t}" -severity critical,high,medium ${flags.nucleiRate} -silent 2>/dev/null || echo "nuclei not installed"`,
-        ssl: `echo | openssl s_client -connect '${t}:443' -servername '${t}' 2>/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName 2>/dev/null || echo "SSL check failed"`,
-        wayback: `( curl -s --max-time 15 "https://web.archive.org/cdx/search/cdx?url=*.${t}/*&output=text&fl=original&collapse=urlkey" 2>/dev/null & gau '${t}' 2>/dev/null & wait ) | sort -u | head -300`,
-        js_files: `curl -s --max-time 10 "https://${t}" | grep -oE 'src="[^"]*\\.js[^"]*"' | sed 's/src="//;s/"//' | head -100`,
-        params: `curl -s --max-time 15 "https://web.archive.org/cdx/search/cdx?url=*.${t}/*&output=text&fl=original&collapse=urlkey" 2>/dev/null | grep "?" | sort -u | head -200`,
+      // What goes wrong is printed to stderr, so that a failed scan doesn't look like an empty result.
+      // Requests to the target accept any certificate: internal ones are often self-signed.
+      const commands: Record<(typeof RECON_TASKS)[number], string> = {
+        subdomains: `(
+  need subfinder && subfinder -d '${t}' -silent &
+  need jq && curl -sS --max-time 30 "https://crt.sh/?q=%25.${t}&output=json" | jq -r ".[].name_value" &
+  wait
+) | sort -u`,
+        ports: `need nmap && nmap -sV --top-ports 1000 ${flags.nmap} '${t}'`,
+        ports_full: `need nmap && nmap -sV -p- ${flags.nmap} '${t}'`,
+        // Kali calls it httpx-toolkit. There, httpx is an unrelated program that doesn't know these options.
+        tech: `httpx=$(command -v httpx-toolkit || command -v httpx)
+found=$(
+  [ "$httpx" ] && "$httpx" -u '${t}' -tech-detect -status-code -title -silent -no-color
+  command -v whatweb > /dev/null && whatweb --color=never '${t}'
+)
+if [ "$found" ]; then echo "$found"; else curl -sSkI --max-time 10 "https://${t}"; fi`,
+        dirs: `${WORDLIST_RESOLVER}
+if command -v feroxbuster > /dev/null; then feroxbuster -k -u "https://${t}" -w "$WL" --silent ${flags.ferox}
+elif command -v ffuf > /dev/null; then ffuf -u "https://${t}/FUZZ" -w "$WL" -mc 200,301,302,403 ${flags.ffufRate} -s
+elif command -v gobuster > /dev/null; then gobuster dir -k -u "https://${t}" -w "$WL" -q
+else need "feroxbuster, ffuf or gobuster"; fi`,
+        headers: `curl -sSkI --max-time 10 "https://${t}"; echo "---"; curl -sSI --max-time 10 "http://${t}"`,
+        whois: `need whois && whois '${t}'`,
+        dns: `need dig && for rt in A AAAA NS MX TXT CNAME SOA; do echo "$rt:"; dig "$rt" '${t}' +short; done`,
+        nuclei: `need nuclei && nuclei -u "https://${t}" -severity critical,high,medium ${flags.nucleiRate} -silent -no-color`,
+        ssl: `need openssl && echo | openssl s_client -connect '${t}:443' -servername '${t}' 2> /dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName`,
+        wayback: `(
+  curl -sS --max-time 15 "https://web.archive.org/cdx/search/cdx?url=*.${t}/*&output=text&fl=original&collapse=urlkey" &
+  need gau && gau '${t}' &
+  wait
+) | sort -u | head -300`,
+        js_files: `curl -sSk --max-time 10 "https://${t}" | grep -oE 'src="[^"]*\\.js[^"]*"' | sed 's/src="//;s/"//' | head -100`,
+        params: `curl -sS --max-time 15 "https://web.archive.org/cdx/search/cdx?url=*.${t}/*&output=text&fl=original&collapse=urlkey" | grep "?" | sort -u | head -200`,
         shodan: shodanKey
-          ? `curl -s --max-time 15 "https://api.shodan.io/dns/domain/${t}?key=${shq(shodanKey)}" 2>/dev/null | head -c 8000`
-          : `echo "SHODAN_API_KEY not configured in environment."`,
+          ? `curl -sS --max-time 15 "https://api.shodan.io/dns/domain/${t}?key=${shq(shodanKey)}" | head -c 8000`
+          : `echo "SHODAN_API_KEY isn't set" >&2; exit 1`,
         github_dorks: githubToken
-          ? `curl -s --max-time 15 -H "Authorization: token ${shq(githubToken)}" "https://api.github.com/search/code?q=${t}+password+OR+secret+OR+api_key&per_page=15" 2>/dev/null | head -c 8000`
-          : `echo "GITHUB_TOKEN not configured in environment."`,
+          ? `curl -sS --max-time 15 -H "Authorization: token ${shq(githubToken)}" "https://api.github.com/search/code?q=${t}+password+OR+secret+OR+api_key&per_page=15" | head -c 8000`
+          : `echo "GITHUB_TOKEN isn't set" >&2; exit 1`,
       };
 
-      let cmdToRun = "";
-      if (params.task === "batch") {
-        const tasks: string[] = Array.isArray(params.batchTasks) && params.batchTasks.length > 0
-          ? params.batchTasks
-          : ["subdomains", "ports", "tech", "headers", "dns", "whois"];
-        const parts = tasks
-          .filter((name) => commands[name])
-          .map((name) => `( echo "=== ${name.toUpperCase()} ===" && (${commands[name]}) 2>&1 ) &`);
-        if (parts.length === 0) throw new Error("No valid batchTasks provided.");
-        cmdToRun = `export PATH="$PATH:$HOME/go/bin"\n${parts.join("\n")}\nwait`;
-      } else {
-        const base = commands[params.task];
-        if (!base) throw new Error(`Unsupported recon task: ${params.task}`);
-        cmdToRun = `export PATH="$PATH:$HOME/go/bin"; ${base}`;
-      }
+      const tasks = params.task === "batch" ? (params.batchTasks?.length ? params.batchTasks : DEFAULT_BATCH) : [params.task];
+      const unknown = tasks.filter((task: string) => !Object.hasOwn(commands, task));
+      if (unknown.length > 0) throw new Error(`Unknown recon task: ${unknown.join(", ")}. Choose from ${RECON_TASKS.join(", ")}.`);
+      const seconds = params.timeout > 0 ? Math.min(params.timeout, MAX_RECON_SECONDS) : profile === "quiet" ? 900 : 180;
 
-      const res = await pi.exec("bash", ["-c", cmdToRun], { signal, timeout: 180_000 });
-      const raw = truncateText((res.stdout || "") + (res.stderr ? `\nSTDERR: ${res.stderr}` : ""));
+      const scans = await Promise.all([...new Set<keyof typeof commands>(tasks)].map(async (task) => {
+        const result = await runReconCommand(RECON_PRELUDE + commands[task], { signal, timeoutMs: seconds * 1000 });
+        const stderr = result.stderr.trim();
+        // Without the long fingerprints that nmap prints for services it doesn't know.
+        const stdout = result.stdout.replace(/^(SF[-:]|=+NEXT SERVICE).*\n/gm, "").trim();
+        const output = [stdout, stderr && `STDERR: ${stderr}`].filter(Boolean).join("\n") || "(no output)";
+        return {
+          ...result,
+          task,
+          text: tasks.length > 1 ? `=== ${task.toUpperCase()} ===\n${truncateText(output, 8000)}` : truncateText(output),
+          // Some commands end with `sort` or `head`, which succeed even if nothing reached them.
+          succeeded: result.code === 0 && (stdout !== "" || stderr === ""),
+        };
+      }));
+      await tickMethodology(scans.filter((scan) => scan.succeeded).flatMap((scan) => RECON_TASK_CHECKS[scan.task] ?? []), "riftor_recon");
+      const unfinished = scans.filter((scan) => scan.timedOut).map((scan) => scan.task);
 
       // Best-effort asset ingestion on subdomain/url discoveries
       if (client.isConnected) {
         const baseHost = cleanTarget.toLowerCase();
-        const discoveredSubs = [...new Set(raw.match(/[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [])]
+        const found = scans.map((scan) => scan.stdout).join("\n");
+        const discoveredSubs = [...new Set(found.match(/[a-z0-9.-]+\.[a-z]{2,}/gi) ?? [])]
           .map((h) => h.toLowerCase())
           .filter((h) => h === baseHost || h.endsWith(`.${baseHost}`))
           .slice(0, 60);
@@ -1126,9 +1135,13 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
         }
       }
 
+      const results = wrapUntrusted(scans.map((scan) => scan.text).join("\n\n"), nonce, `recon:${params.task}:${params.target}`);
+      const note = unfinished.length === 0 ? "" : `\n\nCut off after ${seconds} seconds: ${unfinished.join(", ")}. ` +
+        "These results are incomplete, so don't conclude anything from what is missing. " +
+        `Run it again with a higher \`timeout\` (at most ${MAX_RECON_SECONDS}) to finish.`;
       return {
-        content: [{ type: "text", text: wrapUntrusted(raw || "(no output)", nonce, `recon:${params.task}:${params.target}`) }],
-        details: { task: params.task, target: params.target, exitCode: res.code },
+        content: [{ type: "text", text: results + note }],
+        details: { task: params.task, target: params.target, unfinished },
       };
     },
   });
@@ -1172,6 +1185,7 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
       const chunks: string[] = [];
       let redirects = 0;
       let exitCode: number | null = null;
+      let answered = false;
 
       for (;;) {
         const cmd = buildScopedCurlCommand(state, { insecure: Boolean(params.insecure) });
@@ -1181,8 +1195,9 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
         const hopOutput = res.stdout || res.stderr || "(no response)";
         chunks.push(redirects === 0 ? hopOutput : `\n=== RIFTOR REDIRECT ${redirects}: ${state.url} ===\n${hopOutput}`);
 
-        if (!followRedirects) break;
         const meta = parseCurlRedirectMeta(hopOutput);
+        if (meta.status) answered = true;
+        if (!followRedirects) break;
         let next: ScopedHttpRequest | null;
         try {
           // No allowScopeUnknown here: an operator approval covered only the
@@ -1211,6 +1226,7 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
       }
 
       const rawOutput = truncateText(chunks.join(""));
+      if (answered) await tickMethodology(["Security headers review"], "riftor_http");
 
       if (params.saveEvidenceTitle && client.isConnected) {
         try {
@@ -1423,6 +1439,7 @@ export default function riftorExtension(pi: ExtensionApi, deps?: RiftorExtension
         }
       }
 
+      await tickMethodology(PROBE_CLASS_CHECKS[probeClass], "riftor_probe");
       const confirmed = results.filter((r) => r.verdict === "confirmed");
       const likely = results.filter((r) => r.verdict === "likely");
       const summary = [
