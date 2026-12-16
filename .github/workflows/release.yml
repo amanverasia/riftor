@@ -30,7 +30,8 @@ jobs:
         run: bun run test
 
       - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
+        # Not --with-deps: the runner has all libraries, and slow or broken package mirrors stopped this step.
+        run: bunx playwright install chromium
 
       - name: Run Playwright E2E suite against the build above
         run: bunx playwright test

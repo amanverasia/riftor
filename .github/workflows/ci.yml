@@ -154,7 +154,8 @@ jobs:
         run: bun run typecheck:tools
 
       - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
+        # Not --with-deps: the runner has all libraries, and slow or broken package mirrors stopped this step.
+        run: bunx playwright install chromium
 
       - name: Run Playwright E2E smoke suite
         run: bun run test:e2e

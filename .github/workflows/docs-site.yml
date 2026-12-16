@@ -53,7 +53,8 @@ jobs:
         run: npm run build
 
       - name: Install Playwright Chromium
-        run: npx playwright install --with-deps --only-shell chromium
+        # Not --with-deps: the runner has all libraries, and slow or broken package mirrors stopped this step.
+        run: npx playwright install --only-shell chromium
 
       - name: Check theme controls across docs layouts
         run: npm run test:browser
