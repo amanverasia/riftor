@@ -100,8 +100,19 @@ describe("nothing gets lost if the connection of a node dies without anyone noti
     await until(() => status() === "error");
     expect(srv.stores.getSession(sessionId)?.statusDetail).toBe("The agent exited with code 137");
   });
+});
 
-  test("a result that is too large doesn't cost the connection, or the node would send it again forever", async () => {
+// With the normal heartbeat. With a short one, a slow computer takes the connection for dead during the transfer.
+test("a result that is too large doesn't cost the connection, or the node would send it again forever", async () => {
+  const dir = tempDirectory("large-result");
+  const srv = await startRiftorServer({ dataDir: join(dir.path, "server"), port: 0, host: "127.0.0.1" });
+  const notices: string[] = [];
+  const node = await startRiftorNodeDaemon({
+    controlPlaneUrl: srv.url, token: srv.stores.tokens.createNodeToken({ label: "kali" }).rawToken,
+    name: "kali", workdir: join(dir.path, "node"), onNotice: (notice) => notices.push(notice),
+  });
+  try {
+    const machineId = await node.waitConnected();
     const image = (bytes: number) => ({ image: "x".repeat(bytes) });
     const screenshot = () => srv.nodeHub.sendBrowserRpc<{ image: string }>(machineId, "screenshot");
     using rpc = spyOn(BrowserManager.prototype, "handleRpc");
@@ -109,8 +120,12 @@ describe("nothing gets lost if the connection of a node dies without anyone noti
     await expect(screenshot()).rejects.toThrow("The result is larger than 16 MB");
     rpc.mockResolvedValueOnce(image(MAX_NODE_FRAME_BYTES - 1_000));
     expect((await screenshot()).image).toHaveLength(MAX_NODE_FRAME_BYTES - 1_000);
-    expect(lines).toHaveLength(1);
-  });
+    expect(notices).toEqual([]);
+  } finally {
+    node.stop();
+    srv.stop();
+    dir.remove();
+  }
 });
 
 describe("numbered frames", () => {
