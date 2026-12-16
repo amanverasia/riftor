@@ -169,3 +169,9 @@ Exposed tools: `riftor_list_engagements`, `riftor_scope_check`, `riftor_asset_bu
 ## Authorized Use Notice
 
 Riftor is designed exclusively for authorized security assessments, penetration testing, and bug bounty research within explicitly approved scopes. Operators remain solely responsible for obtaining authorization prior to testing any target.
+
+---
+
+## License
+
+Riftor is licensed under the [Apache License 2.0](LICENSE). Contributions are accepted under the same license.

@@ -6,6 +6,9 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+Riftor is now licensed under the [Apache License 2.0](LICENSE). Release archives
+include a copy.
+
 ### Changes to the API and MCP
 
 - **API and MCP change:** evidence lists, engagement snapshots and

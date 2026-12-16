@@ -164,6 +164,7 @@ test("renderHomebrewFormula points every platform at its verified release archiv
     );
   }
   expect(rendered).toContain('version "1.11.0"');
+  expect(rendered).toContain('license "Apache-2.0"');
   expect(
     renderHomebrewFormula({
       version: "1.11.0",
