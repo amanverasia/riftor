@@ -4,6 +4,9 @@ import { ExpectedError } from "../expectedError.ts";
 /** How long a stopped agent and its commands get to end by themselves. */
 const KILL_AFTER_MS = 3_000;
 
+/** What an agent wrote longer ago than this has nothing to do with how it ended. */
+const REASON_MAX_AGE_MS = 5_000;
+
 export interface AgentProcessOptions {
   command: string;
   args: string[];
@@ -34,6 +37,42 @@ export function startAgentProcess({ command, args, cwd, env = process.env, input
     if (cwd && !existsSync(cwd)) throw new ExpectedError(`Working directory not found: ${cwd}`, 502);
     throw new ExpectedError(error instanceof Error ? error.message : String(error), 502);
   }
+}
+
+/** The text in one line, without its middle if it's long. */
+function shorten(text: string): string {
+  const line = text.trim().replace(/\s+/g, " ");
+  return line.length <= 400 ? line : `${line.slice(0, 200)} … ${line.slice(-200)}`;
+}
+
+/**
+ * Passes on what an agent writes to stderr until it ends. The message then says how it ended,
+ * with the last thing it wrote, because that's usually the reason.
+ */
+export async function watchAgentProcess(
+  agent: AgentProcess,
+  onStderr: ((text: string) => void) | undefined,
+): Promise<{ code: number; message: string }> {
+  const isRecent = () => Date.now() - writtenAt < REASON_MAX_AGE_MS;
+  let lastText = "";
+  let writtenAt = 0;
+  const reading = (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of agent.stderr) {
+      const text = decoder.decode(chunk, { stream: true });
+      if (!text.trim()) continue;
+      onStderr?.(text);
+      lastText = ((isRecent() ? lastText : "") + text).slice(-4_000);
+      writtenAt = Date.now();
+    }
+  })().catch(() => {});
+
+  const code = await agent.exited;
+  // Some of it may still be on its way. Don't wait for the end, because a command that the agent
+  // left behind can keep stderr open.
+  await Promise.race([reading, Bun.sleep(200)]);
+  const reason = isRecent() ? shorten(lastText) : "";
+  return { code, message: `The agent exited with code ${code}${reason && `: ${reason}`}` };
 }
 
 interface RunningProcess {

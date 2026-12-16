@@ -45,7 +45,8 @@ export type NodeToControlFrame =
   | { type: "node.session.frame"; sessionId: string; frame: Record<string, unknown> }
   | { type: "node.session.ui_request"; sessionId: string; request: Record<string, unknown> }
   | { type: "node.session.stderr"; sessionId: string; chunk: string }
-  | { type: "node.session.exit"; sessionId: string; code: number | null }
+  // Older nodes don't send a message.
+  | { type: "node.session.exit"; sessionId: string; code: number | null; message?: string }
   | { type: "node.rpc.result"; requestId: string; ok: boolean; data?: unknown; error?: string }
   | { type: "node.browser.frame"; frame: BrowserFramePayload }
   | { type: "node.browser.status"; status: Omit<BrowserRuntimeStatus, "machineId"> };

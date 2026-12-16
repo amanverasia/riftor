@@ -1,6 +1,6 @@
 import { ExpectedError } from "../expectedError.ts";
 import { RIFTOR_VERSION } from "../version.ts";
-import { type AgentProcess, type AgentProcessOptions, startAgentProcess, stopAgentProcess } from "./agentProcess.ts";
+import { type AgentProcess, type AgentProcessOptions, startAgentProcess, stopAgentProcess, watchAgentProcess } from "./agentProcess.ts";
 
 export interface AcpServerRequest {
   id: string | number;
@@ -13,7 +13,8 @@ export interface AcpHandlers {
   /** Agent-initiated JSON-RPC requests (permission prompts, fs/terminal calls). */
   onRequest?: (req: AcpServerRequest) => void;
   onStderr?: (chunk: string) => void;
-  onExit?: (code: number | null) => void;
+  /** The message says why, as far as the agent did. */
+  onExit?: (code: number, message: string) => void;
 }
 
 export interface AcpSpawnOptions extends AgentProcessOptions {
@@ -54,15 +55,16 @@ export class AcpClient {
     const proc = startAgentProcess(this.opts);
     this.proc = proc;
     void this.readStdout(proc.stdout);
-    void this.readStderr(proc.stderr);
-    void proc.exited.then((code) => {
+    void proc.exited.then(() => {
       this.closed = true;
+    });
+    void watchAgentProcess(proc, this.opts.handlers?.onStderr).then(({ code, message }) => {
       for (const [, p] of this.pending) {
         if (p.timer) clearTimeout(p.timer);
-        p.reject(new ExpectedError(`ACP process exited with code ${code}`, 502));
+        p.reject(new ExpectedError(message, 502));
       }
       this.pending.clear();
-      this.opts.handlers?.onExit?.(code);
+      this.opts.handlers?.onExit?.(code, message);
     });
   }
 
@@ -182,22 +184,6 @@ export class AcpClient {
       this.opts.handlers?.onRequest?.({ id: msg.id as string | number, method: msg.method, params });
     } else {
       this.opts.handlers?.onNotification?.(msg.method, params);
-    }
-  }
-
-  private async readStderr(stream: ReadableStream<Uint8Array> | number | undefined): Promise<void> {
-    if (!stream || typeof stream === "number") return;
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const text = decoder.decode(value, { stream: true });
-        if (text.trim()) this.opts.handlers?.onStderr?.(text);
-      }
-    } catch {
-      // ignore
     }
   }
 

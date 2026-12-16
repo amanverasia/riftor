@@ -39,7 +39,7 @@ export interface NodeSessionEventHandlers {
   onFrame: (sessionId: string, frame: Record<string, unknown>) => void;
   onUiRequest: (sessionId: string, req: RpcUiRequestFrame) => void;
   onStderr: (sessionId: string, chunk: string) => void;
-  onExit: (sessionId: string, code: number | null) => void;
+  onExit: (sessionId: string, code: number | null, message: string | undefined) => void;
   onNodeDisconnected?: (machineId: string) => void;
   onNodeReconnected?: (machineId: string) => void;
   /** Fired after `node.hello` active-session reconciliation (runtime-level glue). */
@@ -445,7 +445,7 @@ export class NodeHub {
 
     if (frame.type === "node.session.exit") {
       if (!this.ownsSession(machineId, frame.sessionId, "exit")) return;
-      this.sessionHandlers?.onExit(frame.sessionId, frame.code);
+      this.sessionHandlers?.onExit(frame.sessionId, frame.code, frame.message);
       return;
     }
 
