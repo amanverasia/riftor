@@ -17,6 +17,7 @@ import type { ServerWebSocket } from "bun";
 import type { ServerWsData, WsHub } from "../api/wsHub.ts";
 import type { RiftorConfig } from "../config.ts";
 import type { RiftorStores } from "../db/stores.ts";
+import { isStorageError } from "../db/util.ts";
 import { ExpectedError } from "../expectedError.ts";
 import { logUnexpectedError } from "../unexpectedErrors.ts";
 import type { AgentSettings, RpcUiRequestFrame } from "./piRpcClient.ts";
@@ -295,6 +296,11 @@ export class NodeHub {
     } catch (error) {
       // A node can send anything, and without this, a single odd frame would end Riftor.
       logUnexpectedError(`${frame.type} from a node`, error);
+      if (!isStorageError(error)) return;
+      // The node connects again after a while, and repeats what it hasn't got confirmed.
+      const { machineId } = ws.data;
+      if (machineId && this.sockets.get(machineId) === ws) this.dropNodeConnection(machineId, ws, false, 1011, "");
+      ws.close(1011, "Riftor can't save anything at the moment");
     }
   }
 
@@ -410,14 +416,24 @@ export class NodeHub {
     this.armHeartbeatWatchdog(machineId);
 
     const { run } = data;
-    if (run && frame.seq !== undefined) {
-      // Sent again after a reconnect, because the node couldn't know that it had arrived.
-      if (!(frame.seq > run.received)) return;
-      run.received = frame.seq;
-      this.stores.saveReceivedFrame(machineId, run.id, run.received);
-      if (run.received % CONFIRM_EVERY === 0) this.confirmReceived(ws);
+    if (!run || frame.seq === undefined) {
+      this.processFrame(ws, machineId, frame);
+      return;
     }
+    // Sent again after a reconnect, because the node couldn't know that it had arrived.
+    if (!(frame.seq > run.received)) return;
+    try {
+      this.processFrame(ws, machineId, frame);
+    } catch (error) {
+      if (isStorageError(error)) throw error;
+      logUnexpectedError(`${frame.type} from a node`, error);
+    }
+    run.received = frame.seq;
+    this.stores.saveReceivedFrame(machineId, run.id, run.received);
+    if (run.received % CONFIRM_EVERY === 0) this.confirmReceived(ws);
+  }
 
+  private processFrame(ws: ServerWebSocket<ServerWsData>, machineId: string, frame: NodeToControlFrame): void {
     if (frame.type === "node.heartbeat") {
       this.confirmReceived(ws);
       if (frame.capabilities) {
