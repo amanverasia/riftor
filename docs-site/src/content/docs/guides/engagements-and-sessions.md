@@ -49,6 +49,8 @@ In **Ops Console**, the two buttons above the session list start work. Both need
 
 Each agent starts when the one before it finishes its turn without an error. If one fails, the scan stops there. The goal of the scan is then marked as blocked, with the reason, under **Attack Surface → Exploration Lineage** and on the Dashboard. It is marked as completed once the last agent has finished.
 
+A scan on a [remote node](/guides/remote-nodes/#network-drops) goes on if you restart Riftor in the meantime. Anywhere else, the agent ends together with Riftor, and the scan stops there.
+
 ### An autonomous goal
 
 Choose **Autonomous Planner Goal** in the same dialog to describe what you want to find out. A planner breaks the goal into steps and delegates them to other agents.

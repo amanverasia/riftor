@@ -54,7 +54,14 @@ history, release artifacts and checksums.
 - The methodology checklist only marks automatic checks as done if they worked. A port
   scan used to count even if `nmap` had failed, was missing or had been cut off.
 - The goal of a scan is marked as completed once its last agent has finished, and as
-  blocked if one fails or is stopped. It used to stay in progress forever.
+  blocked if one fails or is stopped. It used to stay in progress forever. Your earlier
+  scans are marked as completed when you update, because nobody recorded how they ended.
+- A scan on a remote node goes on after a restart of Riftor. It used to stop without a
+  word after the agent that was running. A scan that ended together with Riftor now says
+  so, and its goal is marked as blocked.
+- A scan stops if an agent ends in the middle of its work. If the agent didn't report an
+  error, the next one used to start anyway. It also stops if you refuse to exceed the
+  budget, where it used to wait forever.
 - When an agent can't start, its goal is marked as blocked with the reason. It
   used to stay in progress.
 - The Dashboard shows the goal that is being worked on, and why a goal is blocked. It
@@ -72,6 +79,8 @@ history, release artifacts and checksums.
 - Agents on remote nodes survive a normal restart of the control plane, including
   their approvals and tools. Their sessions used to be marked as stopped, while the
   agents kept running without anyone being able to see or control them.
+- A failed session on a remote node can be resumed after the node was restarted.
+  **Resume** did nothing before.
 - If an agent can't start on a remote node, the reason appears immediately. It used
   to take 20 seconds, and then the node looked offline.
 - `riftor node join` says why it can't connect, for example because of a refused

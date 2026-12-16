@@ -147,6 +147,7 @@ export async function startRiftorServer(
     },
   });
   const orchestrator = new EngagementOrchestrator(stores, sessionManager, wsHub);
+  orchestrator.resumeScans();
   const mcpServer = new RiftorMcpServer(stores, sessionManager, wsHub);
   const webhookNotifier = new WebhookNotifier(() => {
     const cur = loadSecrets(config.dataDir);

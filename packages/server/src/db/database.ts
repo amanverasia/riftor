@@ -262,6 +262,10 @@ export function migrateSchema(db: Database): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS running_scans (
+      goal_id TEXT PRIMARY KEY REFERENCES exploration_nodes(id) ON DELETE CASCADE,
+      scan_json TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS session_tokens (
       session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
       token_hash TEXT NOT NULL UNIQUE

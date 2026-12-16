@@ -75,5 +75,12 @@ describe("when an agent ends by itself, the session says why", () => {
       while (srv.stores.getSession(id)?.status !== "error") await Bun.sleep(10);
       expect(srv.stores.getSession(id)?.statusDetail).toBe("The agent exited with code 70: Out of memory");
     });
+
+    test("while it works, without calling it an error", async () => {
+      const { id } = (await startSession(where, CRASHING.replace("exit(70)", "exit(0)"))).session;
+      const result = new Promise((resolve) => srv.sessionManager.onSessionIdle(id, resolve));
+      await srv.sessionManager.sendPrompt(id, "Go").catch(() => {});
+      expect(await result).toEqual({ ok: false, error: "The agent exited with code 0: Out of memory" });
+    });
   });
 });

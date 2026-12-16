@@ -79,9 +79,7 @@ interface LiveRuntime {
   lastTurnError: string | null;
   /** The user has aborted the current turn. */
   aborting?: boolean;
-  completedTurns: number;
   lastCompletedResult: SessionTurnResult | null;
-  idleListeners: Array<(res: SessionTurnResult) => void>;
   /** ACP only: an in-flight `session/prompt` turn. */
   acpTurnActive?: boolean;
   /** ACP only: assistant text accumulated from `session/update` chunks. */
@@ -98,7 +96,7 @@ const TERMINAL_SESSION_STATUSES: ReadonlySet<AgentSession["status"]> = new Set([
   "archived",
 ]);
 
-function isTerminalSessionStatus(status: AgentSession["status"]): boolean {
+export function isTerminalSessionStatus(status: AgentSession["status"]): boolean {
   return TERMINAL_SESSION_STATUSES.has(status);
 }
 
@@ -112,6 +110,8 @@ export class SessionManager {
   readonly models: ModelCatalog;
   private readonly pendingUiToApproval = new Map<string, string>();
   private readonly budgetTurnOverrides = new Set<string>();
+  /** Who waits for the end of a session's turn. After a restart, that can be before its runtime is back. */
+  private readonly idleListeners = new Map<string, Array<(result: SessionTurnResult) => void>>();
   /** Sessions whose runtime was torn down; late frames from it must be ignored. */
   private readonly retiredRuntimeSessions = new Set<string>();
   private readonly nodeDisconnectGraceMs: number;
@@ -321,9 +321,8 @@ export class SessionManager {
         rt.piClient?.stop();
         rt.acpClient?.stop();
         this.runtimes.delete(sessionId);
-        const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
-        for (const listener of listeners) listener({ ok: false, error: "machine_offline" });
       }
+      this.releaseIdleListeners(sessionId, { ok: false, error: "the agent is no longer running on its node" });
       this.expireApprovals(sessionId, "Session was lost after node reconnect");
 
       void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
@@ -338,9 +337,7 @@ export class SessionManager {
         kind: "remote_node",
         machineId: result.machineId,
         lastTurnError: null,
-        completedTurns: 0,
         lastCompletedResult: null,
-        idleListeners: [],
       });
     }
   }
@@ -406,9 +403,16 @@ export class SessionManager {
     return expired;
   }
 
+  private releaseIdleListeners(sessionId: string, result: SessionTurnResult): void {
+    const listeners = this.idleListeners.get(sessionId) ?? [];
+    this.idleListeners.delete(sessionId);
+    for (const listener of listeners) listener(result);
+  }
+
   private teardownRuntime(sessionId: string): void {
     this.stderr.flush(sessionId);
     this.expireApprovals(sessionId, "The session ended");
+    this.releaseIdleListeners(sessionId, { ok: false, error: "the session was stopped" });
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     rt.stopped = true;
@@ -421,7 +425,6 @@ export class SessionManager {
     rt.piClient?.stop();
     rt.acpClient?.stop();
     this.runtimes.delete(sessionId);
-    for (const listener of rt.idleListeners.splice(0)) listener({ ok: false, error: "the session was stopped" });
     void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
   }
 
@@ -605,9 +608,7 @@ export class SessionManager {
         kind: "remote_node",
         machineId: machine.id,
         lastTurnError: null,
-        completedTurns: 0,
         lastCompletedResult: null,
-        idleListeners: [],
       };
       this.runtimes.set(session.id, nodeRt);
       this.stores.tokens.saveSessionToken(session.id, sessionToken);
@@ -673,9 +674,7 @@ export class SessionManager {
       const acpRt: LiveRuntime = {
         kind: "acp",
         lastTurnError: null,
-        completedTurns: 0,
         lastCompletedResult: null,
-        idleListeners: [],
       };
       const acpClient = new AcpClient({
         ...launch,
@@ -731,9 +730,7 @@ export class SessionManager {
     const piRt: LiveRuntime = {
       kind: "pi_rpc",
       lastTurnError: null,
-      completedTurns: 0,
       lastCompletedResult: null,
-      idleListeners: [],
     };
     const piClient = new PiRpcClient({
       ...launch,
@@ -784,23 +781,24 @@ export class SessionManager {
     return this.stores.getSession(session.id)!;
   }
 
+  /**
+   * Calls back once the agent has finished its turn, or when it can't anymore. After a restart, it may
+   * still be working on a remote node that isn't connected yet.
+   */
   onSessionIdle(sessionId: string, cb: (result: SessionTurnResult) => void): void {
     const rt = this.runtimes.get(sessionId);
-    const ses = this.stores.getSession(sessionId);
-    if (!rt) {
-      cb(
-        ses?.status === "error"
-          ? { ok: false, error: ses.statusDetail || "Session failed" }
-          : { ok: true },
-      );
+    const session = this.stores.getSession(sessionId);
+    if (rt?.lastCompletedResult && (session?.status === "idle" || session?.status === "error")) {
+      const result = rt.lastCompletedResult;
+      queueMicrotask(() => cb(result));
       return;
     }
-    if (rt.completedTurns > 0 && rt.lastCompletedResult && ses && (ses.status === "idle" || ses.status === "error")) {
-      const res = rt.lastCompletedResult;
-      queueMicrotask(() => cb(res));
+    const awaitsNode = session?.connectionWarning === "machine_offline" && !isTerminalSessionStatus(session.status);
+    if (!rt && !awaitsNode) {
+      cb({ ok: false, error: session?.statusDetail || "the session was stopped" });
       return;
     }
-    rt.idleListeners.push(cb);
+    this.idleListeners.set(sessionId, [...(this.idleListeners.get(sessionId) ?? []), cb]);
   }
 
   private handlePiFrame(sessionId: string, frame: Record<string, unknown>): void {
@@ -984,14 +982,10 @@ export class SessionManager {
       this.notifyParentOfChildCompletion(updated, latestText, end);
     }
 
-    if (rt) {
-      const result: SessionTurnResult =
-        end === "completed" ? { ok: true } : { ok: false, error: turnError ?? "the turn was aborted" };
-      rt.completedTurns += 1;
-      rt.lastCompletedResult = result;
-      const listeners = rt.idleListeners.splice(0, rt.idleListeners.length);
-      for (const fn of listeners) fn(result);
-    }
+    const result: SessionTurnResult =
+      end === "completed" ? { ok: true } : { ok: false, error: turnError ?? "the turn was aborted" };
+    if (rt) rt.lastCompletedResult = result;
+    this.releaseIdleListeners(sessionId, result);
   }
 
   /** Records cumulative usage reported by the runtime's `get_session_stats`. */
@@ -1424,6 +1418,7 @@ export class SessionManager {
         const deniedDetail = decision.note?.trim()
           ? `Budget override denied: ${decision.note.trim()}`
           : "Budget override denied — engagement budget limit reached";
+        this.releaseIdleListeners(existing.sessionId, { ok: false, error: deniedDetail });
         const updated = this.stores.updateSessionState(existing.sessionId, {
           status: hasLiveRt ? "idle" : "stopped",
           statusDetail: deniedDetail,
@@ -1598,10 +1593,8 @@ export class SessionManager {
       this.markSessionRetired(sessionId);
       this.revokeSessionToken(sessionId);
       this.budgetTurnOverrides.delete(sessionId);
-      const listeners = exitedRt.idleListeners.splice(0, exitedRt.idleListeners.length);
-      for (const fn of listeners) {
-        fn(code === 0 || code === null ? { ok: true } : { ok: false, error: message });
-      }
+      // Whoever still waits for the end of the turn won't see it, even if the agent ended without an error.
+      this.releaseIdleListeners(sessionId, { ok: false, error: message });
       this.runtimes.delete(sessionId);
       void Promise.resolve(this.browserHooks?.onSessionClosed?.(sessionId)).catch(() => {});
     }
