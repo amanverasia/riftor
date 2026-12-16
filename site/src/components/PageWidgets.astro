@@ -1,7 +1,8 @@
 ---
 ---
 
-<!-- Roaming critters around the page edges. Desktop only, decorative, still under reduced motion. -->
+<!-- Roaming critters around the page edges. Desktop only, decorative, still under reduced motion.
+     They never take a click from the page. -->
 <div id="page-widgets" aria-hidden="true">
 
   <!-- ═══ PIXEL MONKEY — right edge, clinging & swinging ═══ -->
@@ -213,9 +214,11 @@
 <style>
   #page-widgets { position: fixed; inset: 0; z-index: 40; overflow: hidden; pointer-events: none; display: none; }
   @media (min-width: 1100px) { #page-widgets { display: block; } }
-  #page-widgets .pe { position: absolute; pointer-events: auto; }
+  #page-widgets .pe { position: absolute; }
+  /* Whoever stays at an edge may react to the pointer, once the gutters are wide enough to hold them. The walker crosses the page. */
+  @media (min-width: 1360px) { #page-widgets .pe:not(#walker) { pointer-events: auto; } }
   #page-widgets svg { image-rendering: pixelated; }
-  #walker { bottom: 4px; left: 0; transform: translateX(60vw); cursor: pointer; }
+  #walker { bottom: 4px; left: 0; transform: translateX(60vw); }
   #walker.left #walker-svg { scale: -1 1; }
   #walker-emote { position: absolute; top: -30px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 11px 'Silkscreen', monospace; padding: 2px 6px; background: var(--bg); color: var(--ink); border: 2px solid var(--edge); opacity: 0; transition: opacity .3s, transform .3s; pointer-events: none; }
   #walker-emote.visible { opacity: 1; transform: translate(-50%, -4px); }
@@ -362,15 +365,6 @@
     0%, 100% { transform: translateY(0); }
     50% { transform: translateY(-1px); }
   }
-  /* Walker hover — jump */
-  #walker:hover #walker-svg {
-    animation: walker-jump 0.4s ease;
-  }
-  @keyframes walker-jump {
-    0% { transform: translateY(0); }
-    40% { transform: translateY(-8px); }
-    100% { transform: translateY(0); }
-  }
 </style>
 
 <script>
@@ -422,7 +416,6 @@
     if (motion.matches && !document.hidden) nextWalk = window.setTimeout(startWalk, 1500);
   }
 
-  walker.addEventListener('click', showEmote);
   motion.addEventListener('change', syncMotion);
   document.addEventListener('visibilitychange', syncMotion);
   syncMotion();

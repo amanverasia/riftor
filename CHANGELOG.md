@@ -34,6 +34,14 @@ history, release artifacts and checksums.
 - Transcripts show code blocks with Windows line breaks, links with parentheses, numbered
   lists that start later than 1, and table cells with a `|` as they were meant.
 
+### Websites
+
+- Commands on riftor.dev wrap on small screens. They were cut off, and not every browser
+  let you scroll them with the keyboard.
+- The figure that walks along the bottom of riftor.dev no longer catches clicks that are
+  meant for the page.
+- On very wide screens, riftor.dev no longer stacks its columns like on a phone.
+
 ## [1.13.0](https://github.com/amanverasia/riftor/releases/tag/v1.13.0) — 2026-12-16
 
 - Riftor can be installed with Homebrew. The old command failed, because Homebrew no

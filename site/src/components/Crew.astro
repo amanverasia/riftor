@@ -133,6 +133,7 @@ const crew = [
   /* bat: flaps while a receipt chain verifies link by link */
   .s-bat .actor { left: 16px; top: 22px; animation: flap .5s steps(2) infinite, hover 3s ease-in-out infinite alternate; }
   @keyframes flap { 50% { transform: scaleY(.6); } }
+  @keyframes hover { to { translate: 6px -8px; } } /* Not `transform`, which flaps. */
   .s-bat .chain { left: 20px; right: 20px; bottom: 28px; display: flex; gap: 10px; }
   .s-bat .chain i { flex: 1; height: 26px; border: 2px solid var(--edge); background: var(--bg); animation: verify 4s steps(1) infinite; }
   .s-bat .chain i:nth-child(2) { animation-delay: .6s; } .s-bat .chain i:nth-child(3) { animation-delay: 1.2s; } .s-bat .chain i:nth-child(4) { animation-delay: 1.8s; }

@@ -26,12 +26,17 @@ for (const [width, height] of [[320, 568], [667, 375]] as const) {
     await summary.press("Enter");
     await links.last().press("Tab");
     await expect(nav).toBeHidden();
-    // Chromium can focus the horizontally scrollable code before the copy button.
+    // The command before it wraps, so there is nothing to scroll and no extra stop.
     const copy = page.getByRole("button", { name: "Copy quick install command" });
-    if (await page.locator("main code:focus").count()) await page.keyboard.press("Tab");
     await expect(copy).toBeFocused();
     await expect(copy).toBeInViewport();
     await copy.click({ trial: true }); // The sticky menu must not cover the focused button.
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("link", { name: "GET STARTED" })).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(summary).toBeFocused();
   });
 }
 
