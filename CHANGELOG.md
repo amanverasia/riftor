@@ -41,6 +41,8 @@ history, release artifacts and checksums.
 - Aborting a turn no longer marks the session as failed. If it was the first agent of a
   scan, the scan stops, and an orchestrator is told that the work isn't finished.
 - Aborting a turn also ends a recon scan when you use `pi`.
+- After a crash of Riftor, idle sessions are marked as stopped like the others, so you can
+  resume them. They still looked idle, but refused every prompt.
 - A prompt sent through the API while an agent works waits for the end of the turn. It
   used to fail, and marked the session as failed too.
 - A session shows the thinking level that its agent really uses. Agents adjust it to the
@@ -183,6 +185,9 @@ history, release artifacts and checksums.
 
 ### Command line, monitoring and documentation
 
+- An unexpected error no longer ends Riftor, and all agents on its machine with it. A
+  single malformed message from a node was enough. Such errors are now logged, without
+  their text, because that can contain private data. The same goes for `riftor node join`.
 - The CLI starts about three times as fast. Over the network, Mission Control and
   API responses are compressed, and browsers keep files that an update didn't
   change. The extension sent to remote nodes is a third smaller.
