@@ -6,6 +6,8 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+- If you abort a turn right after it has started, it's no longer reported as failed.
+
 ## [1.12.0](https://github.com/amanverasia/riftor/releases/tag/v1.12.0) — 2026-12-16
 
 Riftor is now licensed under the [Apache License 2.0](LICENSE). Release archives
