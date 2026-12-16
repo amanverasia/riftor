@@ -1,5 +1,11 @@
 import { hostname as osHostname } from "node:os";
-import { isTailscaleOrLoopbackIp, WS_HEARTBEAT_INTERVAL_MS, type BindMode, type Loose } from "@riftor/contracts";
+import {
+  isTailscaleOrLoopbackIp,
+  MAX_NODE_FRAME_BYTES,
+  WS_HEARTBEAT_INTERVAL_MS,
+  type BindMode,
+  type Loose,
+} from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
 import { createHttpHandler } from "./api/routes.ts";
 import { extractWsToken, tokensEqual } from "./security/tokenAuth.ts";
@@ -237,7 +243,7 @@ export async function startRiftorServer(
       // Takes effect for frames that ask for it when they are sent.
       perMessageDeflate: true,
       // Nodes relay agent output in lines of up to 4 MB, which grow when escaped.
-      maxPayloadLength: 16 * 1024 * 1024,
+      maxPayloadLength: MAX_NODE_FRAME_BYTES,
       // A client that stops reading would otherwise miss events without knowing.
       // Once closed, it reconnects and loads the current state.
       closeOnBackpressureLimit: true,

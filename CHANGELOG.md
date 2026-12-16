@@ -79,6 +79,13 @@ history, release artifacts and checksums.
 - Agents on remote nodes survive a normal restart of the control plane, including
   their approvals and tools. Their sessions used to be marked as stopped, while the
   agents kept running without anyone being able to see or control them.
+- Nothing gets lost anymore if the connection to a node dies unnoticed, for example while
+  your laptop is asleep. The end of a turn, a question or your answer to it could
+  disappear. The session then seemed to work forever, and everything that waited for it
+  did too. Update your nodes as well, because they now keep everything until Riftor has
+  received it.
+- If an agent on a node ends while the node is offline, its session shows the reason. And
+  if it's still working after a long outage, the session no longer shows it as idle.
 - A failed session on a remote node can be resumed after the node was restarted.
   **Resume** did nothing before.
 - If an agent can't start on a remote node, the reason appears immediately. It used
