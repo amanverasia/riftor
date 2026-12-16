@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,6 +85,37 @@ describe("node protocol trust boundaries", () => {
       title: "s",
       workdir: "/tmp/eng",
     }).id;
+
+  test("nonsense from a node is logged and ignored, because an error would end Riftor", () => {
+    const { ws, machineId } = connect(tokenA);
+    const sessionId = mkSession(machineId);
+    const textOf = (value: unknown) => (value as { text: string }).text.trim();
+    hub.setSessionEventHandlers({
+      onFrame: (_id, frame) => events.push(textOf(frame)),
+      onUiRequest: (_id, request) => events.push(textOf(request)),
+      onStderr: (_id, chunk) => events.push(chunk.trim()),
+      onExit: () => {},
+    });
+    using log = spyOn(console, "error").mockImplementation(() => {});
+    for (const frame of [
+      { type: "node.session.frame", sessionId },
+      { type: "node.session.frame", sessionId, frame: { text: { private: "text" } } },
+      { type: "node.session.ui_request", sessionId, request: null },
+      { type: "node.session.stderr", sessionId, chunk: 5 },
+      { type: "node.warning" },
+      { type: "node.extension.status", status: null },
+    ]) {
+      hub.handleMessage(ws, JSON.stringify(frame));
+    }
+    const entries = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+    expect(entries).toHaveLength(6);
+    for (const entry of entries) expect(entry).toMatchObject({ event: "unexpected_error", error: "TypeError" });
+    expect(entries[0].during).toBe("node.session.frame from a node");
+    expect(JSON.stringify(entries)).not.toContain("private");
+
+    hub.handleMessage(ws, JSON.stringify({ type: "node.session.stderr", sessionId, chunk: "still here" }));
+    expect(events).toEqual(["still here"]);
+  });
 
   test("a bound token cannot hello as a different machine or supersede its socket", () => {
     const a = connect(tokenA);

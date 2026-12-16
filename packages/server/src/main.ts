@@ -1,8 +1,10 @@
 import { join } from "node:path";
 import { startRiftorServer } from "./index.ts";
 import { masterTokenStartupLines, shouldShowSecretOnStdout } from "./security/tokenAuth.ts";
+import { surviveUnexpectedErrors } from "./unexpectedErrors.ts";
 
 const handle = await startRiftorServer();
+surviveUnexpectedErrors();
 console.log(`Riftor Control Plane listening on ${handle.url}`);
 // The master token is printed only on a TTY; detached logs (CI, tmux
 // scrollback, service journals) get bare URLs and a config-path hint instead.

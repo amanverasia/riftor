@@ -114,6 +114,8 @@ describe("remote sessions survive a control-plane restart (#138)", () => {
     });
     const local = stores.createSessionRecord({ engagementId, machineId: "mch_local", provider: "omp", role: "recon", title: "Local", workdir: "/tmp/eng" });
     stores.updateSessionState(local.id, { status: "working" });
+    const idle = stores.createSessionRecord({ engagementId, machineId: "mch_local", provider: "omp", role: "recon", title: "Idle", workdir: "/tmp/eng" });
+    stores.updateSessionState(idle.id, { status: "idle" });
     const localApproval = stores.createApproval({
       engagementId,
       sessionId: local.id,
@@ -131,7 +133,8 @@ describe("remote sessions survive a control-plane restart (#138)", () => {
     expect(stores.getSession(remoteWorking)!.connectionWarning).toBe("machine_offline");
     expect(stores.getSession(remoteBlocked)!.status).toBe("blocked");
     expect(stores.getApproval(approval.id)!.status).toBe("pending");
-    expect(stores.getSession(local.id)!.status).toBe("stopped");
+    // Their agents ended with the server, whether they were working or not. Only these can be resumed.
+    expect([local.id, idle.id].map((id) => stores.getSession(id)!.status)).toEqual(["stopped", "stopped"]);
     expect(stores.getApproval(localApproval.id)!.status).toBe("expired");
   });
 
