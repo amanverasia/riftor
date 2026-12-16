@@ -75,6 +75,13 @@ function invalidFlag(flag: string, raw: string | boolean, expected: string): Err
   return new Error(`Invalid --${flag} ${shown}: expected ${expected}`);
 }
 
+/** A forgotten value must not quietly select the default directory. */
+export function parseDataDir(raw: string | boolean | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !raw.trim()) throw invalidFlag("data-dir", raw, "a directory");
+  return raw;
+}
+
 export function parsePort(raw: string | boolean | undefined, flag = "port"): number | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== "string" || !/^\d+$/.test(raw)) throw invalidFlag(flag, raw, "an integer between 1 and 65535");

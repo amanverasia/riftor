@@ -84,7 +84,7 @@ export function ConfirmDialog({
             type="button"
             onClick={onConfirm}
             disabled={busy}
-            className="rounded-lg bg-danger px-4 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+            className="rounded-lg bg-danger px-4 py-1.5 text-xs font-semibold text-danger-fg hover:opacity-90 disabled:opacity-50"
           >
             {busy ? "Working..." : confirmLabel}
           </button>

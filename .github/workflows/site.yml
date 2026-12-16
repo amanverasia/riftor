@@ -61,5 +61,5 @@ jobs:
         # Not --with-deps: the runner has all libraries, and slow or broken package mirrors stopped this step.
         run: npx playwright install --only-shell chromium
 
-      - name: Check mobile navigation and theme changes
+      - name: Check navigation, layout and theme changes
         run: npm run test:browser

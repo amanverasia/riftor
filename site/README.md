@@ -19,7 +19,7 @@ npm run build    # writes dist/
 npm test         # http-cache-semantics patch check
 npm run test:build  # check emitted HTML against the production CSP
 npx playwright install --only-shell chromium  # once per Playwright version
-npm run test:browser  # keyboard navigation and theme sync against dist/
+npm run test:browser  # keyboard navigation, layout and theme sync against dist/
 ```
 
 `npm run dev` and `npm run build` copy the repository's root `install.sh` to
@@ -41,6 +41,7 @@ Remove it once `svgo` uses version 8 itself.
 - `src/pages/index.astro`: every section and its copy.
 - `src/components/Crew.astro`: the animated "Meet the crew" scenes.
 - `src/components/PageWidgets.astro`: the critters roaming the page edges (desktop only).
+  They react to the pointer only from 1360px on, where they fit beside the content.
 - `public/svg/`: the 16×16 pixel sprites.
 - `public/social.png`, `public/robots.txt`: link preview and sitemap discovery.
 - `public/_headers`: security headers and the `install.sh` content type.

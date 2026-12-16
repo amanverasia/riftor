@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import type { TelemetryPreview, TelemetryStatus } from "@riftor/contracts";
 import { BarChart3, ChevronDown, ChevronRight, X } from "lucide-react";
 import { apiFetch } from "../api.ts";
@@ -70,6 +70,8 @@ export function useTelemetrySettings(canEdit: boolean, settingsOpen: boolean) {
   });
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<"notice" | "preference" | null>(null);
+  /** The notice asked for the preference. Settings may still have to load before it can show it. */
+  const [reviewRequested, setReviewRequested] = useState(false);
 
   async function save(enabled?: boolean) {
     if (!canEdit || !data || busy) return;
@@ -88,7 +90,7 @@ export function useTelemetrySettings(canEdit: boolean, settingsOpen: boolean) {
     }
   }
 
-  return { status: data?.status, canEdit, failed, retry, busy, saveError, save };
+  return { status: data?.status, canEdit, failed, retry, busy, saveError, save, reviewRequested, setReviewRequested };
 }
 
 export type TelemetrySettings = ReturnType<typeof useTelemetrySettings>;
@@ -103,9 +105,17 @@ function ReadFailure({ message, retry }: { message: string; retry: () => void })
 }
 
 export function TelemetrySettingsSection({ telemetry }: { telemetry: TelemetrySettings }) {
-  const { status, canEdit, failed, retry, busy, saveError, save } = telemetry;
+  const { status, canEdit, failed, retry, busy, saveError, save, reviewRequested, setReviewRequested } = telemetry;
   const [showPreview, setShowPreview] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   const lockedByEnv = status?.reason === "disabled_by_env";
+
+  useEffect(() => {
+    if (!reviewRequested) return;
+    setReviewRequested(false);
+    heading.current?.scrollIntoView({ block: "start" });
+    heading.current?.focus({ preventScroll: true });
+  }, [reviewRequested, setReviewRequested]);
 
   return (
     <section aria-labelledby="telemetry-settings-heading" className="rounded-xl border border-border bg-surface p-5 shadow-xs space-y-4">
@@ -113,7 +123,7 @@ export function TelemetrySettingsSection({ telemetry }: { telemetry: TelemetrySe
         <div className="flex min-w-0 items-start gap-2">
           <BarChart3 className="mt-0.5 h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
           <div className="min-w-0">
-            <h2 id="telemetry-settings-heading" className="text-sm font-bold text-ink">
+            <h2 ref={heading} id="telemetry-settings-heading" tabIndex={-1} className="scroll-mt-6 text-sm font-bold text-ink">
               Usage data
             </h2>
             <p className="text-xs text-ink-muted break-words">
@@ -214,7 +224,8 @@ function UsageDataPreview() {
     <div className="mt-2 space-y-3">
       <div className="space-y-1">
         <p className="text-[11px] text-ink-muted">
-          Heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs:
+          Heartbeat, sent every {Math.round(preview.intervalSec / 60)} minutes while Riftor runs, or less often if the
+          collector asks for it:
         </p>
         <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
           {JSON.stringify(preview.heartbeat, null, 2)}
@@ -222,8 +233,10 @@ function UsageDataPreview() {
       </div>
       <div className="space-y-1">
         <p className="text-[11px] text-ink-muted">
-          Daily summary for {preview.rollup.day} (UTC), sent once after the day ends. Sample engagements and
-          manual findings are left out; custom model names become <code>other</code>:
+          {preview.rollupPending
+            ? `The next daily summary in the queue, for ${preview.rollup.day} (UTC).`
+            : `An example of a daily summary, for ${preview.rollup.day} (UTC). None is in the queue.`}{" "}
+          Sample engagements and manual findings are left out; custom model names become <code>other</code>:
         </p>
         <pre className="max-h-80 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code-bg p-3 text-[11px] text-ink">
           {JSON.stringify(preview.rollup, null, 2)}
@@ -235,7 +248,7 @@ function UsageDataPreview() {
 
 /** One-time disclosure for admins: telemetry is on by default (opt-out). */
 export function TelemetryNoticeBanner({ telemetry, onOpenSettings }: { telemetry: TelemetrySettings; onOpenSettings: () => void }) {
-  const { status, canEdit, busy, saveError, save } = telemetry;
+  const { status, canEdit, busy, saveError, save, setReviewRequested } = telemetry;
   if (!canEdit || !status || status.noticeAcknowledged || !status.enabled || status.reason === "disabled_by_env") {
     return null;
   }
@@ -254,7 +267,10 @@ export function TelemetryNoticeBanner({ telemetry, onOpenSettings }: { telemetry
       <span className="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          onClick={onOpenSettings}
+          onClick={() => {
+            setReviewRequested(true);
+            onOpenSettings();
+          }}
           className="rounded-md border border-info/40 bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-surface-hover"
         >
           Review in Settings

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,6 +18,7 @@ import {
   telemetrySettingsPath,
 } from "@riftor/server";
 import { apiRequest, resolveClientTarget } from "./client.ts";
+import { parseCliArgs } from "./args.ts";
 import { runTelemetryCommand } from "./telemetry.ts";
 
 const CONN_FLAGS = ["url", "data-dir", "port", "host", "token", "timeout"] as const;
@@ -58,6 +59,24 @@ describe("riftor telemetry CLI", () => {
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     return dir;
   }
+
+  test("--data-dir without a directory is an error and changes no other installation", async () => {
+    const home = makeTmp();
+    const env = { RIFTOR_DATA_DIR: join(home, "from-env") };
+    for (const sub of ["status", "preview", "on", "off"]) {
+      for (const arg of ["--data-dir", "--data-dir=", "--data-dir=  "]) {
+        const { positional, flags } = parseCliArgs([sub, arg, "--json"]);
+        await expect(runTelemetryCommand(positional, flags, CONN_FLAGS, { home, env })).rejects.toThrow(/Invalid --data-dir/);
+      }
+    }
+    expect(readdirSync(home)).toEqual([]);
+
+    // Without the flag, the environment still comes before the home directory.
+    const { positional, flags } = parseCliArgs(["off"]);
+    await runTelemetryCommand(positional, flags, CONN_FLAGS, { home, env, log: () => {} });
+    await runTelemetryCommand(positional, flags, CONN_FLAGS, { home, env: NO_ENV, log: () => {} });
+    expect(readdirSync(home).sort()).toEqual([".riftor", "from-env"]);
+  });
 
   test("status on a non-existent dataDir creates no files and reports default enabled=true", async () => {
     const root = makeTmp();
@@ -222,6 +241,7 @@ describe("riftor telemetry CLI", () => {
     db.exec("DROP TABLE telemetry_counters;");
     db.exec("DROP TABLE telemetry_token_daily;");
     db.exec("DROP TABLE session_token_watermarks;");
+    db.exec("DROP TABLE telemetry_state;");
     db.close();
 
     const lines = await runCapture(["preview"], { "data-dir": dataDir, json: true }, { release: true });
@@ -236,6 +256,7 @@ describe("riftor telemetry CLI", () => {
       expect(tables).not.toContain("telemetry_counters");
       expect(tables).not.toContain("telemetry_token_daily");
       expect(tables).not.toContain("session_token_watermarks");
+      expect(tables).not.toContain("telemetry_state");
     } finally {
       checkDb.close();
     }
@@ -299,6 +320,14 @@ describe("riftor telemetry CLI", () => {
     const offOut = await runCli(["telemetry", "off", "--data-dir", dataDir, "--json"]);
     expect((JSON.parse(offOut) as { status: TelemetryStatus }).status.enabled).toBe(false);
     expect(existsSync(telemetrySettingsPath(dataDir))).toBe(true);
+
+    const fallback = join(dataDir, "fallback");
+    const invalid = Bun.spawnSync([process.execPath, CLI_ENTRY, "telemetry", "on", "--data-dir"], {
+      env: { ...cleanEnv, RIFTOR_DATA_DIR: fallback },
+    });
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr.toString()).toContain("Invalid --data-dir (missing value)");
+    expect(existsSync(fallback)).toBe(false);
 
     const prevOut = await runCli(["telemetry", "preview", "--data-dir", dataDir, "--json"]);
     const preview = JSON.parse(prevOut) as TelemetryPreview;

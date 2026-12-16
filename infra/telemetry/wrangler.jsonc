@@ -14,7 +14,7 @@
   "access": {
     "dev": { "aud": "88d820a703f31e8fb1a2cfcc69ff142cef8c88718a233396b20200fa23d6e18c" }
   },
-  // Refresh the private dashboard snapshot hourly. Ingest pruning is opportunistic.
+  // Refresh the private dashboard snapshot hourly. The run at midnight UTC also deletes expired rows.
   "triggers": { "crons": ["0 * * * *"] },
   "d1_databases": [
     {

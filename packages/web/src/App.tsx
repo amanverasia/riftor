@@ -154,6 +154,8 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [highlightApprovalId, setHighlightApprovalId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+  const choseInMobileMenuRef = useRef(false);
 
   // Deep-link navigation filters
   const [scopeAssetFilter, setScopeAssetFilter] = useState<"all" | AssetCoverageStatus>(initialUrl.assetFilter ?? "all");
@@ -424,6 +426,13 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
     return () => desktop.removeEventListener("change", closeOnDesktop);
   }, [mobileMenuOpen]);
 
+  // The closing menu returns focus to its button. After a choice, continue in the new view instead.
+  useEffect(() => {
+    if (mobileMenuOpen || !choseInMobileMenuRef.current) return;
+    choseInMobileMenuRef.current = false;
+    mainRef.current?.focus();
+  }, [mobileMenuOpen]);
+
   useEffect(() => {
     if (!activeEngagementId) {
       setSnapshot(null);
@@ -645,7 +654,10 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
         key={item.id}
         type="button"
         aria-current={active ? "page" : undefined}
-        onClick={() => handleNavigate({ tab: item.id })}
+        onClick={() => {
+          choseInMobileMenuRef.current = mobileMenuOpen;
+          handleNavigate({ tab: item.id });
+        }}
         className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
           active
             ? "bg-accent-surface text-accent-ink font-semibold"
@@ -895,14 +907,19 @@ function Workspace({ themeMode, effectiveTheme, changeTheme }: ReturnType<typeof
             <button
               type="button"
               onClick={() => openApprovals(activePendingApprovals[0]?.id)}
-              className="shrink-0 rounded-md bg-warn px-3 py-1 text-xs font-semibold text-white hover:opacity-90"
+              className="shrink-0 rounded-md bg-warn px-3 py-1 text-xs font-semibold text-warn-fg hover:opacity-90"
             >
               {isReadOnly ? "View Gate" : "Review Now"}
             </button>
           </div>
         )}
 
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-6">
+        <main
+          ref={mainRef}
+          tabIndex={-1}
+          aria-label={[...workspaceNav, ...infraNav].find((item) => item.id === activeTab)?.label}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-6"
+        >
           {initialLoadError && (initialStateLoaded || activeEngagement) && (
             <div
               role="alert"

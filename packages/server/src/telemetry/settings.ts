@@ -9,6 +9,7 @@ import {
   type TelemetryStatus,
   type Loose,
 } from "@riftor/contracts";
+import { utcDay } from "./rollup.ts";
 
 /** Install ids are replaced after this long so installs can be counted but not followed for long. */
 export const INSTALL_ID_ROTATION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -17,6 +18,8 @@ export interface TelemetrySettingsFile {
   enabled: boolean;
   installId: string;
   installIdCreatedAt: string;
+  /** The UTC day usage data was last turned back on. No summary is sent for it or for earlier days. */
+  rollupsAfter?: string;
   noticeAcknowledgedAt?: string;
   /** Which disclosure text the admin acknowledged; see TELEMETRY_NOTICE_VERSION. */
   noticeAcknowledgedVersion?: number;
@@ -88,7 +91,9 @@ export function loadTelemetrySettings(
     typeof parsed.installId !== "string" ||
     !TELEMETRY_INSTALL_ID_RE.test(parsed.installId) ||
     typeof parsed.installIdCreatedAt !== "string" ||
-    Number.isNaN(Date.parse(parsed.installIdCreatedAt))
+    Number.isNaN(Date.parse(parsed.installIdCreatedAt)) ||
+    (parsed.rollupsAfter !== undefined &&
+      (typeof parsed.rollupsAfter !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.rollupsAfter)))
   ) {
     return { ok: false };
   }
@@ -97,6 +102,7 @@ export function loadTelemetrySettings(
     enabled: parsed.enabled,
     installId: parsed.installId,
     installIdCreatedAt: parsed.installIdCreatedAt,
+    ...(parsed.rollupsAfter !== undefined ? { rollupsAfter: parsed.rollupsAfter } : {}),
     ...(typeof parsed.noticeAcknowledgedAt === "string" ? { noticeAcknowledgedAt: parsed.noticeAcknowledgedAt } : {}),
     ...(typeof parsed.noticeAcknowledgedVersion === "number" && Number.isInteger(parsed.noticeAcknowledgedVersion)
       ? { noticeAcknowledgedVersion: parsed.noticeAcknowledgedVersion }
@@ -131,6 +137,9 @@ export function updateTelemetrySettings(
     ? loaded.settings
     : { enabled: false, installId: newInstallId(), installIdCreatedAt: now.toISOString() };
   const next: TelemetrySettingsFile = { ...base };
+  // Saved here and not by the sender, because the CLI can change this while no server runs.
+  // The counters only know whole days, so the rest of today can't be told apart either.
+  if (patch.enabled === true && !base.enabled) next.rollupsAfter = utcDay(now);
   if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
   if (patch.acknowledgeNotice === true) {
     next.noticeAcknowledgedAt = now.toISOString();

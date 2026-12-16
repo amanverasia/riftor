@@ -48,24 +48,12 @@ jobs:
         run: bun run build
 
       - name: Run tests and enforce aggregate LCOV thresholds
-        run: |
-          set -o pipefail
-          bun run test:coverage 2>&1 | tee coverage.txt
-
-      - name: Write coverage summary
-        if: ${{ always() }}
-        run: |
-          if [ -f coverage.txt ]; then
-            {
-              echo "## Test coverage"
-              echo '```'
-              awk '/^---+.*\|/ { sep++; if (sep == 3) { print; exit } } sep >= 1 { print }' coverage.txt
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+        id: coverage
+        run: bun run test:coverage
 
       - name: Upload coverage report
-        if: ${{ always() }}
+        # Also after a failed test or threshold, but not if an earlier step failed: then there is no report.
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-lcov

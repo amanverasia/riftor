@@ -25,10 +25,10 @@ Targets, hostnames, IPs, scope, finding text, evidence, severities, reports, pro
 
 ## See exactly what would be sent
 
-Run `riftor telemetry status` to see the saved preference, whether sending is active and why. `riftor telemetry preview` shows the next heartbeat and daily summary locally, without sending anything or starting the control plane. Both commands accept `--json`. See the [CLI reference](/reference/cli/#riftor-telemetry) for directory and connection options.
+Run `riftor telemetry status` to see the saved preference, whether sending is active and why. `riftor telemetry preview` shows the next heartbeat and the next daily summary in the queue, without sending anything or starting the control plane. If no summary is in the queue, it shows one with yesterday's counts and says that it's an example. Both commands accept `--json`. See the [CLI reference](/reference/cli/#riftor-telemetry) for directory and connection options.
 
-In **Settings → Usage data**, choose **Show exactly what's sent** to view the next payload.
-Opening the preview requests fresh data. If it fails, choose **Retry** to load a new
+In **Settings → Usage data**, choose **Show exactly what's sent** to view the same preview.
+Opening it requests fresh data. If that fails, choose **Retry** to load a new
 preview without changing your preference. The [privacy settings API](/reference/privacy-api/)
 describes the equivalent preview and how to distinguish a saved preference from actual sending.
 
@@ -52,7 +52,15 @@ The environment variables override the setting. `riftor start` prints a line say
 
 The setting lives in `~/.riftor/telemetry.json`. If that file cannot be read or is malformed, Riftor treats telemetry as disabled and sends nothing, so a corrupt file can never undo an opt-out.
 
-If you see the usage data notice, **Review in Settings** opens the preference.
+## Turn it back on
+
+Riftor never sends a summary for a day on which usage data was off, even if that was only for a part of the day. It counts whole UTC days and can't split them. After you turn usage data back on, heartbeats resume right away, and the first daily summary covers the next day.
+
+The same applies after you remove the environment variable or repair the settings file. Days without a connection are different: the control plane sends their summaries later, for up to 7 days.
+
+## The notice
+
+If you see the usage data notice, **Review in Settings** takes you to the preference.
 Saving an opt-out also dismisses the notice. Dismissing the notice by itself
 leaves the preference unchanged. If dismissal fails, the notice stays visible
 so you can try again. Changing the setting needs an `admin` token that is not

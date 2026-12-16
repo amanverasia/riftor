@@ -3,6 +3,7 @@ import {
   assertKnownFlags,
   flagStr,
   parseCliArgs,
+  parseDataDir,
   parseExpiresHours,
   parsePort,
   parseRole,
@@ -44,6 +45,15 @@ describe("assertKnownFlags", () => {
     expect(() => assertKnownFlags({ out: "report.json" }, ["target"], "riftor engagements create")).toThrow(
       /--out/,
     );
+  });
+});
+
+describe("parseDataDir", () => {
+  test("tells a missing value from a missing flag", () => {
+    expect(parseDataDir(undefined)).toBeUndefined();
+    expect(parseDataDir("/srv/riftor")).toBe("/srv/riftor");
+    expect(() => parseDataDir(true)).toThrow("Invalid --data-dir (missing value): expected a directory");
+    for (const empty of ["", "  "]) expect(() => parseDataDir(empty)).toThrow("Invalid --data-dir");
   });
 });
 

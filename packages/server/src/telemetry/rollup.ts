@@ -130,6 +130,8 @@ export function recordSessionTokenUsage(
 // ── Sender bookkeeping (SQLite, never telemetry.json) ─────────────────────
 
 export function getTelemetryState(db: Database, key: string): string | undefined {
+  // `riftor telemetry preview` reads databases from older versions without migrating them.
+  if (!hasTable(db, "telemetry_state")) return undefined;
   const row = db.query("SELECT value FROM telemetry_state WHERE key = ?").get(key) as { value: string } | null;
   return row?.value;
 }

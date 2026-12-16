@@ -7,8 +7,8 @@ for a security or privacy concern.
 
 ## Verify a change
 
-Use the Bun version in the root `package.json` for the workspace. From the
-repository root:
+Use Bun 1.4.2 or newer for the workspace. CI uses exactly that version, so nothing
+older is tested. From the repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -29,18 +29,23 @@ CI also fails on dependencies with a known high-severity vulnerability
 Fixtures must be synthetic. Close databases and remove temporary files even on
 failed assertions. Do not publish local data, real credentials or raw test traces.
 
-`bun run typecheck:tools` covers repository scripts, the Playwright config and
-E2E tests. All TypeScript projects extend `tsconfig.base.json`, and both sites
-check exact optional properties too: an optional property is either set or missing,
-not `undefined`. Build records with `omitUndefined`, and use `Loose` for inputs
-that may contain `undefined`. Both are in `@riftor/contracts`.
+`bun run typecheck` covers the packages, `infra/telemetry` and the tools. The
+tools are the TypeScript files in `scripts/`, the root Playwright config and the
+E2E tests, and `bun run typecheck:tools` checks only those. The `.mjs` files in
+`scripts/` are linted, but not typechecked. All of these projects extend
+`tsconfig.base.json`. Both sites extend Astro's strict preset instead and have
+their own check, see below.
+
+All of them check exact optional properties: an optional property is either set or
+missing, not `undefined`. Build records with `omitUndefined`, and use `Loose` for
+inputs that may contain `undefined`. Both are in `@riftor/contracts`.
 
 The [public site](site/README.md) and [docs site](docs-site/README.md) have
 independent npm lockfiles. Use `npm ci`, `npm run check` and `npm run build`
 in the site you changed. Run `npx playwright install --only-shell chromium`
 once per Playwright version, then `npm run test:browser` against the build.
 For `site/`, also run `npm test` and `npm run test:build`.
-Keep `*.test.ts` and `*.test.js` out of `docs-site/` to avoid root test discovery.
+`bun run test` ignores both sites, whatever their test files are called.
 
 ## Submit a pull request
 

@@ -89,6 +89,77 @@ test("only the top mobile layer takes focus or responds to Escape", async ({ pag
   await expect(page.getByRole("button", { name: "Edit / Manage" })).toBeVisible();
 });
 
+test("a choice in the mobile menu continues in that view, and closing the menu goes back to its button", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${server.url}/#token=${encodeURIComponent(server.operatorToken)}`);
+  const opener = page.getByRole("button", { name: "Open navigation menu" });
+  const nav = page.getByRole("dialog", { name: "Navigation" });
+
+  // Settings still has to load. Then choose it again while it is already open.
+  for (const key of ["Enter", "Space"]) {
+    await opener.press("Enter");
+    await nav.getByRole("button", { name: "Settings", exact: true }).press(key);
+    await expect(nav).toHaveCount(0);
+    await expect(page.getByRole("main", { name: "Settings" })).toBeFocused();
+  }
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("group", { name: "Appearance" }).getByRole("button").first()).toBeFocused();
+
+  for (const close of [
+    () => page.keyboard.press("Escape"),
+    () => page.mouse.click(380, 400), // Beside the menu
+    () => nav.getByRole("button", { name: "Close navigation menu" }).press("Enter"),
+  ]) {
+    await opener.press("Enter");
+    await expect(nav).toBeVisible();
+    await close();
+    await expect(nav).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  }
+});
+
+for (const reducedMotion of ["no-preference", "reduce"] as const) {
+  test(`loading and connection indicators (prefers-reduced-motion: ${reducedMotion})`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion });
+    const still = reducedMotion === "reduce";
+    // Holds the workspace and every connection attempt until the test has looked at them.
+    const gate = () => {
+      let open!: () => void;
+      return { opened: new Promise<void>((resolve) => { open = resolve; }), open };
+    };
+    const workspace = gate();
+    await page.route("**/api/state", async (route) => {
+      await workspace.opened;
+      await route.continue();
+    });
+    const sockets: WebSocketRoute[] = [];
+    let connection = gate();
+    await page.routeWebSocket(/\/ws\?/, async (socket) => {
+      sockets.push(socket);
+      await connection.opened;
+    });
+    await page.goto(`${server.url}/#token=${encodeURIComponent(server.operatorToken)}`);
+
+    const loading = page.getByText("Loading workspace…");
+    await expect(loading).toBeVisible();
+    await expect(loading.locator("svg")).toHaveCSS("animation-name", still ? "none" : "spin");
+    const expectBadge = async (label: string) => {
+      const badge = page.locator("aside").getByText(label, { exact: true });
+      await expect(badge).toBeVisible();
+      await expect(badge.locator("span")).toHaveCSS("animation-name", still ? "none" : "pulse");
+    };
+    await expectBadge("Connecting...");
+
+    workspace.open();
+    connection.open();
+    await expect(page.locator("aside").getByText("Live", { exact: true })).toBeVisible();
+    connection = gate();
+    await sockets[0]!.close({ code: 1012 }); // The server restarts.
+    await expectBadge("Reconnecting...");
+    connection.open();
+  });
+}
+
 test("Tab, Shift+Tab and Escape leave the viewport without sending input", async ({ page }) => {
   const context = {
     contextId: "sample-viewport", engagementId: server.engagementId, machineId: "mch_local",

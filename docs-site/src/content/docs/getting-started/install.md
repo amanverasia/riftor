@@ -68,7 +68,7 @@ bun scripts/riftor-install.mjs   # or: node scripts/riftor-install.mjs
 
 ## From source
 
-You need [Bun](https://bun.sh) 1.3 or newer.
+You need [Bun](https://bun.sh) 1.4.2 or newer for a source checkout.
 
 ```sh
 git clone https://github.com/amanverasia/riftor.git
