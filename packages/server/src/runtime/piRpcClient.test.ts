@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { fullDiskError } from "../test/fullDisk.ts";
 import { PiRpcClient, type RpcUiRequestFrame } from "./piRpcClient.ts";
 
 const MOCK_AGENT_SCRIPT = `
@@ -144,7 +145,21 @@ describe("PiRpcClient", () => {
     expect(notices).toEqual(["[stdout truncated] An update from the agent was too large and is missing"]);
   });
 
+  test("keeps events that can't be saved until they can, in the same order", async () => {
+    const answer = { type: "message_end", message: { role: "assistant", content: "Done" } };
+    const delta = { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Do" } };
+    const error = fullDiskError();
+    using _log = spyOn(console, "error").mockImplementation(() => {});
+    let attempts = 0;
+    const { types } = await learned([start, delta, answer, end(), 1_000, start, end()], 6, () => {
+      attempts += 1;
+      if (attempts === 1) throw error;
+    });
+    expect(types).toEqual(["agent_start", "agent_start", "message_end", "agent_end", "agent_start", "agent_end"]);
+  });
+
   test("keeps listening if handling an event fails", async () => {
+    using _log = spyOn(console, "error").mockImplementation(() => {});
     let calls = 0;
     const { types, notices } = await learned([start, end()], 2, () => {
       calls += 1;
