@@ -25,6 +25,8 @@ export interface SelfUpdateDeps {
   arch: string;
   /** Abort a download when no bytes arrive for this long, rather than hanging forever. */
   downloadStallMs: number;
+  /** How long to wait before another attempt. */
+  retryDelayMs: number;
 }
 
 export interface SelfUpdateOptions {
@@ -67,7 +69,8 @@ const defaultDeps: SelfUpdateDeps = {
   env: process.env,
   platform: process.platform,
   arch: process.arch,
-  downloadStallMs: 60_000,
+  downloadStallMs: 20_000,
+  retryDelayMs: 1_000,
 };
 
 /**
@@ -120,6 +123,32 @@ function normalizeTag(version: string): string {
   return version.startsWith("v") ? version : `v${version}`;
 }
 
+/** The server has answered, and another attempt wouldn't change that. */
+class RefusedError extends Error {}
+
+const ATTEMPTS = 5;
+
+/**
+ * GitHub's download server has several addresses, and on some networks not all of them work. A new
+ * attempt usually gets another one.
+ */
+async function withRetries<T>(action: () => Promise<T>, deps: SelfUpdateDeps, log: (line: string) => void): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (err) {
+      if (err instanceof RefusedError || attempt === ATTEMPTS) throw err;
+      log(`The connection failed. Trying again (${attempt + 1} of ${ATTEMPTS})…`);
+      await Bun.sleep(deps.retryDelayMs);
+    }
+  }
+}
+
+function httpError(message: string, status: number): Error {
+  const text = `${message} (HTTP ${status}).`;
+  return status >= 500 ? new Error(text) : new RefusedError(text);
+}
+
 /**
  * Resolves the newest release tag from GitHub's `releases/latest` redirect.
  * This avoids api.github.com and its 60 requests/hour unauthenticated limit.
@@ -138,7 +167,7 @@ async function resolveLatestTag(repo: string, deps: SelfUpdateDeps): Promise<str
   }
   const location = res.headers.get("location") ?? "";
   const match = location.match(/\/releases\/tag\/([^/?#]+)$/);
-  if (!match) throw new Error(`Could not determine the latest Riftor release from ${url} (HTTP ${res.status}).`);
+  if (!match) throw httpError(`Could not determine the latest Riftor release from ${url}`, res.status);
   return normalizeTag(decodeURIComponent(match[1]!));
 }
 
@@ -161,7 +190,7 @@ async function download(url: string, dest: string, deps: SelfUpdateDeps, stallMs
   arm();
   try {
     const res = await deps.fetch(url, { headers: { "User-Agent": "riftor-updater" }, signal: controller.signal });
-    if (!res.ok) throw new Error(`Failed to download ${url} (HTTP ${res.status}).`);
+    if (!res.ok) throw httpError(`Failed to download ${url}`, res.status);
     const chunks: Uint8Array[] = [];
     if (res.body) {
       const reader = res.body.getReader();
@@ -219,8 +248,8 @@ async function replaceInstallerBundle(
     const sumsFile = join(tmp, "SHA256SUMS.txt");
     const archiveFile = join(tmp, archiveName);
     log(`Downloading ${baseUrl}/${archiveName}…`);
-    await download(`${baseUrl}/SHA256SUMS.txt`, sumsFile, deps, deps.downloadStallMs);
-    await download(`${baseUrl}/${archiveName}`, archiveFile, deps, deps.downloadStallMs);
+    await withRetries(() => download(`${baseUrl}/SHA256SUMS.txt`, sumsFile, deps, deps.downloadStallMs), deps, log);
+    await withRetries(() => download(`${baseUrl}/${archiveName}`, archiveFile, deps, deps.downloadStallMs), deps, log);
 
     const expected = expectedSha(await Bun.file(sumsFile).text(), archiveName);
     const actual = new Bun.CryptoHasher("sha256").update(await Bun.file(archiveFile).arrayBuffer()).digest("hex");
@@ -284,7 +313,7 @@ export async function runStandaloneUpdate(
   const pinned = deps.env.RIFTOR_VERSION?.trim();
 
   log("Checking for the latest Riftor release…");
-  const tag = pinned ? normalizeTag(pinned) : await resolveLatestTag(repo, deps);
+  const tag = pinned ? normalizeTag(pinned) : await withRetries(() => resolveLatestTag(repo, deps), deps, log);
   const latestVersion = tag.slice(1);
   const baseUrl = deps.env.RIFTOR_RELEASE_BASE_URL?.trim().replace(/\/+$/, "") ||
     `https://github.com/${repo}/releases/download/${tag}`;
