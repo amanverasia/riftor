@@ -25,6 +25,13 @@ history, release artifacts and checksums.
 
 ### Agents and sessions
 
+- Sessions with `pi` no longer seem to work forever after a turn with several screenshots
+  or a lot of output. Riftor missed the end of a turn if it was larger than 4 MB.
+- If the provider is overloaded for a moment, or a conversation gets too long for the
+  model, the agent goes on by itself, and Riftor now waits for that. It used to show an
+  error, stop the scan, and tell the orchestrator that the agent had failed. The session
+  says if its agent is trying again or summarizing the conversation.
+- If an agent looks at an image, the transcript says `[Image]` instead of showing its data.
 - When an agent can't start or ends by itself, Riftor shows the reason it gave, such as
   `No default model selected`. It used to say `RPC process exited (1) before completing
   rpc_…`, and the reason was only in the transcript.
@@ -69,6 +76,8 @@ history, release artifacts and checksums.
 
 ### Remote nodes and SSH machines
 
+- Agents on nodes need much less bandwidth. They sent their whole answer again with every
+  word, and every image that they looked at. Update your nodes to benefit.
 - Sessions on machines added with `riftor machines add --ssh` work. They never started
   before, and failed with `mkdir: missing operand`. They also use the keys in your
   `ssh-agent` and the model you chose, and keep tokens and API keys out of the process

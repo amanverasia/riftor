@@ -103,6 +103,19 @@ describe("node session reconciliation glue", () => {
     expect((sm as unknown as { retiredRuntimeSessions: Set<string> }).retiredRuntimeSessions.has(session.id)).toBe(false);
   });
 
+  test("an older node also reports when an agent has stopped, but goes on by itself", () => {
+    const session = newSession("Goes on");
+    adoptRuntime(session.id);
+    stores.updateSessionState(session.id, { status: "working" });
+    const results = waitForTurn(session.id);
+    const report = (frame: object) => (sm as unknown as { handlePiFrame(id: string, frame: object): void }).handlePiFrame(session.id, frame);
+    for (const more of [{ willRetry: true }, { yielded: false }]) report({ type: "agent_end", ...more });
+    expect(results).toEqual([]);
+    expect(stores.getSession(session.id)?.status).toBe("working");
+    report({ type: "agent_end", willRetry: false });
+    expect(results).toEqual([{ ok: true }]);
+  });
+
   test("reattached terminal sessions are not re-adopted", () => {
     const session = newSession("Settled session");
     stores.updateSessionState(session.id, { status: "settled" });

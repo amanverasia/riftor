@@ -1,4 +1,5 @@
 import { ExpectedError } from "../expectedError.ts";
+import { readAgentLines } from "./agentLines.ts";
 import { RIFTOR_VERSION } from "../version.ts";
 import { type AgentProcess, type AgentProcessOptions, startAgentProcess, stopAgentProcess, watchAgentProcess } from "./agentProcess.ts";
 
@@ -34,7 +35,6 @@ interface PendingRpc {
  * agent→client requests (e.g. `session/request_permission`) which must be
  * answered via `respond`/`respondError` or the agent waits forever.
  */
-const MAX_STDOUT_LINE_CHARS = 4 * 1024 * 1024;
 
 export class AcpClient {
   private proc: AgentProcess | null = null;
@@ -68,95 +68,27 @@ export class AcpClient {
     });
   }
 
-  private async readStdout(stream: ReadableStream<Uint8Array> | number | undefined): Promise<void> {
-    if (!stream || typeof stream === "number") return;
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buf = "";
-    let droppingOversizedLine = false;
+  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const report = (problem: string) => {
+      if (!this.closed) this.opts.handlers?.onStderr?.(problem);
+    };
     try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-
-        if (droppingOversizedLine) {
-          const nlIdx = buf.indexOf("\n");
-          if (nlIdx === -1) {
-            buf = "";
-            continue;
-          }
-          buf = buf.slice(nlIdx + 1);
-          droppingOversizedLine = false;
+      await readAgentLines(stream, (line, isComplete) => {
+        if (!isComplete) return report("[acp stdout truncated] An update from the agent was too large and is missing");
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          return report(`[acp non-json] ${line}`);
         }
-
-        const lines = buf.split("\n");
-        buf = lines.pop() ?? "";
-        if (buf.length > MAX_STDOUT_LINE_CHARS) {
-          if (!this.closed) {
-            this.opts.handlers?.onStderr?.(
-              `[acp stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
-            );
-          }
-          buf = "";
-          droppingOversizedLine = true;
+        try {
+          this.handleMessage(msg);
+        } catch (err) {
+          report(`[acp handler error] ${String(err)}`);
         }
-
-        for (const raw of lines) {
-          const line = raw.replace(/\r$/, "").trim();
-          if (!line) continue;
-          if (line.length > MAX_STDOUT_LINE_CHARS) {
-            if (!this.closed) {
-              this.opts.handlers?.onStderr?.(
-                `[acp stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
-              );
-            }
-            continue;
-          }
-          let msg: Record<string, unknown>;
-          try {
-            msg = JSON.parse(line) as Record<string, unknown>;
-          } catch {
-            if (!this.closed) {
-              this.opts.handlers?.onStderr?.(`[acp non-json] ${line}`);
-            }
-            continue;
-          }
-          try {
-            this.handleMessage(msg);
-          } catch (err) {
-            if (!this.closed) {
-              this.opts.handlers?.onStderr?.(`[acp handler error] ${String(err)}`);
-            }
-          }
-        }
-      }
-      const tail = decoder.decode();
-      if (!droppingOversizedLine && buf + tail) {
-        const line = (buf + tail).replace(/\r$/, "").trim();
-        if (line) {
-          if (line.length > MAX_STDOUT_LINE_CHARS) {
-            if (!this.closed) {
-              this.opts.handlers?.onStderr?.(
-                `[acp stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
-              );
-            }
-          } else {
-            try {
-              const msg = JSON.parse(line) as Record<string, unknown>;
-              this.handleMessage(msg);
-            } catch {
-              if (!this.closed) {
-                this.opts.handlers?.onStderr?.(`[acp non-json] ${line}`);
-              }
-            }
-          }
-        }
-      }
+      });
     } catch (err) {
-      if (!this.closed) {
-        this.opts.handlers?.onStderr?.(String(err));
-      }
+      report(String(err));
     }
   }
 

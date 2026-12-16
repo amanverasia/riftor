@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ExpectedError } from "../expectedError.ts";
+import { readAgentLines } from "./agentLines.ts";
+import { MAX_TOOL_OUTPUT_CHARS, extractToolOutputText } from "./agentMessages.ts";
 import { type AgentProcess, type AgentProcessOptions, startAgentProcess, stopAgentProcess, watchAgentProcess } from "./agentProcess.ts";
 
 export interface AgentSettings {
@@ -59,12 +61,47 @@ interface PendingReq {
   timer: ReturnType<typeof setTimeout>;
 }
 
-const MAX_STDOUT_LINE_CHARS = 4 * 1024 * 1024;
+/** How long to wait for `pi` to say that it has settled, or to show that it goes on. */
+const SETTLE_TIMEOUT_MS = 2_000;
+
+/** The events that Riftor uses. Agents send many more, and some of those repeat whole messages. */
+const USED_EVENTS: unknown[] = [
+  "agent_start",
+  "agent_end",
+  "message_update",
+  "message_end",
+  "tool_execution_start",
+  "tool_execution_end",
+  "auto_retry_start",
+  "compaction_start",
+  "auto_compaction_start",
+];
+
+/** Large events that aren't used. It isn't worth parsing them to find out. */
+const UNUSED_EVENT =
+  /^\{"type":"(?:message_start|turn_start|turn_end|tool_execution_update|entry_appended|message_end","message":\{"role":"(?:user|system|toolResult))"/;
+
+/** What Riftor uses of an event. The rest can be megabytes, and a remote node would have to send it. */
+function essentials(event: Record<string, unknown>): Record<string, unknown> | null {
+  if (!USED_EVENTS.includes(event.type)) return null;
+  if (event.type === "message_update") {
+    const { type, delta } = (event.assistantMessageEvent ?? {}) as Record<string, unknown>;
+    const isShown = type === "text_delta" || type === "thinking_delta";
+    return isShown ? { type: event.type, assistantMessageEvent: { type, delta } } : null;
+  }
+  if (event.type === "tool_execution_end") {
+    return { ...event, result: extractToolOutputText(event.result).slice(0, MAX_TOOL_OUTPUT_CHARS) };
+  }
+  return event;
+}
 
 export class PiRpcClient {
   private proc: AgentProcess | null = null;
   private pending = new Map<string, PendingReq>();
   private closed = false;
+  /** Whether `pi` has ended a run, but may still go on by itself. */
+  private awaitsSettled = false;
+  private settleTimer: ReturnType<typeof setTimeout> | undefined;
   public readonly availableCommands: Array<Record<string, unknown>> = [];
 
   constructor(private readonly opts: PiRpcSpawnOptions) {}
@@ -81,6 +118,7 @@ export class PiRpcClient {
     void this.readStdout(proc.stdout);
     void proc.exited.then(() => {
       this.closed = true;
+      clearTimeout(this.settleTimer);
     });
     void watchAgentProcess(proc, this.opts.handlers?.onStderr).then(({ code, message }) => {
       for (const req of this.pending.values()) {
@@ -92,77 +130,28 @@ export class PiRpcClient {
     });
   }
 
-  private async readStdout(stream: ReadableStream<Uint8Array> | number | undefined): Promise<void> {
-    if (!stream || typeof stream === "number") return;
-    const reader = stream.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buf = "";
-    let droppingOversizedLine = false;
+  private async readStdout(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const report = (problem: string) => {
+      if (!this.closed) this.opts.handlers?.onStderr?.(problem);
+    };
     try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-
-        if (droppingOversizedLine) {
-          const nlIdx = buf.indexOf("\n");
-          if (nlIdx === -1) {
-            buf = "";
-            continue;
-          }
-          buf = buf.slice(nlIdx + 1);
-          droppingOversizedLine = false;
+      await readAgentLines(stream, (line, isComplete) => {
+        try {
+          if (isComplete) this.handleLine(line);
+          else if (line.startsWith(`{"type":"agent_end"`)) this.handleRunEnd({ willRetry: false });
+          else if (!UNUSED_EVENT.test(line)) report("[stdout truncated] An update from the agent was too large and is missing");
+        } catch (err) {
+          // The agent must not get stuck because nobody reads what it says anymore.
+          report(`[handler error] ${String(err)}`);
         }
-
-        const lines = buf.split("\n");
-        buf = lines.pop() ?? "";
-        if (buf.length > MAX_STDOUT_LINE_CHARS) {
-          if (!this.closed) {
-            this.opts.handlers?.onStderr?.(
-              `[stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
-            );
-          }
-          buf = "";
-          droppingOversizedLine = true;
-        }
-
-        for (const rawLine of lines) {
-          const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-          if (!line.trim()) continue;
-          if (line.length > MAX_STDOUT_LINE_CHARS) {
-            if (!this.closed) {
-              this.opts.handlers?.onStderr?.(
-                `[stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
-              );
-            }
-            continue;
-          }
-          this.handleLine(line);
-        }
-      }
-      const tail = decoder.decode();
-      if (!droppingOversizedLine && buf + tail) {
-        const line = (buf + tail).replace(/\r$/, "");
-        if (line.trim()) {
-          if (line.length > MAX_STDOUT_LINE_CHARS) {
-            if (!this.closed) {
-              this.opts.handlers?.onStderr?.(
-                `[stdout truncated] line exceeded ${MAX_STDOUT_LINE_CHARS} chars`,
-              );
-            }
-          } else {
-            this.handleLine(line);
-          }
-        }
-      }
+      });
     } catch (err) {
-      if (!this.closed) {
-        this.opts.handlers?.onStderr?.(String(err));
-      }
+      report(String(err));
     }
   }
 
   private handleLine(line: string): void {
+    if (UNUSED_EVENT.test(line)) return;
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(line) as Record<string, unknown>;
@@ -182,8 +171,15 @@ export class PiRpcClient {
       }
     }
 
+    if (frameType === "ready") {
+      // Only omp says this, and it can leave out what isn't used. Older versions refuse.
+      void this.request({ type: "set_event_filter", events: USED_EVENTS, messageUpdates: "delta" }).catch(() => {});
+      return;
+    }
+
     if (frameType === "available_commands_update" && Array.isArray(parsed.commands)) {
       this.availableCommands.splice(0, this.availableCommands.length, ...(parsed.commands as Array<Record<string, unknown>>));
+      return;
     }
 
     if (frameType === "extension_ui_request") {
@@ -191,7 +187,64 @@ export class PiRpcClient {
       return;
     }
 
-    this.opts.handlers?.onFrame?.(parsed);
+    if (frameType === "agent_end") {
+      this.handleRunEnd(parsed);
+      return;
+    }
+    if (this.awaitsSettled) this.trackContinuation(parsed);
+
+    const event = essentials(parsed);
+    if (event) this.opts.handlers?.onFrame?.(event);
+  }
+
+  /**
+   * The agent has stopped, but it may go on by itself: after an error of the provider, for example,
+   * or once it has summarized a conversation that got too long. Only the last end is passed on.
+   */
+  private handleRunEnd({ yielded, isTerminal, willRetry }: Record<string, unknown>): void {
+    // omp says whether it's done, and reports another end if it isn't.
+    if (willRetry === undefined) {
+      if ((yielded ?? isTerminal) !== false) this.endTurn();
+      return;
+    }
+    this.awaitsSettled = true;
+    if (!willRetry) this.expectSettled();
+  }
+
+  /** Follows what `pi` does between the end of a run and the moment when it has settled. */
+  private trackContinuation({ type, success, willRetry }: Record<string, unknown>): void {
+    switch (type) {
+      case "agent_settled":
+        this.endTurn();
+        break;
+      case "agent_start":
+        this.awaitsSettled = false;
+        clearTimeout(this.settleTimer);
+        break;
+      case "auto_retry_start":
+      case "compaction_start":
+      case "auto_compaction_start":
+        clearTimeout(this.settleTimer);
+        break;
+      case "auto_retry_end":
+        if (success === false) this.expectSettled();
+        break;
+      case "compaction_end":
+      case "auto_compaction_end":
+        if (!willRetry) this.expectSettled();
+    }
+  }
+
+  /** Versions of `pi` before 0.80.4 don't say that they have settled. */
+  private expectSettled(): void {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = setTimeout(() => this.endTurn(), SETTLE_TIMEOUT_MS);
+  }
+
+  private endTurn(): void {
+    clearTimeout(this.settleTimer);
+    this.awaitsSettled = false;
+    this.opts.handlers?.onFrame?.({ type: "agent_end" });
   }
 
   sendRaw(payload: Record<string, unknown>): void {
@@ -288,6 +341,7 @@ export class PiRpcClient {
 
   stop(): void {
     this.closed = true;
+    clearTimeout(this.settleTimer);
     for (const [id, req] of this.pending) {
       clearTimeout(req.timer);
       req.reject(new ExpectedError(`RPC client stopped before completing ${id}`, 502));
