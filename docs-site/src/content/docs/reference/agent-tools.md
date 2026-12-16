@@ -59,7 +59,7 @@ A probe sends 12 payloads by default and 40 at most, and stops at the first conf
 | Tool | Actions | Notes |
 | --- | --- | --- |
 | `riftor_machines` | `list` | Machines, their status and their verified tools. |
-| `riftor_delegate` | `role`, `task`, `title`, `assetIds` | Starts another agent that reports back. It runs on the same machine as the agent that starts it. |
+| `riftor_delegate` | `role`, `task`, `title`, `assetIds` | Starts another agent that reports back. It runs on the same machine and with the same provider as the agent that starts it. |
 | `riftor_sessions` | `list`, `children`, `status`, `read`, `send`, `settle`, `archive` | Agents can read every session in the engagement, but only guide, settle or archive those below them. |
 
 An agent is told when one it started has finished a turn. It doesn't need to wait or ask for the status.

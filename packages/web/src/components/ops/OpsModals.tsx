@@ -7,6 +7,7 @@ import {
   type Machine,
   type ProviderKind,
   THINKING_LEVELS,
+  defaultProvider,
 } from "@riftor/contracts";
 import { Sparkles } from "lucide-react";
 import { apiFetch } from "../../api.ts";
@@ -52,8 +53,10 @@ export function OpsModals({
 
   const [newRole, setNewRole] = useState<AgentRole>("operator");
   const [newParentSessionId, setNewParentSessionId] = useState("");
-  const [newProvider, setNewProvider] = useState<ProviderKind>("omp");
   const [newMachineId, setNewMachineId] = useState<string>(machines[0]?.id ?? "mch_local");
+  const newMachine = machines.find((m) => m.id === newMachineId);
+  const [chosenProvider, setNewProvider] = useState<ProviderKind | null>(null);
+  const newProvider = chosenProvider ?? defaultProvider(newMachine);
   const [newModel, setNewModel] = useState("");
   const [newThinking, setNewThinking] = useState("");
   const [newInitialPrompt, setNewInitialPrompt] = useState("");
@@ -195,7 +198,7 @@ export function OpsModals({
                   }}
                   className="mt-1 w-full rounded-lg border border-border bg-canvas px-2.5 py-2 text-xs text-ink"
                 >
-                  <ProviderOptions machine={machines.find((m) => m.id === newMachineId)} />
+                  <ProviderOptions machine={newMachine} />
                 </select>
               </label>
             </div>

@@ -102,7 +102,6 @@ export class EngagementOrchestrator {
     this.wsHub.broadcast({ type: "exploration.upserted", node: goal });
 
     const reconMachineId = this.pickWorkerMachine(input.machineId);
-    const provider = input.provider ?? "omp";
     const extra = input.customInstructions ? `\nAdditional instructions: ${input.customInstructions}` : "";
 
     const reconPrompt = [
@@ -115,7 +114,7 @@ export class EngagementOrchestrator {
     const reconSession = await this.launch({
       engagementId: engagement.id,
       machineId: reconMachineId,
-      provider,
+      provider: input.provider,
       role: "recon",
       model: input.model,
       title: `Recon: ${cleanTarget}`,
@@ -136,7 +135,7 @@ export class EngagementOrchestrator {
           cleanTarget,
           scanType,
           reconMachineId,
-          provider,
+          reconSession.provider,
           input.model,
           extra,
         );
@@ -256,7 +255,7 @@ export class EngagementOrchestrator {
     const plannerSession = await this.launch({
       engagementId: engagement.id,
       machineId,
-      provider: input.provider ?? "omp",
+      provider: input.provider,
       role: "planner",
       model: input.model,
       title: `Planner: ${mission.slice(0, 40)}`,
@@ -328,7 +327,7 @@ export class EngagementOrchestrator {
     const session = await this.launch({
       engagementId: engagement.id,
       machineId,
-      provider: input.provider ?? "omp",
+      provider: input.provider,
       role: input.role,
       model: input.model,
       title,

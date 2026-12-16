@@ -118,7 +118,7 @@ test("a session that can't start reports it inside the dialog", async ({ page })
   expect(errors).toEqual([]);
 });
 
-test("the session dialog doesn't offer acp for a remote node", async ({ page }) => {
+test("the session dialog offers what can run on the chosen machine", async ({ page }) => {
   const sockets: WebSocketRoute[] = [];
   await page.routeWebSocket(/\/ws\?/, (socket) => { sockets.push(socket); });
   await page.route("**/api/machines/*/models?*", (route) => route.fulfill({ json: { models: [] } }));
@@ -128,11 +128,13 @@ test("the session dialog doesn't offer acp for a remote node", async ({ page }) 
   const acp = dialog.getByRole("option", { name: /^acp/ });
   await expect(acp).toBeEnabled();
 
-  const capabilities = { hostname: "kali", os: "linux", isKali: true, providers: {}, tools: [], wordlists: [], caidoDetected: false };
+  const providers = { pi: "/usr/bin/pi" };
+  const capabilities = { hostname: "kali", os: "linux", isKali: true, providers, tools: [], wordlists: [], caidoDetected: false };
   const machine = { id: "mch_node", name: "kali", kind: "remote_daemon", status: "online", capabilities, createdAt: "", updatedAt: "" };
   sockets.at(-1)!.send(JSON.stringify({ type: "machine.updated", machine }));
   await dialog.getByLabel("Execution Node").selectOption("mch_node");
   await expect(acp).toBeDisabled();
+  await expect(dialog.getByLabel("Provider")).toHaveValue("pi");
 });
 
 test("the delete dialog stays on its engagement when the live event arrives first", async ({ page }) => {

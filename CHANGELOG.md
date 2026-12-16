@@ -42,6 +42,9 @@ history, release artifacts and checksums.
 - **Stop** now always ends an agent on a remote node. If the node was offline at that
   moment, the agent used to keep running unnoticed after the node came back. The same
   applies to settling, archiving and deleting a session.
+- Riftor works better with `pi` only. Agents that were started by another agent always
+  used `omp`, even if it wasn't installed. They now use the same one as the agent that
+  starts them. On machines with only `pi`, it's also the default for new sessions.
 - Aborting a turn no longer marks the session as failed. If it was the first agent of a
   scan, the scan stops, and an orchestrator is told that the work isn't finished.
 - A session shows the thinking level that its agent really uses. Agents adjust it to the
