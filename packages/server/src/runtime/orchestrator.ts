@@ -2,15 +2,17 @@ import {
   evaluateScopeHost,
   isPlausibleHost,
   normalizeHost,
+  type AgentRole,
   type AgentSession,
   type ProviderKind,
   type Scope,
   type Loose,
 } from "@riftor/contracts";
 import type { WsHub } from "../api/wsHub.ts";
+import type { RunningScan } from "../db/scanStore.ts";
 import type { RiftorStores } from "../db/stores.ts";
 import { ExpectedError, notFound } from "../expectedError.ts";
-import type { CreateSessionInput, SessionManager } from "./sessionManager.ts";
+import { type CreateSessionInput, isTerminalSessionStatus, type SessionManager } from "./sessionManager.ts";
 
 const promptControlCharacters = /[\p{Cc}\u2028\u2029]/u;
 
@@ -39,6 +41,14 @@ function cleanGoal(goal: unknown): string {
   return goal.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim().slice(0, 2_000).trimEnd();
 }
 
+function extraInstructions(scan: RunningScan): string {
+  return scan.instructions ? `\nAdditional instructions: ${scan.instructions}` : "";
+}
+
+function couldNotStart(title: string, error: unknown): string {
+  return `${title} could not start: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 export class EngagementOrchestrator {
   constructor(
     private readonly stores: RiftorStores,
@@ -60,29 +70,14 @@ export class EngagementOrchestrator {
     if (node) this.wsHub.broadcast({ type: "exploration.upserted", node });
   }
 
-  /**
-   * Starts the session that works on a node. If it can't start, neither the node nor the goal that
-   * it belongs to may stay in progress.
-   */
-  private async launch(
-    input: CreateSessionInput & { title: string; intentNodeId: string },
-    goalId = input.intentNodeId,
-  ): Promise<AgentSession> {
+  /** Starts the session that works on a goal. If it can't start, the goal must not stay in progress. */
+  private async launch(input: CreateSessionInput & { title: string; intentNodeId: string }): Promise<AgentSession> {
     try {
       return await this.sessionManager.createSession(input);
     } catch (error) {
-      const reason = `${input.title} could not start: ${error instanceof Error ? error.message : String(error)}`;
-      for (const nodeId of new Set([input.intentNodeId, goalId])) this.block(nodeId, reason);
+      this.block(input.intentNodeId, couldNotStart(input.title, error));
       throw error;
     }
-  }
-
-  /** Goes on when the session has finished its turn. If that failed, blocks the nodes it worked on. */
-  private afterTurn(sessionId: string, phase: string, nodeIds: string[], next: () => void): void {
-    this.sessionManager.onSessionIdle(sessionId, (result) => {
-      if (result.ok) next();
-      else for (const nodeId of nodeIds) this.block(nodeId, `${phase} halted: ${result.error || "session error"}`);
-    });
   }
 
   private pickWorkerMachine(preferredMachineId?: string): string {
@@ -116,6 +111,7 @@ export class EngagementOrchestrator {
 
     const cleanTarget = scopedTarget(input.target, engagement.scope);
     const quotedTarget = JSON.stringify(cleanTarget);
+    const machineId = this.pickWorkerMachine(input.machineId);
     const goal = this.stores.addExplorationNode(engagement.id, {
       kind: "goal",
       title: `${input.scanType.toUpperCase()} assessment on ${cleanTarget}`,
@@ -124,60 +120,91 @@ export class EngagementOrchestrator {
     });
     this.wsHub.broadcast({ type: "exploration.upserted", node: goal });
 
-    const reconMachineId = this.pickWorkerMachine(input.machineId);
-    const extra = input.customInstructions ? `\nAdditional instructions: ${input.customInstructions}` : "";
-
-    const reconPrompt = [
+    const scan: RunningScan = {
+      engagementId: engagement.id,
+      goalId: goal.id,
+      type: input.scanType,
+      target: cleanTarget,
+      machineId,
+      provider: input.provider,
+      model: input.model,
+      instructions: input.customInstructions,
+      phase: "Recon",
+      nodeId: goal.id,
+    };
+    const reconSession = await this.startPhase(scan, "recon", `Recon: ${cleanTarget}`, [
       `Run structured reconnaissance against in-scope target ${quotedTarget}.`,
       `1. Start with \`riftor_recon(task: "batch", target: ${quotedTarget})\`.`,
       `2. Record discovered subdomains/services/endpoints into the Asset Graph via \`riftor_asset\`.`,
-      `3. Record key factual findings via \`riftor_exploration(action: "add_fact")\`.${extra}`,
-    ].join("\n");
-
-    const reconSession = await this.launch({
-      engagementId: engagement.id,
-      machineId: reconMachineId,
-      provider: input.provider,
-      role: "recon",
-      model: input.model,
-      title: `Recon: ${cleanTarget}`,
-      intentNodeId: goal.id,
-      initialPrompt: reconPrompt,
-    });
-
-    const scanType = input.scanType;
-    this.afterTurn(reconSession.id, "Recon", [goal.id], () => {
-      if (scanType === "quick") return this.complete(engagement.id, goal.id);
-      void this.chainPostRecon(
-        engagement.id,
-        goal.id,
-        cleanTarget,
-        scanType,
-        reconMachineId,
-        reconSession.provider,
-        input.model,
-        extra,
-      );
-    });
+      `3. Record key factual findings via \`riftor_exploration(action: "add_fact")\`.${extraInstructions(scan)}`,
+    ]);
 
     return { goalId: goal.id, reconSession };
   }
 
-  private async chainPostRecon(
-    engagementId: string,
-    goalId: string,
-    target: string,
-    scanType: "baseline" | "full",
-    machineId: string,
-    provider: ProviderKind,
-    model: string | undefined,
-    extra: string,
-  ): Promise<void> {
-    const engagement = this.stores.getEngagement(engagementId);
-    if (engagement?.status !== "active") {
-      if (engagement) this.block(goalId, `Testing didn't start, because the engagement is ${engagement.status}`);
-      return;
+  /**
+   * Picks up the scans that were running when Riftor ended. Agents on remote nodes may still be
+   * working, and their scans go on. The others can't.
+   */
+  resumeScans(): void {
+    this.stores.scans.completeLegacyScans();
+    for (const scan of this.stores.scans.list()) {
+      const session = scan.sessionId ? this.stores.getSession(scan.sessionId) : null;
+      if (session && !isTerminalSessionStatus(session.status)) this.follow({ ...scan, sessionId: session.id });
+      else this.halt(scan, `${scan.phase} halted: Riftor was restarted`);
     }
+  }
+
+  private async startPhase(scan: RunningScan, role: AgentRole, title: string, prompt: string[]): Promise<AgentSession> {
+    this.stores.scans.save(scan);
+    let session: AgentSession;
+    try {
+      session = await this.sessionManager.createSession({
+        engagementId: scan.engagementId,
+        machineId: scan.machineId,
+        provider: scan.provider,
+        role,
+        model: scan.model,
+        title,
+        intentNodeId: scan.nodeId,
+        initialPrompt: prompt.join("\n"),
+      });
+    } catch (error) {
+      this.halt(scan, couldNotStart(title, error));
+      throw error;
+    }
+    this.follow({ ...scan, provider: session.provider, sessionId: session.id });
+    return session;
+  }
+
+  /** Goes on with the next phase of a scan once the agent of this one has finished its turn. */
+  private follow(scan: RunningScan & { sessionId: string }): void {
+    this.stores.scans.save(scan);
+    this.sessionManager.onSessionIdle(scan.sessionId, (result) => {
+      if (!result.ok) return this.halt(scan, `${scan.phase} halted: ${result.error || "session error"}`);
+      // Nobody is waiting for the next phase here. If it can't start, the graph says why.
+      this.startNextPhase({ ...scan, sessionId: undefined }).catch(() => {});
+    });
+  }
+
+  private async startNextPhase(scan: RunningScan): Promise<void> {
+    if (scan.phase === "Testing") this.complete(scan.engagementId, scan.nodeId);
+    if (scan.phase === "Recon" && scan.type !== "quick") return await this.startTesting(scan);
+    if (scan.phase === "Testing" && scan.type === "full") return await this.startAnalysis(scan);
+    this.stores.scans.remove(scan.goalId);
+    this.complete(scan.engagementId, scan.goalId);
+  }
+
+  /** Ends a scan early, and shows why in the exploration graph. */
+  private halt(scan: RunningScan, reason: string): void {
+    this.stores.scans.remove(scan.goalId);
+    for (const nodeId of new Set([scan.nodeId, scan.goalId])) this.block(nodeId, reason);
+  }
+
+  private async startTesting(scan: RunningScan): Promise<void> {
+    const { engagementId, goalId, target } = scan;
+    const status = this.stores.getEngagement(engagementId)?.status;
+    if (status !== "active") return this.halt(scan, `Testing didn't start, because the engagement is ${status}`);
 
     const intent = this.stores.addExplorationNode(engagementId, {
       kind: "intent",
@@ -188,61 +215,20 @@ export class EngagementOrchestrator {
     });
     this.wsHub.broadcast({ type: "exploration.upserted", node: intent });
 
-    const testerPrompt = [
+    await this.startPhase({ ...scan, phase: "Testing", nodeId: intent.id }, "tester", `Tester: ${target}`, [
       `Recon completed for "${target}". Review discovered assets with \`riftor_asset(action: "list")\` and exploration facts with \`riftor_exploration(action: "overview")\`.`,
-      scanType === "full"
-        ? `Systematically test discovered endpoints for auth bypass, IDOR, injection, SSRF, and misconfigurations. Save evidence with \`riftor_evidence\` and log vulnerabilities with \`riftor_finding\`.${extra}`
-        : `Run targeted nuclei, directory discovery, and security header checks on "${target}". Log confirmed issues with \`riftor_finding\`.${extra}`,
-    ].join("\n");
-
-    try {
-      const testerSession = await this.launch({
-        engagementId,
-        machineId,
-        provider,
-        role: "tester",
-        model,
-        title: `Tester: ${target}`,
-        intentNodeId: intent.id,
-        initialPrompt: testerPrompt,
-      }, goalId);
-
-      this.afterTurn(testerSession.id, "Testing", [intent.id, goalId], () => {
-        this.complete(engagementId, intent.id);
-        if (scanType === "full") void this.chainAnalyst(engagementId, goalId, target, machineId, provider, model);
-        else this.complete(engagementId, goalId);
-      });
-    } catch {
-      // Nobody is waiting for this step. The graph says why it didn't start.
-    }
+      scan.type === "full"
+        ? `Systematically test discovered endpoints for auth bypass, IDOR, injection, SSRF, and misconfigurations. Save evidence with \`riftor_evidence\` and log vulnerabilities with \`riftor_finding\`.${extraInstructions(scan)}`
+        : `Run targeted nuclei, directory discovery, and security header checks on "${target}". Log confirmed issues with \`riftor_finding\`.${extraInstructions(scan)}`,
+    ]);
   }
 
-  private async chainAnalyst(
-    engagementId: string,
-    goalId: string,
-    target: string,
-    machineId: string,
-    provider: ProviderKind,
-    model: string | undefined,
-  ): Promise<void> {
-    try {
-      const analystSession = await this.launch({
-        engagementId,
-        machineId,
-        provider,
-        role: "analyst",
-        model,
-        title: `Analyst Report: ${target}`,
-        intentNodeId: goalId,
-        initialPrompt: [
-          `Review all findings via \`riftor_finding(action: "list")\` and evidence via \`riftor_evidence(action: "list")\`. Check the captured contents with \`riftor_evidence(action: "read", evidenceId)\`.`,
-          `Deduplicate, refine severity/CVSS/remediation, mark goal "${goalId}" proven with \`riftor_exploration(action: "prove_goal")\`, and generate the Markdown report via \`riftor_report(format: "markdown")\`.`,
-        ].join("\n"),
-      });
-      this.afterTurn(analystSession.id, "Analysis", [goalId], () => this.complete(engagementId, goalId));
-    } catch {
-      // As above.
-    }
+  private async startAnalysis(scan: RunningScan): Promise<void> {
+    const { goalId, target } = scan;
+    await this.startPhase({ ...scan, phase: "Analysis", nodeId: goalId }, "analyst", `Analyst Report: ${target}`, [
+      `Review all findings via \`riftor_finding(action: "list")\` and evidence via \`riftor_evidence(action: "list")\`. Check the captured contents with \`riftor_evidence(action: "read", evidenceId)\`.`,
+      `Deduplicate, refine severity/CVSS/remediation, mark goal "${goalId}" proven with \`riftor_exploration(action: "prove_goal")\`, and generate the Markdown report via \`riftor_report(format: "markdown")\`.`,
+    ]);
   }
 
   async startAutonomousGoal(input: Loose<{

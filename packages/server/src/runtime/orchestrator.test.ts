@@ -16,12 +16,15 @@ const capabilities = (isKali = false): MachineCapabilities => ({
 let dir: ReturnType<typeof tempDirectory>;
 let stores: RiftorStores;
 let orchestrator: EngagementOrchestrator;
+let newOrchestrator: () => EngagementOrchestrator;
 let engagement: Engagement;
 let launched: CreateSessionInput[];
 let idle: Map<string, (result: TurnResult) => void>;
 let events: ServerWsEvent[];
 /** Roles that fail to launch, as they do when a node has no agent installed. */
 let broken: Set<string>;
+/** Roles whose agent takes forever to start. */
+let slow: Set<string>;
 
 beforeEach(() => {
   dir = tempDirectory("orchestrator");
@@ -34,19 +37,22 @@ beforeEach(() => {
   idle = new Map();
   events = [];
   broken = new Set();
+  slow = new Set();
   const wsHub = new WsHub();
   wsHub.addListener((event) => events.push(event));
   const sessionManager = {
     async createSession(input: CreateSessionInput): Promise<AgentSession> {
       launched.push(input);
       if (broken.has(input.role!)) throw new Error("omp: command not found");
+      if (slow.has(input.role!)) return await new Promise(() => {});
       return { ...input, id: input.role } as unknown as AgentSession;
     },
     onSessionIdle(sessionId: string, listener: (result: TurnResult) => void) {
       idle.set(sessionId, listener);
     },
   };
-  orchestrator = new EngagementOrchestrator(stores, sessionManager as unknown as SessionManager, wsHub);
+  newOrchestrator = () => new EngagementOrchestrator(stores, sessionManager as unknown as SessionManager, wsHub);
+  orchestrator = newOrchestrator();
 });
 
 afterEach(() => {
@@ -159,6 +165,77 @@ describe("scan pipelines", () => {
     stores.deleteEngagement(engagement.id);
     await finish("recon");
     expect(roles()).toEqual(["recon", "recon"]);
+  });
+});
+
+describe("a scan that was running when Riftor ended", () => {
+  /** A new process has the same database, but nobody who waits for the sessions. */
+  function restart(): void {
+    idle.clear();
+    orchestrator = newOrchestrator();
+    orchestrator.resumeScans();
+  }
+
+  function saveSession(id: string, status: AgentSession["status"]): void {
+    stores.createSessionRecord({
+      id, engagementId: engagement.id, machineId: "mch_node", provider: "pi", role: "recon", title: id, workdir: "/tmp",
+    });
+    stores.updateSessionState(id, { status });
+  }
+
+  test("goes on with the same settings if its agent still runs", async () => {
+    await scan("full", { machineId: "mch_node", provider: "pi", model: "fixture/model", customInstructions: "Be quiet." });
+    for (const role of ["recon", "tester", "analyst"]) {
+      saveSession(role, "working");
+      restart();
+      expect(roles().at(-1)).toBe(role as "recon");
+      await finish(role);
+    }
+    expect(roles()).toEqual(["recon", "tester", "analyst"]);
+    for (const input of launched) expect(input).toMatchObject({ machineId: "mch_node", provider: "pi", model: "fixture/model" });
+    expect(launched[1]!.initialPrompt).toContain("Be quiet.");
+    expect(node("goal").status).toBe("completed");
+    expect(stores.scans.list()).toEqual([]);
+  });
+
+  test("is completed if it comes from a version that never did that", async () => {
+    const { goalId } = await scan("baseline");
+    await finish("recon");
+    await orchestrator.startAutonomousGoal({ engagementId: engagement.id, goal: "Find a way in" });
+    const statuses = () => stores.listExploration(engagement.id).map(({ kind, status }) => `${kind} ${status}`);
+    saveSession("tester", "working");
+    restart();
+    expect(statuses()).toEqual(["goal in_progress", "intent in_progress", "goal in_progress"]);
+
+    stores.scans.remove(goalId);
+    restart();
+    expect(statuses()).toEqual(["goal completed", "intent completed", "goal in_progress"]);
+  });
+
+  test("is blocked if its agent has ended or was deleted", async () => {
+    saveSession("recon", "stopped");
+    for (const deleted of [false, true]) {
+      await scan("baseline");
+      if (deleted) stores.deleteSession("recon");
+      restart();
+      await finish("recon");
+      expect(roles()).toEqual(["recon"]);
+      const goal = stores.listExploration(engagement.id).at(-1);
+      expect(goal).toMatchObject({ kind: "goal", status: "blocked", detail: "Recon halted: Riftor was restarted" });
+      launched.length = 0;
+    }
+    expect(stores.scans.list()).toEqual([]);
+  });
+
+  test("is blocked if the next agent was just starting", async () => {
+    slow.add("tester");
+    await scan("baseline");
+    await finish("recon");
+    expect(roles()).toEqual(["recon", "tester"]);
+    restart();
+    for (const kind of ["goal", "intent"] as const) {
+      expect(node(kind)).toMatchObject({ status: "blocked", detail: "Testing halted: Riftor was restarted" });
+    }
   });
 });
 

@@ -35,18 +35,15 @@ describe("node session reconciliation glue", () => {
     });
   }
 
-  function adoptRuntime(sessionId: string): { idleListeners: Array<(res: SessionTurnResult) => void> } {
-    const rt = {
-      kind: "remote_node" as const,
-      machineId: machine.id,
-      sessionToken: "tok_fixture",
-      lastTurnError: null,
-      completedTurns: 0,
-      lastCompletedResult: null,
-      idleListeners: [] as Array<(res: SessionTurnResult) => void>,
-    };
+  function adoptRuntime(sessionId: string): void {
+    const rt = { kind: "remote_node", machineId: machine.id, lastTurnError: null, lastCompletedResult: null };
     (sm as unknown as { runtimes: Map<string, unknown> }).runtimes.set(sessionId, rt);
-    return rt;
+  }
+
+  function waitForTurn(sessionId: string): SessionTurnResult[] {
+    const results: SessionTurnResult[] = [];
+    sm.onSessionIdle(sessionId, (result) => results.push(result));
+    return results;
   }
 
   function reconcile(result: {
@@ -64,9 +61,8 @@ describe("node session reconciliation glue", () => {
 
   test("lost sessions are torn down, their approvals expired, and idle waiters released", () => {
     const session = newSession("Lost session");
-    const rt = adoptRuntime(session.id);
-    const results: SessionTurnResult[] = [];
-    rt.idleListeners.push((res) => results.push(res));
+    adoptRuntime(session.id);
+    const results = waitForTurn(session.id);
     const approval = stores.createApproval({
       engagementId: engagement.id,
       sessionId: session.id,
@@ -78,9 +74,23 @@ describe("node session reconciliation glue", () => {
 
     reconcile({ machineId: machine.id, reattachedSessionIds: [], lostSessionIds: [session.id] });
 
-    expect(results).toEqual([{ ok: false, error: "machine_offline" }]);
+    expect(results).toEqual([{ ok: false, error: "the agent is no longer running on its node" }]);
     expect((sm as unknown as { runtimes: Map<string, unknown> }).runtimes.has(session.id)).toBe(false);
     expect(stores.getApproval(approval.id)?.status).toBe("expired");
+  });
+
+  test("a waiter doesn't need a runtime if the node may still be running the session, as after a restart", () => {
+    const session = newSession("Not back yet");
+    stores.updateSessionState(session.id, { status: "working", connectionWarning: "machine_offline" });
+    const lost = waitForTurn(session.id);
+    expect(lost).toEqual([]);
+    reconcile({ machineId: machine.id, reattachedSessionIds: [], lostSessionIds: [session.id] });
+    expect(lost).toHaveLength(1);
+
+    const stopped = waitForTurn(session.id);
+    sm.stopSession(session.id);
+    expect(stopped).toEqual([{ ok: false, error: "the session was stopped" }]);
+    expect(waitForTurn(session.id)).toEqual([{ ok: false, error: "the session was stopped" }]);
   });
 
   test("reattached sessions are re-adopted so incoming frames are accepted", () => {
