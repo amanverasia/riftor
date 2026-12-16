@@ -96,7 +96,6 @@ export function renderHomebrewFormula(options: RenderHomebrewFormulaOptions): st
 class Riftor < Formula
   desc "Multi-machine red-team agent harness and mission control"
   homepage "https://github.com/${repo}"
-  version "${version}"
   license "Apache-2.0"
 
   on_macos do
@@ -125,15 +124,11 @@ class Riftor < Formula
 
   def install
     libexec.install "riftor", "riftor-extension.mjs", "web-dist"
-    chmod 0755, libexec/"riftor"
-    bin.write_env_script libexec/"riftor",
-      RIFTOR_EXTENSION_PATH: libexec/"riftor-extension.mjs",
-      RIFTOR_WEB_DIST:       libexec/"web-dist"
+    bin.install_symlink libexec/"riftor"
   end
 
   test do
-    output = shell_output("#{bin}/riftor --help")
-    assert_match "Usage:", output
+    assert_match version.to_s, shell_output("#{bin}/riftor --version")
   end
 end
 `;

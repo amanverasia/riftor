@@ -165,7 +165,6 @@ test("renderHomebrewFormula points every platform at its verified release archiv
       `url "https://github.com/amanverasia/riftor/releases/download/v1.11.0/${archive}"\n      sha256 "${sha256}"`,
     );
   }
-  expect(rendered).toContain('version "1.11.0"');
   expect(rendered).toContain('license "Apache-2.0"');
   expect(
     renderHomebrewFormula({
@@ -175,10 +174,8 @@ test("renderHomebrewFormula points every platform at its verified release archiv
     }),
   ).toBe(rendered);
   expect(rendered).toContain('libexec.install "riftor", "riftor-extension.mjs", "web-dist"');
-  expect(rendered).toContain('bin.write_env_script libexec/"riftor"');
-  expect(rendered).toContain('RIFTOR_EXTENSION_PATH: libexec/"riftor-extension.mjs"');
-  expect(rendered).toContain('RIFTOR_WEB_DIST:       libexec/"web-dist"');
-  expect(rendered).toContain('shell_output("#{bin}/riftor --help")');
+  expect(rendered).toContain('bin.install_symlink libexec/"riftor"');
+  expect(rendered).toContain('shell_output("#{bin}/riftor --version")');
 
   expect(() =>
     renderHomebrewFormula({
@@ -335,6 +332,13 @@ test("scripts/riftor-install.mjs supports --dry-run, verified install, and check
   expect(tamperedRun.stderr).toContain("checksum mismatch");
   expect(existsSync(tamperedInstallDir)).toBe(false);
   expect(existsSync(join(tamperedBinDir, "riftor"))).toBe(false);
+});
+
+test("Formula/riftor.rb is what the generator writes", () => {
+  const committed = readFileSync(join(REPO_ROOT, "Formula/riftor.rb"), "utf8");
+  const archives = [...committed.matchAll(/\/v([^/]+)\/(riftor-[^"]+)"\s+sha256 "(\w+)"/g)];
+  const checksums = Object.fromEntries(archives.map(([, , name, sha256]) => [name, sha256!]));
+  expect(renderHomebrewFormula({ version: archives[0]![1]!, checksums })).toBe(committed);
 });
 
 async function listen(server: Server): Promise<string> {

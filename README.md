@@ -51,8 +51,9 @@ The Web UI strips the token from the address bar while preserving other navigati
 # Checksum-verified shell installer
 curl -fsSL https://riftor.dev/install.sh | sh
 
-# Homebrew formula (uses generated release asset)
-brew install --formula https://github.com/amanverasia/riftor/releases/latest/download/riftor.rb
+# Homebrew
+brew tap amanverasia/riftor https://github.com/amanverasia/riftor
+brew install amanverasia/riftor/riftor
 
 # Zero-dependency Node / Bun installer script
 bun scripts/riftor-install.mjs   # or: node scripts/riftor-install.mjs
