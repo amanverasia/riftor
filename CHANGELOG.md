@@ -20,6 +20,20 @@ history, release artifacts and checksums.
 - `riftor telemetry` stops with an error if `--data-dir` is there without a directory. It
   used to read or change the default installation instead.
 
+### Mission Control
+
+- Small text is easier to read in both themes: muted text, warnings, errors, and the
+  labels of red and yellow buttons.
+- The cards in **Settings → Appearance** show the colors of their own theme. Both used to
+  show those of the current one.
+- If you choose a view in the menu on a phone, the keyboard and screen readers continue
+  in that view instead of at the menu button.
+- **Review in Settings** in the usage data notice always takes you to the setting. It did
+  nothing if Settings was open already.
+- The loading and connection indicators stand still if your OS asks for reduced motion.
+- Transcripts show code blocks with Windows line breaks, links with parentheses, numbered
+  lists that start later than 1, and table cells with a `|` as they were meant.
+
 ## [1.13.0](https://github.com/amanverasia/riftor/releases/tag/v1.13.0) — 2026-12-16
 
 - Riftor can be installed with Homebrew. The old command failed, because Homebrew no

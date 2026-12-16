@@ -101,6 +101,40 @@ test("opening Settings refreshes the notice's status and explains a new environm
   await expect(notice).toHaveCount(0);
 });
 
+test("Review in Settings leads to the preference from anywhere, and changes nothing", async ({ page }) => {
+  const methods = new Set<string>();
+  await page.route(telemetry, (route) => {
+    methods.add(route.request().method());
+    return route.fulfill({ json: { status: enabled } });
+  });
+  await page.setViewportSize({ width: 390, height: 664 });
+  await page.goto(`${server.url}/#token=${encodeURIComponent(server.masterToken)}`);
+  const notice = page.getByRole("region", { name: "Usage data notice" });
+  const review = notice.getByRole("button", { name: "Review in Settings" });
+  const heading = page.getByRole("heading", { name: "Usage data", exact: true });
+  const preference = page.getByRole("switch", { name: "Send anonymous usage data" });
+
+  // First from the dashboard, while Settings still has to load, and then from the end of Settings.
+  for (const key of ["Enter", "Space", "Enter"]) {
+    await review.press(key);
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport();
+    await expect(preference).toBeInViewport();
+    await page.getByRole("main").evaluate((main) => main.scrollTo(0, main.scrollHeight));
+    await expect(preference).not.toBeInViewport();
+  }
+  await expect(preference).toBeChecked();
+  expect([...methods]).toEqual(["GET"]);
+
+  // Opening Settings in the usual way starts at the top.
+  await page.setViewportSize({ width: 1280, height: 400 });
+  await page.getByRole("button", { name: "Dashboard", exact: true }).click();
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
+  await settings.click();
+  await expect(heading).toBeAttached();
+  await expect(settings).toBeFocused();
+});
+
 test("only the current usage preview can render, and retry clears only its own error", async ({ page }) => {
   const previews: Route[] = [];
   const payload = (version: string, rollupPending: boolean) => ({
@@ -176,4 +210,37 @@ test("Appearance exposes the saved choice and the sidebar follows OS changes imm
   await page.emulateMedia({ colorScheme: "dark" });
   await page.emulateMedia({ colorScheme: "light" });
   await expect(html).toHaveClass(/\bdark\b/);
+});
+
+test("theme cards keep their own colors, and the focus ring those of the page", async ({ page }) => {
+  const light = { canvas: "rgb(246, 243, 236)", ink: "rgb(28, 26, 23)", accent: "rgb(43, 89, 70)" };
+  const dark = { canvas: "rgb(20, 19, 17)", ink: "rgb(236, 231, 221)", accent: "rgb(114, 173, 146)" };
+  await openSettings(page, server.viewerToken);
+  const group = page.getByRole("group", { name: "Appearance" });
+
+  for (const [choice, colorScheme, active] of [
+    ["Paper Light", "dark", light],
+    ["Warm Ink Dark", "light", dark],
+    ["Follow System", "light", light],
+    ["Follow System", "dark", dark],
+  ] as const) {
+    await page.emulateMedia({ colorScheme });
+    await group.getByRole("button", { name: choice }).press("Enter");
+    await expect(page.locator("body")).toHaveCSS("background-color", active.canvas);
+
+    for (const [name, own] of [["Paper Light", light], ["Warm Ink Dark", dark]] as const) {
+      const card = group.getByRole("button", { name }).locator("> span");
+      await expect(card).toHaveCSS("background-color", own.canvas);
+      await expect(card).toHaveCSS("color", own.ink);
+      await expect(card.locator("span").last()).toHaveCSS("background-color", own.accent);
+    }
+
+    await group.getByRole("button").first().focus();
+    for (const name of ["Paper Light", "Warm Ink Dark", "Follow System"]) {
+      const button = group.getByRole("button", { name });
+      await expect(button).toBeFocused();
+      await expect(button).toHaveCSS("outline", `${active.accent} solid 2px`);
+      await page.keyboard.press("Tab");
+    }
+  }
 });

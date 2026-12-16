@@ -25,20 +25,34 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
+/** The URL of a link may contain parentheses in pairs, as in https://example.org/Set_(game). */
+const INLINE =
+  /`[^`]+`|\*\*[^*]+\*\*|(?<![/\w*])\*(?!\s|\.)[^*\n]+?(?<!\s)\*(?![/\w*])|\[(?<label>[^\]]+)\]\((?<url>https?:\/\/(?:[^\s()]|\((?:[^\s()]|\([^\s()]*\))*\))+)\)/g;
+
 function renderInline(text: string): ReactNode[] {
   const tokens: ReactNode[] = [];
-  const re =
-    /(`[^`]+`|\*\*[^*]+\*\*|(?<![/\w*])\*(?!\s|\.)[^*\n]+?(?<!\s)\*(?![/\w*])|\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g;
   let last = 0;
-  let match: RegExpExecArray | null;
   let idx = 0;
 
-  while ((match = re.exec(text)) !== null) {
+  for (const match of text.matchAll(INLINE)) {
     if (match.index > last) {
       tokens.push(text.slice(last, match.index));
     }
-    const raw = match[0]!;
-    if (raw.startsWith("`") && raw.endsWith("`")) {
+    const raw = match[0];
+    const { label, url } = match.groups!;
+    if (url) {
+      tokens.push(
+        <a
+          key={idx++}
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="break-all text-info underline decoration-info/40 hover:opacity-80"
+        >
+          {label}
+        </a>,
+      );
+    } else if (raw.startsWith("`")) {
       tokens.push(
         <code
           key={idx++}
@@ -47,35 +61,18 @@ function renderInline(text: string): ReactNode[] {
           {raw.slice(1, -1)}
         </code>,
       );
-    } else if (raw.startsWith("**") && raw.endsWith("**")) {
+    } else if (raw.startsWith("**")) {
       tokens.push(
         <strong key={idx++} className="font-semibold text-ink">
           {raw.slice(2, -2)}
         </strong>,
       );
-    } else if (raw.startsWith("*") && raw.endsWith("*") && !raw.startsWith("**")) {
+    } else {
       tokens.push(
         <em key={idx++} className="italic">
           {raw.slice(1, -1)}
         </em>,
       );
-    } else if (raw.startsWith("[")) {
-      const linkMatch = raw.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
-      if (linkMatch) {
-        tokens.push(
-          <a
-            key={idx++}
-            href={linkMatch[2]}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="break-all text-info underline decoration-info/40 hover:opacity-80"
-          >
-            {linkMatch[1]}
-          </a>,
-        );
-      } else {
-        tokens.push(raw);
-      }
     }
     last = match.index + raw.length;
   }
@@ -86,8 +83,18 @@ function renderInline(text: string): ReactNode[] {
   return tokens;
 }
 
+/** The cells of a table row. `\|` is a literal pipe, even in code. */
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/(?<!\\)\|$/, "")
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim().replaceAll("\\|", "|"));
+}
+
 function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
-  const lines = segment.split("\n");
+  const lines = segment.split(/\r?\n/);
   const out: ReactNode[] = [];
   let i = 0;
 
@@ -103,23 +110,11 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
       i + 1 < lines.length &&
       /^\s*\|?[\s:-]+\|/.test(lines[i + 1]!)
     ) {
-      const headers = line
-        .trim()
-        .replace(/^\|/, "")
-        .replace(/\|$/, "")
-        .split("|")
-        .map((c) => c.trim());
+      const headers = tableCells(line);
       i += 2;
       const rows: string[][] = [];
       while (i < lines.length && lines[i]!.trim().startsWith("|")) {
-        rows.push(
-          lines[i]!
-            .trim()
-            .replace(/^\|/, "")
-            .replace(/\|$/, "")
-            .split("|")
-            .map((c) => c.trim()),
-        );
+        rows.push(tableCells(lines[i]!));
         i++;
       }
       out.push(
@@ -185,14 +180,15 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
       continue;
     }
 
-    if (/^\s*\d+\.\s+/.test(line)) {
+    const numbered = line.match(/^\s*(\d+)\.\s+/);
+    if (numbered) {
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i]!)) {
         items.push(lines[i]!.replace(/^\s*\d+\.\s+/, ""));
         i++;
       }
       out.push(
-        <ol key={`${keyPrefix}-ol-${i}`} className="my-1.5 list-decimal space-y-1 pl-5 text-ink">
+        <ol key={`${keyPrefix}-ol-${i}`} start={Number(numbered[1])} className="my-1.5 list-decimal space-y-1 pl-5 text-ink">
           {items.map((it, idx) => (
             <li key={idx}>{renderInline(it)}</li>
           ))}
@@ -226,7 +222,7 @@ function renderTextBlocks(segment: string, keyPrefix: string): ReactNode[] {
 
 export function MarkdownContent({ text }: { text: string }) {
   const parts: Array<{ type: "text" | "code"; lang?: string; content: string }> = [];
-  const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  const fenceRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
   let last = 0;
   let match: RegExpExecArray | null;
 
@@ -234,7 +230,7 @@ export function MarkdownContent({ text }: { text: string }) {
     if (match.index > last) {
       parts.push({ type: "text", content: text.slice(last, match.index) });
     }
-    parts.push({ type: "code", lang: match[1] || "text", content: match[2]!.replace(/\n$/, "") });
+    parts.push({ type: "code", lang: match[1] || "text", content: match[2]!.replace(/\r?\n$/, "") });
     last = match.index + match[0].length;
   }
   if (last < text.length) {

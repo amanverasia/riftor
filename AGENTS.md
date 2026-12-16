@@ -62,7 +62,7 @@ bun run riftor start  # Start built control plane locally
    - **Auth bootstrap:** Preserve `#token=` / `?token=` extraction in `bootstrapTokenFromUrl()` (`packages/web/src/api.ts`). If persisting navigation query params, strip only `token` rather than discarding unrelated query parameters.
 
 5. **UI, theme, and layout conventions:**
-   - Preserve **Paper Light** (default) and **Warm Ink Dark** CSS variables in `packages/web/src/index.css` (`bg-canvas`, `bg-surface`, `bg-sidebar`, `border-border`, `text-ink`, `text-ink-2`, `text-ink-muted`, `text-accent`, `text-warn`, `text-danger`, `text-info`). Do not introduce hardcoded hex colors for UI chrome.
+   - Preserve **Paper Light** (default) and **Warm Ink Dark** CSS variables in `packages/web/src/index.css` (`bg-canvas`, `bg-surface`, `bg-sidebar`, `border-border`, `text-ink`, `text-ink-2`, `text-ink-muted`, `text-accent`, `text-warn`, `text-danger`, `text-info`). Labels on solid buttons use `text-accent-fg`, `text-danger-fg` or `text-warn-fg`, not white. Do not introduce hardcoded hex colors for UI chrome.
    - Always pair status indicator dots with plain-language text labels, keep `:focus-visible` outlines visible, and support `Escape` dismissal on drawers and modals.
    - Guard flex/grid panels and `<pre>` blocks with `min-w-0`, `overflow-hidden`, and `break-words` so mobile layouts never horizontally overflow.
 

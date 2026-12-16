@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
-@theme {
+/* `inline`, so that utilities also follow a `.theme-*` class further down the page. */
+@theme inline {
   --color-canvas: var(--canvas);
   --color-sidebar: var(--sidebar);
   --color-surface: var(--surface);
@@ -17,8 +18,10 @@
   --color-accent-fg: var(--accent-fg);
   --color-danger: var(--danger);
   --color-danger-surface: var(--danger-surface);
+  --color-danger-fg: var(--danger-fg);
   --color-warn: var(--warn);
   --color-warn-surface: var(--warn-surface);
+  --color-warn-fg: var(--warn-fg);
   --color-info: var(--info);
   --color-info-surface: var(--info-surface);
   --color-code-bg: var(--code-bg);
@@ -37,15 +40,17 @@
   --border-soft: #eae4d8;
   --ink: #1c1a17;
   --ink-2: #524d45;
-  --ink-muted: #7c756a;
+  --ink-muted: #686259;
   --accent: #2b5946;
   --accent-surface: #e4efe9;
   --accent-ink: #1f4535;
   --accent-fg: #fcfbf8;
   --danger: #b43a2c;
   --danger-surface: #fbebe8;
-  --warn: #a36816;
+  --danger-fg: #fcfbf8;
+  --warn: #8a5813;
   --warn-surface: #fbf2e1;
+  --warn-fg: #fcfbf8;
   --info: #2c5e8a;
   --info-surface: #e8f1f8;
   --code-bg: #f1ece2;
@@ -64,15 +69,17 @@
   --border-soft: #25221d;
   --ink: #ece7dd;
   --ink-2: #bdb5a7;
-  --ink-muted: #847d72;
+  --ink-muted: #958f84;
   --accent: #72ad92;
   --accent-surface: rgba(114, 173, 146, 0.15);
   --accent-ink: #9ad0b7;
   --accent-fg: #141311;
-  --danger: #e06e5e;
+  --danger: #e58476;
   --danger-surface: rgba(224, 110, 94, 0.14);
+  --danger-fg: #141311;
   --warn: #dda84f;
   --warn-surface: rgba(221, 168, 79, 0.14);
+  --warn-fg: #141311;
   --info: #6ea4d4;
   --info-surface: rgba(110, 164, 212, 0.14);
   --code-bg: #171512;
@@ -92,9 +99,14 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-:where(a, button, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* An outline around it would be cut off. */
+main:focus-visible {
+  outline-offset: -2px;
 }
 
 pre,
@@ -191,6 +203,9 @@ code,
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-spin,
+  .animate-pulse,
+  .animate-ping,
   .riftor-edge-down,
   .riftor-edge-up,
   .riftor-activity-sweep,
