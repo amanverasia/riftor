@@ -53,6 +53,7 @@ import {
 import { NODE_JOIN_USAGE, resolveNodeJoinToken } from "./nodeJoin.ts";
 import { detectStandaloneInstall, formatStandaloneUpdateResult, runStandaloneUpdate } from "./selfUpdate.ts";
 import { runTelemetryCommand } from "./telemetry.ts";
+import { processTerminal, runTui } from "./tui/app.ts";
 import {
   autoUpdateDisabledByEnv,
   findSourceRoot,
@@ -107,6 +108,7 @@ Usage:
   riftor machines list [--json]
   riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
   riftor machines probe <machineId> [--no-auth] [--refresh] [--json]   (readiness diagnostics)
+  riftor tui [--engagement <id>]                      (live terminal dashboard)
   riftor attach <sessionId>
   riftor approvals [approve <id> | deny <id>] [--json]
   riftor telemetry [status|on|off|preview] [--json]
@@ -619,6 +621,21 @@ async function cmdAttach(args: string[], flags: Record<string, string | boolean>
   rl.close();
 }
 
+const TUI_USAGE = "riftor tui [--engagement <id>]";
+
+async function cmdTui(args: string[], flags: Record<string, string | boolean>) {
+  assertKnownFlags(flags, [...CONN_FLAGS, "engagement"], TUI_USAGE);
+  if (args.length > 0) throw new Error(`Usage: ${TUI_USAGE}`);
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error("riftor tui needs an interactive terminal. In scripts, use `riftor status` or `riftor sessions list`.");
+  }
+  await runTui({
+    conn: resolveClientConn(flags),
+    terminal: processTerminal(),
+    engagementId: flagStr(flags, "engagement"),
+  });
+}
+
 async function cmdSessions(args: string[], flags: Record<string, string | boolean>) {
   const sub = args[0] || "list";
   const usage = "riftor sessions list [--json]";
@@ -894,6 +911,7 @@ async function main() {
   if (cmd === "machines") return await cmdMachines(rest, flags);
   if (cmd === "approvals") return await cmdApprovals(rest, flags);
   if (cmd === "attach") return await cmdAttach(rest, flags);
+  if (cmd === "tui") return await cmdTui(rest, flags);
   if (cmd === "telemetry") {
     return await runTelemetryCommand(rest, flags, CONN_FLAGS, {
       fetchPreview: () => apiRequest<TelemetryPreview>(resolveClientConn(flags), "GET", "/api/settings/telemetry/preview"),

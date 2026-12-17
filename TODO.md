@@ -15,6 +15,16 @@ Riftor is at **v1.13.1** (16 December 2026). [CHANGELOG.md](CHANGELOG.md) descri
   - `riftor_probe` on a real parameter, then finding review, duplicate merging, and redacted HTML and PDF reports
   - archive export and import, webhook alerts, `GET /api/metrics` with `riftor start --log-requests`, and `riftor telemetry preview`
 
+## Next · Terminal dashboard
+
+`riftor tui` has its overview and agents windows. Its other windows link to Mission Control until they are built, one pull request each:
+
+- [ ] **2 · findings**: the review queue with severities and review states, approving and rejecting findings, and their evidence.
+- [ ] **3 · surface**: the scope rules, the Asset Graph with coverage, and the methodology checklist.
+- [ ] **4 · fleet**: machines with their readiness checks, runtimes and sign-ins, and node tokens.
+- [ ] **5 · log**: the activity timeline, searchable and filtered like Mission Control's.
+- [ ] **6 · report**: report preview and export, redacted by default.
+
 ## Shipped
 
 | Version | Date | Highlights |
