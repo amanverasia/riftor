@@ -35,7 +35,7 @@ Options (pass them after `sh -s --` when piping):
 The same settings can be given as environment variables: `RIFTOR_VERSION`, `RIFTOR_INSTALL_DIR`, `RIFTOR_BIN_DIR`, `RIFTOR_RELEASE_BASE_URL`, `RIFTOR_REPO` and `RIFTOR_INSTALL_PROFILE` (`minimal` or `full`).
 
 ```sh
-curl -fsSL https://riftor.dev/install.sh | sh -s -- --version v1.13.1
+curl -fsSL https://riftor.dev/install.sh | sh -s -- --version v1.14.0
 curl -fsSL https://riftor.dev/install.sh | sh -s -- --full
 ```
 

@@ -1,10 +1,10 @@
 # Riftor product backlog
 
-Riftor is at **v1.13.1** (16 December 2026). [CHANGELOG.md](CHANGELOG.md) describes the changes since 1.11.0, and [GitHub Releases](https://github.com/amanverasia/riftor/releases) has the notes for every version. This file tracks what comes next. The finished roadmap stays below for reference.
+Riftor is at **v1.14.0** (17 December 2026). [CHANGELOG.md](CHANGELOG.md) describes the changes since 1.11.0, and [GitHub Releases](https://github.com/amanverasia/riftor/releases) has the notes for every version. This file tracks what comes next. The finished roadmap stays below for reference.
 
 ## Next · Field dogfooding
 
-- [ ] **Dogfood `v1.13.1` on a live authorized target.** Run a real engagement from start to finish with a remote worker, and file whatever gets in the way as GitHub issues. Cover at least:
+- [ ] **Dogfood `v1.14.0` on a live authorized target.** Run a real engagement from start to finish with a remote worker, and file whatever gets in the way as GitHub issues. Cover at least:
   - installing with Homebrew or `install.sh` on the control plane and on a Kali or Linux worker, then `riftor doctor` and `riftor update`
   - `riftor start --tailscale`, with `--serve` for HTTPS, and teammates on `operator` and `viewer` tokens from `riftor share create`
   - a `riftor node join` worker through a Tailscale drop or a sleeping laptop: its sessions keep running, nothing gets lost, and Mission Control escalates only after the grace window
@@ -44,6 +44,7 @@ Riftor is at **v1.13.1** (16 December 2026). [CHANGELOG.md](CHANGELOG.md) descri
 | 1.12.0 | 16 Dec 2026 | Fixes for agents, scans, nodes, SSH machines, approvals and reports. Evidence and message API changes. Apache 2.0 license. |
 | 1.13.0 | 16 Dec 2026 | Homebrew installs that work, and downloads that retry. |
 | 1.13.1 | 16 Dec 2026 | Usage data fixes, easier-to-read text and keyboard fixes, website fixes. |
+| 1.14.0 | 17 Dec 2026 | `riftor tui` live terminal dashboard (overview and agents windows), shorter README and refreshed docs. |
 
 ## Done · First release roadmap
 

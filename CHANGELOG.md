@@ -6,6 +6,8 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+## [1.14.0](https://github.com/amanverasia/riftor/releases/tag/v1.14.0) — 2026-12-17
+
 ### Terminal dashboard
 
 - `riftor tui` shows a live dashboard in the terminal, next to Mission Control. Its overview
