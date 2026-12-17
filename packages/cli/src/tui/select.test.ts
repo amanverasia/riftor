@@ -149,6 +149,17 @@ describe("trees", () => {
     ]);
   });
 
+  test("agentRows tie-breaks same-millisecond siblings by id regardless of input order", () => {
+    const lead = makeSession({ id: "lead", title: "Planner", role: "planner", createdAt: at(1) });
+    const a = makeSession({ id: "ses_1", title: "First", parentSessionId: "lead", createdAt: at(2) });
+    const b = makeSession({ id: "ses_2", title: "Second", parentSessionId: "lead", createdAt: at(2) });
+    const c = makeSession({ id: "ses_3", title: "Third", parentSessionId: "lead", createdAt: at(2) });
+    const forward = agentRows(modelWith({ sessions: [lead, a, b, c] })).map((r) => r.item.id);
+    const shuffled = agentRows(modelWith({ sessions: [c, lead, b, a] })).map((r) => r.item.id);
+    expect(forward).toEqual(["lead", "ses_1", "ses_2", "ses_3"]);
+    expect(shuffled).toEqual(forward);
+  });
+
   test("goalRows shows the goal in progress, with what hangs below it", () => {
     const model = modelWith({
       snapshot: {

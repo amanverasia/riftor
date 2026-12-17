@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ApprovalRequest, ServerWsEvent } from "@riftor/contracts";
 import { type RiftorServerHandle, startRiftorServer } from "@riftor/server";
 import { type LiveSocket, runTui, TuiApp, type TuiOptions, type TuiTerminal } from "./app.ts";
-import { attentionItems } from "./select.ts";
+import { agentRows, attentionItems } from "./select.ts";
 import { type Scenario, seedScenario } from "./testScenario.ts";
 import { render } from "./views.ts";
 
@@ -115,6 +115,14 @@ function shown(app: TuiApp, terminal: FakeTerminal): string {
   return render({ model: app.model, ui: app.ui, now: Date.now(), baseUrl: srv.url }, terminal.columns, terminal.rows).text();
 }
 
+/** Moves the agents list to `sessionId` and opens it in a pane. */
+function pickAgent(app: TuiApp, terminal: FakeTerminal, sessionId: string): void {
+  const to = agentRows(app.model).findIndex((row) => row.item.id === sessionId);
+  expect(to).toBeGreaterThanOrEqual(0);
+  const delta = to - app.ui.agentIndex;
+  terminal.type(...Array<string>(Math.abs(delta)).fill(delta > 0 ? "j" : "k"), "\r");
+}
+
 /** Starts the app and waits until it is live, with the engagement loaded. */
 async function live(app: TuiApp): Promise<void> {
   await app.start();
@@ -221,7 +229,7 @@ describe("riftor tui", () => {
     expect(app.ui.panes).not.toContain(scenario.sessions.recon);
 
     // Pick the injection tester in the list and show it.
-    terminal.type("j", "j", "j", "\r");
+    pickAgent(app, terminal, scenario.sessions.injection);
     expect(app.ui.pane).toBe(app.ui.panes.indexOf(scenario.sessions.injection));
     terminal.type("s");
     expect(app.ui.input).toMatchObject({ kind: "prompt", sessionId: scenario.sessions.injection, steer: true });
@@ -264,15 +272,22 @@ describe("riftor tui", () => {
     expect(app.ui.zoom).toBe(false);
     await eventually(() => expect(shown(app, terminal)).toContain("riftor_probe vulnClass=sqli"));
 
-    // A session that isn't working gets a prompt, not a steer. All panes are taken, so it
-    // replaces the focused one.
-    terminal.type("j", "j", "\r");
+    // A session that isn't working gets a prompt, not a steer.
+    pickAgent(app, terminal, scenario.sessions.analyst);
     expect(app.ui.panes[app.ui.pane]).toBe(scenario.sessions.analyst);
     expect(app.ui.panes).toHaveLength(4);
     terminal.type("s");
     expect(app.ui.input).toMatchObject({ sessionId: scenario.sessions.analyst, steer: false });
     terminal.type("\x1b");
     await eventually(() => expect(app.ui.input).toBeNull());
+
+    // A settled session not in the four live panes replaces the focused pane.
+    expect(app.ui.panes).not.toContain(scenario.sessions.recon);
+    const beforeReplace = app.ui.pane;
+    pickAgent(app, terminal, scenario.sessions.recon);
+    expect(app.ui.pane).toBe(beforeReplace);
+    expect(app.ui.panes[app.ui.pane]).toBe(scenario.sessions.recon);
+    expect(app.ui.panes).toHaveLength(4);
     app.stop();
   }, 20_000);
 

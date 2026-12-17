@@ -233,7 +233,8 @@ export function agentRows(model: TuiModel): TreeRow<AgentSession>[] {
     if (!s.parentSessionId || !visible.has(s.parentSessionId)) continue;
     byParent.set(s.parentSessionId, [...(byParent.get(s.parentSessionId) ?? []), s]);
   }
-  const oldestFirst = (a: AgentSession, b: AgentSession) => a.createdAt.localeCompare(b.createdAt);
+  const oldestFirst = (a: AgentSession, b: AgentSession) =>
+    a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
   const roots = sessions
     .filter((s) => !s.parentSessionId || !visible.has(s.parentSessionId))
     .sort((a, b) => {
@@ -259,7 +260,11 @@ export function goalRows(model: TuiModel): TreeRow<ExplorationNode>[] {
   for (const node of nodes) {
     if (node.parentId) byParent.set(node.parentId, [...(byParent.get(node.parentId) ?? []), node]);
   }
-  return tree([goal], (n) => (byParent.get(n.id) ?? []).sort((a, b) => a.createdAt.localeCompare(b.createdAt)), 4);
+  return tree(
+    [goal],
+    (n) => (byParent.get(n.id) ?? []).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)),
+    4,
+  );
 }
 
 export function findingCounts(findings: Finding[]): { bySeverity: Record<string, number>; byReview: Record<string, number> } {
