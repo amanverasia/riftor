@@ -37,9 +37,9 @@ Riftor is at **v1.13.1** (16 December 2026). [CHANGELOG.md](CHANGELOG.md) descri
 
 ## Done · First release roadmap
 
-Notes from a source comparison of Riftor `ee560d4` with NeuroSploit `e66ba3c`. Every track below landed by `v1.3.0`.
+Notes from a source comparison of Riftor `3d33b90` with NeuroSploit `e66ba3c`. Every track below landed by `v1.3.0`.
 
-### What the comparison showed (`ee560d4` baseline)
+### What the comparison showed (`3d33b90` baseline)
 
 | Area | NeuroSploit | Riftor after the roadmap |
 | --- | --- | --- |
@@ -85,7 +85,7 @@ Start with [OpsConsole](packages/web/src/components/OpsConsole.tsx), [MachinesVi
 - [x] Verify that an operator can find a blocker, open the relevant record, review a finding from its receipts, and preview and download a redacted report. Verify that the evidence chain still passes after export.
 - [x] Measure time to first successful session, time to locate and review a finding, and time to produce a shareable report. Use the same sample and record a baseline before the dashboard changes.
 
-Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source and documentation comparison. NeuroSploit's [benchmark notes](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/BENCHMARK.md) describe a capability comparison rather than measured head-to-head performance.
+Riftor baseline `3d33b90` and NeuroSploit baseline `e66ba3c`. This is a source and documentation comparison. NeuroSploit's [benchmark notes](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/BENCHMARK.md) describe a capability comparison rather than measured head-to-head performance.
 
 ### v1.1 · Archives, webhooks, guardrails, MCP & packaging
 
