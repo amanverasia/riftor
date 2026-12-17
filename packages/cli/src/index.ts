@@ -96,7 +96,7 @@ Usage:
   riftor share create <label> [--role operator|viewer|admin] [--engagement <id>] [--expires-hours <hours>]
   riftor share list [--json]
   riftor share revoke <tokenId>
-  riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node]   (or RIFTOR_NODE_TOKEN env)
+  riftor node join <url> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node] [--machine-id <id>]   (or RIFTOR_NODE_TOKEN env)
   riftor node token create <label> [--expires-hours <hours>]
   riftor node token list [--json]
   riftor node token revoke <tokenId>
