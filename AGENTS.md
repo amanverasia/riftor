@@ -7,9 +7,9 @@ Guidance for coding agents and contributors working in `amanverasia/riftor`.
 Riftor is a TypeScript + Bun monorepo (`bun >= 1.4.2`) providing a multi-machine red-team agent harness and Mission Control UI. It uses SQLite (`bun:sqlite` in WAL mode — no Docker or Postgres required) and a Vite + React 19 + Tailwind CSS v4 web frontend.
 
 Read these alongside this file before making architectural changes:
-- `README.md` — CLI usage, Tailscale / `riftor node join` setup, and integrations
 - `docs/ARCHITECTURE.md` — control-plane/runtime boundary, dual-graph model, and trust boundaries
-- `TODO.md` — product backlog (`P0` / `P1` roadmap and verification criteria)
+- `TODO.md` — product backlog: the next work, what each release shipped, and the finished `P0` / `P1` roadmap with its verification criteria
+- `docs-site/src/content/docs/` ([docs.riftor.dev](https://docs.riftor.dev)) — user-facing behavior: install, CLI, remote nodes and Tailscale, scope and approvals, integrations, API. `README.md` is a short overview that links there.
 
 ## Workspace Package Map
 
@@ -17,8 +17,8 @@ Read these alongside this file before making architectural changes:
 | --- | --- | --- |
 | `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types (`engagement.ts`, `session.ts`, `protocol.ts`, `access.ts`, `approval.ts`, `machine.ts`, `nodeProtocol.ts`), 140-item OWASP & business-logic methodology checklist, and boundary-anchored scope matcher (`scopeMatcher.ts`). |
 | `@riftor/extension` | `packages/extension/` | Single-file, **zero-dependency** ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. |
-| `@riftor/server` | `packages/server/` | `Bun.serve` Control Plane, HTTP routes by area in `api/routes/` (authentication and role checks stay in `api/routes.ts`), SQLite WAL persistence & SHA-256 evidence chain (`db/`), `PiRpcClient`, `AcpClient`, `NodeHub`/`NodeDaemon`, SSH fallback, `SessionManager`, `EngagementOrchestrator`, report & redaction engine (`security/`), Caido client, and `/mcp` JSON-RPC 2.0 server. |
-| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `tailscale`, `share`, `node`, `engagements`, `machines`, `attach`, `approvals`). |
+| `@riftor/server` | `packages/server/` | `Bun.serve` Control Plane, HTTP routes by area in `api/routes/` (authentication and role checks stay in `api/routes.ts`), SQLite WAL persistence & SHA-256 evidence chain (`db/`), `PiRpcClient`, `AcpClient`, `NodeHub` and the node daemon (`startRiftorNodeDaemon`), SSH fallback, `SessionManager`, `EngagementOrchestrator`, report & redaction engine (`security/`), Riftor Browser (`browser/`), Caido and Burp MCP clients, usage data (`telemetry/`), and `/mcp` JSON-RPC 2.0 server. |
+| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `doctor`, `update`, `version`, `tailscale`, `share`, `node`, `engagements`, `machines`, `sessions`, `attach`, `approvals`, `browser`, `telemetry`). |
 | `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA (`src/App.tsx`, `src/components/`, `src/lib/`). |
 | `@riftor/telemetry` | `infra/telemetry/` | Cloudflare Worker and D1 migrations for the opt-out usage collector. It has a separate Bun lockfile for Wrangler. The root checks include its types and tests. |
 
@@ -27,10 +27,11 @@ Read these alongside this file before making architectural changes:
 Run these before committing or opening a PR:
 
 ```bash
-bun install
-bun run test          # bun test --isolate
+bun install --frozen-lockfile
+bun run lint
 bun run typecheck
 bun run build
+bun run test          # isolated bun test with a temporary HOME
 ```
 
 Useful dev/runtime commands:
@@ -58,7 +59,7 @@ bun run riftor start  # Start built control plane locally
    - **Session tokens (`sessionCtx`):** Scoped strictly to their engagement, cannot access global `/mcp`, and **must not** be allowed to self-approve findings (agent-created findings always default to `reviewState: "needs_review"` server-side).
    - **Request bodies:** Read them with `readBody` (`packages/server/src/api/requestBody.ts`) and list every field. Never call `req.json()` in a route, because an unchecked value can reach a safety decision.
    - **No real secrets in code or tests:** Never hardcode real credentials or expose `~/.riftor/secrets.json` / `config.json` values over REST. Synthetic fixtures and sample engagements must use obviously fake, non-live placeholders.
-   - **Nonce framing:** Target output returned to agents via `riftor_http` / `riftor_recon` must remain wrapped in untrusted nonce delimiters.
+   - **Nonce framing:** Target output returned to agents via `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_browser`, `riftor_burp` and `riftor_evidence` (`list` and `read`) must remain wrapped in untrusted nonce delimiters.
    - **Auth bootstrap:** Preserve `#token=` / `?token=` extraction in `bootstrapTokenFromUrl()` (`packages/web/src/api.ts`). If persisting navigation query params, strip only `token` rather than discarding unrelated query parameters.
 
 5. **UI, theme, and layout conventions:**
