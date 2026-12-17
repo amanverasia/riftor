@@ -263,6 +263,7 @@ describe("mistakes", () => {
     const unknown = await riftor(["frobnicate"]);
     expect(unknown.code).toBe(1);
     expect(unknown.out).toContain("Usage:");
+    expect(unknown.out).toContain("--machine-id");
     expect(await ok("--help")).toBe(unknown.out);
     expect(await ok("version")).toMatch(/^riftor \d+\.\d+\.\d+/);
   });

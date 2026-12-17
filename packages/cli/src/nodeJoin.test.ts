@@ -73,6 +73,7 @@ describe("resolveNodeJoinToken", () => {
     ).rejects.toThrow(NODE_JOIN_USAGE);
     expect(NODE_JOIN_USAGE).toContain("--token-stdin");
     expect(NODE_JOIN_USAGE).toContain("RIFTOR_NODE_TOKEN");
+    expect(NODE_JOIN_USAGE).toContain("--machine-id");
   });
 });
 

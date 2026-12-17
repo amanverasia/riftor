@@ -1,5 +1,5 @@
 export const NODE_JOIN_USAGE =
-  "Usage: riftor node join <controlPlaneUrl> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node]\n" +
+  "Usage: riftor node join <controlPlaneUrl> [--token-stdin | --token <rfn_...>] [--name <label>] [--workdir ~/.riftor-node] [--machine-id <id>]\n" +
   "Provide the join token via stdin (`--token-stdin`, e.g. `printf %s \"$TOKEN\" | riftor node join <url> --token-stdin`) " +
   "or the RIFTOR_NODE_TOKEN environment variable instead of --token so it stays out of argv and shell history.";
 
