@@ -47,6 +47,7 @@ export default defineConfig({
           label: 'Guides',
           items: [
             { label: 'Mission Control tour', slug: 'guides/mission-control' },
+            { label: 'Terminal dashboard', slug: 'guides/terminal' },
             { label: 'Engagements and sessions', slug: 'guides/engagements-and-sessions' },
             { label: 'Remote nodes', slug: 'guides/remote-nodes' },
             { label: 'Runtimes', slug: 'guides/runtimes' },

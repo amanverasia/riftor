@@ -6,6 +6,15 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### Terminal dashboard
+
+- `riftor tui` shows a live dashboard in the terminal, next to Mission Control. Its overview
+  lists what needs you in the order of the Attention Queue, and its agents window shows up
+  to four sessions with their live transcripts. Answer approvals, and steer, cancel, stop or
+  resume sessions from the keyboard. Viewer tokens can only look. The findings, surface,
+  fleet, log and report windows link to Mission Control for now. See
+  [Terminal dashboard](https://docs.riftor.dev/guides/terminal/).
+
 ### Documentation
 
 - The README is a short overview now. Installation, setup and reference are on

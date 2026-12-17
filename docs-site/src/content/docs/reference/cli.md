@@ -135,6 +135,14 @@ riftor sessions list [--json]
 
 Lists sessions.
 
+## `riftor tui`
+
+```text
+riftor tui [--engagement <id>]
+```
+
+Opens a live dashboard in the terminal: what needs you, the agents with their transcripts, the goal and the fleet. You can answer approvals, and steer, cancel, stop or resume sessions. `--engagement` opens that engagement first; otherwise it opens the first one your token can see. It needs an interactive terminal. See [Terminal dashboard](/guides/terminal/).
+
 ## `riftor attach`
 
 ```text

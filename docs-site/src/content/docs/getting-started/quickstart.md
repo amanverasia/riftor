@@ -66,13 +66,14 @@ Check on things from a terminal:
 riftor status
 riftor sessions list
 riftor attach <sessionId>
+riftor tui
 ```
 
-`riftor attach` replays the transcript, streams new output, and lets you type prompts. Type `/abort` to abort the turn and `/quit` to leave.
+`riftor attach` replays the transcript, streams new output, and lets you type prompts. Type `/abort` to abort the turn and `/quit` to leave. `riftor tui` opens a live [terminal dashboard](/guides/terminal/) with all agents, their transcripts and the approvals.
 
 ## 5. Handle approvals
 
-When an agent wants to run a shell command against an unlisted or out-of-scope host, or run a risky command, the session blocks and an approval appears in Mission Control. You can also resolve it from the CLI:
+When an agent wants to run a shell command against an unlisted or out-of-scope host, or run a risky command, the session blocks and an approval appears in Mission Control and in `riftor tui`. You can also resolve it from the CLI:
 
 ```sh
 riftor approvals

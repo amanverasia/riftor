@@ -5,7 +5,7 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 | Inspiration | Pattern Adopted in Riftor |
 | --- | --- |
 | **T3 Code** | Control Plane ↔ Agent Runtime boundary (`@riftor/contracts`, typed WS protocol, RPC adapters for `omp`/`pi`/ACP, injected extension/MCP tools, mobile-friendly approval UI). |
-| **Herdr** | Multi-machine daemon mindset: a registry of local machines, remote nodes and SSH machines, capability probing, live `working`/`blocked`/`idle` session tracking, and terminal `riftor attach`. |
+| **Herdr** | Multi-machine daemon mindset: a registry of local machines, remote nodes and SSH machines, capability probing, live `working`/`blocked`/`idle` session tracking, and the terminal clients `riftor tui` and `riftor attach`. |
 | **ARTEX** | Offensive security domain model: dual **Asset Graph + Exploration Graph**, `PreToolUse` scope & dangerous-command gates, noise profiles, nonce-framed untrusted outputs, and evidence receipts tied to findings. |
 
 ---
@@ -17,7 +17,7 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 | `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types, WebSocket event protocol, expanded 140-item OWASP & business-logic checklist, and boundary-anchored scope engine (`scopeMatcher.ts`). |
 | `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 17 `riftor_*` tools (including `riftor_probe`, `riftor_burp`, `riftor_machines`, and `riftor_sessions`), role prompts, and the `tool_call` scope/danger guard. `riftor_recon`, `riftor_http` and `riftor_probe` tick their own methodology items, and only when they worked. |
 | `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, `NodeHub` + `startRiftorNodeDaemon` (`/ws/node` relay), SSH fallback transport, `SessionManager`, `EngagementOrchestrator`, optional `CaidoClient` & `BurpMcpClient`, and `/mcp` JSON-RPC 2.0 server. |
-| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `doctor`, `update`, `version`, `tailscale`, `share`, `node`, `engagements`, `machines`, `sessions`, `attach`, `approvals`, `browser`, `telemetry`). |
+| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `doctor`, `update`, `version`, `tailscale`, `share`, `node`, `engagements`, `machines`, `sessions`, `tui`, `attach`, `approvals`, `browser`, `telemetry`). |
 | `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA with T3-Code-style Paper Light (default) / Warm Ink Dark theme tokens. |
 | `@riftor/telemetry` | `infra/telemetry/` | Cloudflare Worker and D1 database that collect the opt-out anonymous usage data. |
 

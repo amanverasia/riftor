@@ -2,7 +2,7 @@
 
 **Multi-machine red-team agent harness and mission control.**
 
-Riftor runs your existing **`omp`**, **`pi`** and **ACP** coding agents as a red team, on this machine and on remote Kali or Linux workers. All of them share one engagement: its scope, an Asset Graph and an Exploration Graph, an OWASP methodology checklist and a tamper-evident SHA-256 evidence chain. You steer and review the work from the Mission Control web UI or the `riftor` CLI.
+Riftor runs your existing **`omp`**, **`pi`** and **ACP** coding agents as a red team, on this machine and on remote Kali or Linux workers. All of them share one engagement: its scope, an Asset Graph and an Exploration Graph, an OWASP methodology checklist and a tamper-evident SHA-256 evidence chain. You steer and review the work from the Mission Control web UI, a live terminal dashboard (`riftor tui`) or the `riftor` CLI.
 
 It combines multi-machine agent orchestration, inspired by [T3 Code](https://github.com/pingdotgg/t3code) and [Herdr](https://github.com/herdrdev/herdr), with a structured offensive-security engine, inspired by [ARTEX](https://github.com/BaaRai/ARTEX).
 
@@ -63,7 +63,7 @@ bun run riftor start
 ## Documentation
 
 - **Getting started:** [Introduction](https://docs.riftor.dev/getting-started/introduction/), [Install](https://docs.riftor.dev/getting-started/install/), [Quickstart](https://docs.riftor.dev/getting-started/quickstart/)
-- **Running engagements:** [Mission Control tour](https://docs.riftor.dev/guides/mission-control/), [Engagements and sessions](https://docs.riftor.dev/guides/engagements-and-sessions/), [Remote nodes](https://docs.riftor.dev/guides/remote-nodes/), [Runtimes](https://docs.riftor.dev/guides/runtimes/), [Scope and approvals](https://docs.riftor.dev/guides/scope-and-approvals/), [Riftor Browser](https://docs.riftor.dev/guides/browser/), [Burp and Caido](https://docs.riftor.dev/guides/burp-caido/)
+- **Running engagements:** [Mission Control tour](https://docs.riftor.dev/guides/mission-control/), [Terminal dashboard](https://docs.riftor.dev/guides/terminal/), [Engagements and sessions](https://docs.riftor.dev/guides/engagements-and-sessions/), [Remote nodes](https://docs.riftor.dev/guides/remote-nodes/), [Runtimes](https://docs.riftor.dev/guides/runtimes/), [Scope and approvals](https://docs.riftor.dev/guides/scope-and-approvals/), [Riftor Browser](https://docs.riftor.dev/guides/browser/), [Burp and Caido](https://docs.riftor.dev/guides/burp-caido/)
 - **Results:** [Findings review](https://docs.riftor.dev/guides/findings-review/), [Reports and redaction](https://docs.riftor.dev/guides/reports/), [Archives](https://docs.riftor.dev/guides/archives/)
 - **Operations:** [Webhooks and notifications](https://docs.riftor.dev/guides/webhooks/), [Budgets](https://docs.riftor.dev/guides/budgets/), [Monitoring and logs](https://docs.riftor.dev/guides/monitoring/), [Troubleshooting](https://docs.riftor.dev/guides/troubleshooting/)
 - **Reference:** [CLI](https://docs.riftor.dev/reference/cli/), [Agent tools](https://docs.riftor.dev/reference/agent-tools/), [Access and RBAC](https://docs.riftor.dev/reference/access-rbac/), [MCP server](https://docs.riftor.dev/reference/mcp/), [REST API](https://docs.riftor.dev/reference/rest-api/), [Configuration files](https://docs.riftor.dev/reference/configuration/)

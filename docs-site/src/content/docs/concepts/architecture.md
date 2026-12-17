@@ -8,7 +8,7 @@ Riftor is a TypeScript and Bun red-team control plane. It borrows three patterns
 | Inspiration | Pattern adopted |
 | --- | --- |
 | **T3 Code** | A control plane and agent runtime boundary: shared contracts, a typed WebSocket protocol, RPC adapters for `omp`, `pi` and ACP, injected extension and MCP tools, and a mobile-friendly approval UI. |
-| **Herdr** | A multi-machine daemon mindset: a local and remote machine registry, capability probing, live `working`, `blocked` and `idle` session tracking, and a terminal `riftor attach`. |
+| **Herdr** | A multi-machine daemon mindset: a local and remote machine registry, capability probing, live `working`, `blocked` and `idle` session tracking, and the terminal clients `riftor tui` and `riftor attach`. |
 | **ARTEX** | An offensive-security domain model: a dual Asset Graph and Exploration Graph, `PreToolUse` scope and dangerous-command gates, noise profiles, nonce-framed untrusted output, and evidence receipts tied to findings. |
 
 ## Packages
