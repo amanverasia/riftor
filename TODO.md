@@ -1,21 +1,49 @@
 # Riftor product backlog
 
-Notes from a historical source comparison (`ee560d4` vs NeuroSploit `e66ba3c`). The `v1.0.0` tracks (Mission Control, finding review, guided setup, activity timeline), `v1.1.0` capabilities (archives, webhooks, budget guardrails, expanded `/mcp`, and standalone release packaging), `v1.2.0` capabilities (analyst workflow, runtime budget enforcement, remote credential diagnostics, webhook routing, and modular UI components), `v1.3.0` capabilities (Playwright E2E smoke CI and package-manager distribution), `v1.4.0` capabilities (hardened scope matching, RBAC-hardened Burp MCP bridge with a 140-item methodology catalog, and the unified lazy-provisioned Riftor Browser with live mirror, interactive login, and per-engagement auth profiles), `v1.5.0` capabilities (safe-by-default `riftor_probe` injection probing for SQL, NoSQL, LFI, SSRF, command, SSTI, and CRLF with class-specific oracles and negative controls), `v1.6.0` capabilities (opt-out anonymous usage telemetry with an informational first-run notice, 15-minute heartbeats, daily per-model rollups, and a private free-tier Cloudflare collector with edge rate limiting and a D1 write budget), and `v1.7.0` capabilities (live `riftor.dev` and `docs.riftor.dev` sites, scope/runtime/session-token/redaction hardening, CI and binary packaging hardening, Telemetry Rollup v2 with per-day token deltas and server-side `riftor_probe` counts, `get_session_stats` cost parsing and remote-node forwarding, and the `riftor telemetry` CLI) have landed on `main`. See **Next · Field dogfooding** below for upcoming work.
+Riftor is at **v1.13.1** (16 December 2026). [CHANGELOG.md](CHANGELOG.md) describes the changes since 1.11.0, and [GitHub Releases](https://github.com/amanverasia/riftor/releases) has the notes for every version. This file tracks what comes next. The finished roadmap stays below for reference.
 
-## P0 · docs.riftor.dev documentation site
+## Next · Field dogfooding
 
-The **Docs** links on riftor.dev (top nav, mobile nav, and footer in [site/src/pages/index.astro](site/src/pages/index.astro)) point at GitHub README anchors (`#readme`, `#quickstart`, `#cli-reference`, and so on). Replace them with a proper docs site at `docs.riftor.dev`.
+- [ ] **Dogfood `v1.13.1` on a live authorized target.** Run a real engagement from start to finish with a remote worker, and file whatever gets in the way as GitHub issues. Cover at least:
+  - installing with Homebrew or `install.sh` on the control plane and on a Kali or Linux worker, then `riftor doctor` and `riftor update`
+  - `riftor start --tailscale`, with `--serve` for HTTPS, and teammates on `operator` and `viewer` tokens from `riftor share create`
+  - a `riftor node join` worker through a Tailscale drop or a sleeping laptop: its sessions keep running, nothing gets lost, and Mission Control escalates only after the grace window
+  - one SSH machine from `riftor machines add --ssh`
+  - the guided setup and its readiness checks, a pipeline scan, and a planner that delegates workers with `riftor_delegate`
+  - approval gates for scope, dangerous commands and the budget
+  - the Riftor Browser (live mirror, interactive login, per-engagement auth profiles), the Burp MCP bridge and Caido
+  - `riftor_probe` on a real parameter, then finding review, duplicate merging, and redacted HTML and PDF reports
+  - archive export and import, webhook alerts, `GET /api/metrics` with `riftor start --log-requests`, and `riftor telemetry preview`
 
-- [x] **Stand up `docs.riftor.dev`.** (Site, CI and config landed; live deploy pending review.) Add a docs site to the monorepo (for example Astro Starlight under `docs-site/`, outside the Bun workspace like `site/`). Serve it on Cloudflare Workers Static Assets with a `docs.riftor.dev` custom domain, and add a Workers Builds trigger that auto-deploys on push to `main`, matching `riftor-site`. Give it a CI build check like `.github/workflows/site.yml`.
-- [x] **Write the core pages.** (Pages written; README trim still to do.) Cover install (Homebrew, `install.sh`, binaries), quickstart, CLI reference, Mission Control tour, remote nodes (`riftor node join`, Tailscale, SSH fallback), runtimes (`omp`, `pi`, ACP), scope and approvals, the Riftor Browser and Burp MCP bridge, findings review and report exports and redaction, RBAC and access tokens, telemetry and opt-out, and architecture (from [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)). Make docs the source of truth and trim the README to an overview that links to them.
-- [x] **Point riftor.dev at the docs.** Swap the Docs nav and footer links in `site/` to `https://docs.riftor.dev/...` pages. Allow nothing new in the site CSP unless needed.
-- [x] **Keep docs current.** Add a contributor rule to `AGENTS.md` that user-facing CLI, API, or UI changes update the matching docs page in the same PR.
+## Shipped
 
-## What the comparison showed (`ee560d4` baseline)
-
-| Area | NeuroSploit | Riftor today |
+| Version | Date | Highlights |
 | --- | --- | --- |
-| Architecture | A Rust assessment engine owns the run. The Node web console launches the CLI and streams events. | A TypeScript/Bun control plane manages `omp`, `pi`, and ACP sessions locally and across machines via an outbound relay or SSH. |
+| 1.0.0 | 7 Dec 2026 | Mission Control with the attention queue, the finding review queue, guided setup and the activity timeline. |
+| 1.1.0 | 7 Dec 2026 | Engagement archives, webhook alerts, budget warnings, a larger `/mcp` server and standalone release packaging. |
+| 1.2.0 | 7 Dec 2026 | Duplicate detection and receipt merging, budget enforcement in the runtime, credential expiry checks on remote nodes, per-engagement webhook routing. |
+| 1.3.0 | 7 Dec 2026 | Playwright smoke tests in CI, a Homebrew formula, and the `install.sh` and Node/Bun installers. |
+| 1.4.0 | 8 Dec 2026 | Stricter scope matching, the Burp MCP bridge, the 140-item methodology, and the Riftor Browser with a live mirror, interactive login and auth profiles. |
+| 1.5.0 | 8 Dec 2026 | `riftor_probe` for SQL, NoSQL, LFI, SSRF, command, SSTI and CRLF injection, safe by default. |
+| 1.6.0 | 8 Dec 2026 | Anonymous usage data that is on by default and easy to turn off, and its collector. |
+| 1.7.0 | 8 Dec 2026 | riftor.dev and docs.riftor.dev, hardening of scope, runtime, session tokens and redaction, the second version of the usage data, and `riftor telemetry`. |
+| 1.8.0 | 9 Dec 2026 | `riftor update` updates standalone installs. |
+| 1.9.0 | 9 Dec 2026 | Installer progress bar, Minimal and Full install profiles, and `riftor browser`. |
+| 1.10.0 | 9 Dec 2026 | A security pass: cross-engagement checks, node and session tokens bound to their machine and session, scope enforced on the server, and redacted data for viewers. |
+| 1.11.0 | 9 Dec 2026 | Redaction by object key, unscoped tokens for install-wide actions, and browser connections pinned to checked addresses. |
+| 1.12.0 | 16 Dec 2026 | Fixes for agents, scans, nodes, SSH machines, approvals and reports. Evidence and message API changes. Apache 2.0 license. |
+| 1.13.0 | 16 Dec 2026 | Homebrew installs that work, and downloads that retry. |
+| 1.13.1 | 16 Dec 2026 | Usage data fixes, easier-to-read text and keyboard fixes, website fixes. |
+
+## Done · First release roadmap
+
+Notes from a source comparison of Riftor `3d33b90` with NeuroSploit `e66ba3c`. Every track below landed by `v1.3.0`.
+
+### What the comparison showed (`3d33b90` baseline)
+
+| Area | NeuroSploit | Riftor after the roadmap |
+| --- | --- | --- |
+| Architecture | A Rust assessment engine owns the run. The Node web console launches the CLI and streams events. | A TypeScript/Bun control plane manages `omp` and `pi` sessions locally, on remote nodes over an outbound relay, and over SSH. ACP sessions run locally and over SSH. |
 | Planning and state | Persistent planner, specialist workers, dependency tracking, and resumable graph state. | Planner and worker roles, resumable sessions, Asset and Exploration graphs, and an OWASP checklist. |
 | Evidence and review | Evidence provenance on findings, with a reason when a finding needs human review. | Findings link HTTP and Caido receipts with provenance metadata, side-by-side comparison, SHA-256 chain integrity, and independent human `reviewState`. |
 | Operator experience | Guided setup and plan review, searchable run history, and collapsible transcripts. | Attention queue, guided setup wizard with readiness & expiry diagnostics, searchable activity timeline, grouped Ops transcripts, webhooks, and Tailnet RBAC. |
@@ -23,7 +51,7 @@ The **Docs** links on riftor.dev (top nav, mobile nav, and footer in [site/src/p
 
 Riftor's fleet and shared engagement state give Mission Control a distinct job. It needs to make work across machines understandable to the next operator. The most relevant NeuroSploit patterns are the guided setup, the searchable work history, the finding evidence view, and the redaction layer.
 
-## P0 · Mission Control overview
+### P0 · Mission Control overview
 
 - [x] **Put the attention queue first.** Add an agenda directly below the engagement name and scope. Show pending approvals, blocked sessions, disconnected workers with affected sessions, evidence integrity alerts, and findings awaiting review as those states become available. Give each row a reason, elapsed time where known, and a link to the exact item.
 - [x] **Make the overview cards answer a question.** Keep compact summaries for sessions, coverage, and finding review. Open the matching filtered list from each card. In the fleet, show machine state and the sessions affected by it. In progress, show coverage and methodology counts with their denominators and a link to what remains.
@@ -33,7 +61,7 @@ The landing layout should read in this order: engagement and scope, attention qu
 
 Start with [DashboardView](packages/web/src/components/DashboardView.tsx), [App](packages/web/src/App.tsx), and [ApprovalDrawer](packages/web/src/components/ApprovalDrawer.tsx). The reference patterns are NeuroSploit's [dashboard and run history](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/web/public/index.html#L74-L139) and [live work tabs](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/web/public/index.html#L880-L932).
 
-## P0 · Finding review and report handoff
+### P0 · Finding review and report handoff
 
 - [x] **Make Findings a review queue.** Use search and filters for review state, severity, and asset. Open the selected finding from the overview or retain it while changing filters when it still matches. Use a list and detail panel on desktop and a dedicated detail view on mobile.
 - [x] **Show the evidence next to the decision.** Display linked receipts with source, capture time, and originating session or machine when known. Support side-by-side comparison of existing captures on wide screens and stacked comparison on phones. Give the integrity indicator a clear label explaining that it covers the stored records.
@@ -43,7 +71,7 @@ Start with [DashboardView](packages/web/src/components/DashboardView.tsx), [App]
 
 Start with [FindingsView](packages/web/src/components/FindingsView.tsx), the [finding and evidence contracts](packages/contracts/src/engagement.ts), and [report generators](packages/server/src/security/reports.ts). References include NeuroSploit's [evidence view](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/web/README.md#L19-L27), [review and report decisions](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/RELEASE.md), and [report redactor](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/neurosploit-rs/crates/harness/src/redact.rs).
 
-## P1 · Guided setup and activity history
+### P1 · Guided setup and activity history
 
 - [x] **Guide the first engagement.** Use a short sequence for scope, machine and runtime readiness, and final review. Reuse the existing machine probes. Show an actionable explanation for an offline node, unavailable runtime, or expired login before launch. Provide a sample engagement with synthetic evidence that demonstrates the review and export workflow.
 - [x] **Make recent work searchable.** Add an engagement-scoped activity timeline with filters for session, machine, event type, and time. Show who or what produced each event. Link session, approval, and evidence events to their existing views. Keep the selected session and its history accessible when moving between Overview, Findings, and Ops Console.
@@ -51,23 +79,23 @@ Start with [FindingsView](packages/web/src/components/FindingsView.tsx), the [fi
 
 Start with [OpsConsole](packages/web/src/components/OpsConsole.tsx), [MachinesView](packages/web/src/components/MachinesView.tsx), and the [CLI machine probes](packages/cli/src/index.ts). NeuroSploit's [wizard and transcript](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/web/README.md) are interaction references.
 
-## How to tell if it helped
+### How to tell if it helped
 
 - [x] Walk the same sample engagement on desktop and phone, in both themes, as an operator and a viewer. Check keyboard navigation, deep links, the reconnecting state, and role-appropriate controls.
 - [x] Verify that an operator can find a blocker, open the relevant record, review a finding from its receipts, and preview and download a redacted report. Verify that the evidence chain still passes after export.
 - [x] Measure time to first successful session, time to locate and review a finding, and time to produce a shareable report. Use the same sample and record a baseline before the dashboard changes.
 
-Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source and documentation comparison. NeuroSploit's [benchmark notes](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/BENCHMARK.md) describe a capability comparison rather than measured head-to-head performance.
+Riftor baseline `3d33b90` and NeuroSploit baseline `e66ba3c`. This is a source and documentation comparison. NeuroSploit's [benchmark notes](https://github.com/JoasASantos/NeuroSploit/blob/e66ba3c1aafb09d4b17b4a3ea103f13c0dfc38c9/BENCHMARK.md) describe a capability comparison rather than measured head-to-head performance.
 
-## v1.1 · Archives, webhooks, guardrails, MCP & packaging
+### v1.1 · Archives, webhooks, guardrails, MCP & packaging
 
 - [x] **Portable engagement archives.** Export and import chain-verified JSON archives (`GET /api/engagements/:id/archive`, `POST /api/engagements/import`, `riftor engagements export|import`, and Settings UI), preserving mixed `v1 + v2` SHA-256 chains across instances and cleanly remapping/rehashing on same-instance re-import.
 - [x] **Out-of-band webhook alerts.** Dispatch Slack, Discord, ntfy, and generic JSON alerts for pending approvals, new Critical/High findings, offline workers, and budget breaches, with secret isolation in `~/.riftor/secrets.json` (`0600`) and `POST /api/notifications/test`.
 - [x] **Budget guardrails in Mission Control.** Surface `Budget 80%+` warnings and `Budget Exceeded` critical alerts in the Attention Queue against engagement `budgetUsd`.
-- [x] **Expanded `/mcp` server and bundle code-splitting.** Expand `/mcp` from 6 to 12 tools (enforcing `needs_review` and always-redacted report exports) and split secondary web views + `OrchestrationMap` via `React.lazy` / `Suspense`.
+- [x] **Expanded `/mcp` server and bundle code-splitting.** Expand `/mcp` from 6 to 12 tools (enforcing `needs_review` and always-redacted report exports) and split secondary web views + `OrchestrationMap` via `React.lazy` / `Suspense`. Since v1.12.0 there are 13, with `riftor_evidence_get`.
 - [x] **Standalone binary packaging & release workflow.** Add executable-adjacent asset resolution, `scripts/build-binaries.ts` (`bun run build:binary`), and `.github/workflows/release.yml` for Linux/macOS standalone tarballs.
 
-## v1.2 · Analyst workflow, runtime guardrails & modular UI
+### v1.2 · Analyst workflow, runtime guardrails & modular UI
 
 - [x] **Fix release asset upload without `.git` checkout.** Pass `--repo "${GITHUB_REPOSITORY}"` to `gh release view|create|upload` in `.github/workflows/release.yml` so the `publish` job succeeds after downloading workflow artifacts.
 - [x] **Assisted finding deduplication & receipt merging.** Surface likely duplicates (matching endpoint, CWE, or normalized title via `findCandidateDuplicates` and `GET /api/engagements/:id/findings/duplicates`) in [FindingsView](packages/web/src/components/FindingsView.tsx) and let operators transactionally merge supporting evidence receipts into a canonical finding (`POST /api/engagements/:id/findings/:findingId/merge`) without mutating stored `evidence` rows.
@@ -76,14 +104,20 @@ Riftor baseline `ee560d4` and NeuroSploit baseline `e66ba3c`. This is a source a
 - [x] **Per-engagement notification routing & quiet controls.** Allow per-engagement webhook URL, event-filter, and cooldown overrides plus global cooldown windows (`webhookCooldownSec` / `engagementWebhooks`) in [webhookNotifier.ts](packages/server/src/network/webhookNotifier.ts), [config.ts](packages/server/src/config.ts), and [SettingsView](packages/web/src/components/SettingsView.tsx).
 - [x] **Split large Mission Control components.** Decompose [OpsConsole](packages/web/src/components/OpsConsole.tsx) into `packages/web/src/components/ops/*` and [OrchestrationMap](packages/web/src/components/OrchestrationMap.tsx) into `packages/web/src/components/orchestration/*` for readability and conflict-free edits.
 
-## v1.3 · E2E CI & package-manager distribution
+### v1.3 · E2E CI & package-manager distribution
 
 - [x] **Publish standalone release tarballs & clean up old pre-release.** Published `v1.2.0` standalone tarballs (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) + `SHA256SUMS.txt` cleanly via `.github/workflows/release.yml` and removed the stale `v5.0.0-alpha.0` pre-release and tag.
 - [x] **Headless Playwright E2E smoke suite in CI.** Automated the `#21` release matrix (`e2e/smoke.e2e.ts`: desktop + 390px mobile, Paper Light + Warm Ink Dark, keyboard dialog focus/Escape, and `viewer` read-only enforcement) against the seeded sample engagement with a dedicated `E2E Smoke` job in [.github/workflows/ci.yml](.github/workflows/ci.yml).
 - [x] **Package-manager distribution.** Added Homebrew formula & generator (`Formula/riftor.rb`, `scripts/generate-homebrew-formula.ts`), checksum-verified POSIX `install.sh` and zero-dependency `scripts/riftor-install.mjs`, symlink-safe bundled asset resolution in [config.ts](packages/server/src/config.ts), and automated `riftor.rb` release uploads in [.github/workflows/release.yml](.github/workflows/release.yml).
 
-## Next · Field dogfooding
+### docs.riftor.dev
+
+- [x] **Stand up `docs.riftor.dev`.** An Astro Starlight site in `docs-site/`, outside the Bun workspace like `site/`. It runs on Cloudflare Workers Static Assets with the `docs.riftor.dev` domain, deploys on every push to `main` that touches `docs-site/`, and has a build check in `.github/workflows/docs-site.yml`.
+- [x] **Write the core pages.** Install, quickstart, CLI reference, Mission Control tour, remote nodes, runtimes, scope and approvals, the Riftor Browser and Burp, findings review, reports and redaction, RBAC and tokens, telemetry, and architecture. The docs are the source of truth, and the README is a short overview that links to them.
+- [x] **Point riftor.dev at the docs.** The Docs links in the top nav, mobile nav and footer of [site/src/pages/index.astro](site/src/pages/index.astro) go to `https://docs.riftor.dev/...` instead of README anchors.
+- [x] **Keep docs current.** `AGENTS.md` requires that user-facing CLI, API, or UI changes update the matching docs page in the same PR.
+
+### Usage data and releases
 
 - [x] **Build the private telemetry usage dashboard (#59).** Shipped the Cloudflare Access–protected private dashboard (`/v1/stats/dashboard`, PR #111) backed by hourly precomputed D1 snapshots (`0004_dashboard_snapshots.sql`). Aggregate telemetry remains permanently private (no public Stage 2/3 dashboard).
-- [ ] **Dogfood `v1.7` on a live authorized target.** Run `riftor start --tailscale` with a remote `riftor node join` Kali/Linux worker across Setup Wizard, OrchestrationMap delegation, approval gates, the Riftor Browser (live mirror, interactive login, per-engagement auth profiles), Burp MCP bridge, `riftor_probe` injection probing, finding review, `riftor telemetry`, and HTML/PDF handoff, capturing real-world friction as GitHub issues.
-- [x] **Update `Formula/riftor.rb` on `main` after `v1.7.0` release assets publish.** Regenerate committed `Formula/riftor.rb` from the published `v1.7.0` `SHA256SUMS.txt` via `scripts/generate-homebrew-formula.ts` and sync `packages/server/src/packaging/distribution.test.ts` so `main` tracks the latest release checksums.
+- [x] **Keep `Formula/riftor.rb` in step with releases.** The release workflow builds `riftor.rb` and attaches it to each release. After the release is published, a separate PR downloads it with `gh release download vX.Y.Z -p riftor.rb -D Formula --clobber` (see [CONTRIBUTING.md](CONTRIBUTING.md#releases)), and `.github/workflows/homebrew.yml` installs it on Linux and macOS.

@@ -1,9 +1,10 @@
 # Riftor telemetry ingest Worker
 
 Cloudflare Worker + D1 that receives the anonymous usage data described in
-[issue #59](https://github.com/amanverasia/riftor/issues/59) and the main README
-("Usage data"). It lives in this public repo so anyone can audit what happens to
-the data after it leaves a control plane.
+[issue #59](https://github.com/amanverasia/riftor/issues/59) and in
+[Telemetry and opt-out](https://docs.riftor.dev/reference/telemetry/). It lives in
+this public repo so anyone can audit what happens to the data after it leaves a
+control plane.
 
 The ingest and health endpoints are public. The stats API requires the collector
 stats token. The dashboard uses a path-scoped Cloudflare Access application.

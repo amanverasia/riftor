@@ -118,7 +118,7 @@ describe("scopeMatcher", () => {
     expect(isTailscaleOrLoopbackIp("127.0.0.1")).toBe(true);
     expect(isTailscaleOrLoopbackIp("::1")).toBe(true);
     expect(isTailscaleOrLoopbackIp("::ffff:127.0.0.1")).toBe(true);
-    expect(isTailscaleOrLoopbackIp("100.64.0.10")).toBe(true);
+    expect(isTailscaleOrLoopbackIp("100.100.42.7")).toBe(true);
     expect(isTailscaleOrLoopbackIp("::ffff:100.127.255.1")).toBe(true);
     expect(isTailscaleOrLoopbackIp("fd7a:115c:a1e0::1")).toBe(true);
 

@@ -13,7 +13,7 @@ Release builds of the control plane send anonymous usage counts. Telemetry is on
 
 - per runtime and model: sessions started and settled, summed cost, token totals (input, output, cache reads and writes), agent findings logged, and review decisions (approved, rejected, needs more evidence)
 - report generations by format, and whether they were redacted
-- injection-probe counts by class
+- injection-probe counts by [class](/reference/agent-tools/#probe-classes): `sqli`, `nosql`, `lfi`, `ssrf`, `cmd`, `ssti` and `crlf`
 
 Model names outside a fixed list of public models are sent as `other`. The synthetic sample engagement and manually added findings are left out.
 

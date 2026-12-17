@@ -6,6 +6,13 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### Documentation
+
+- The README is a short overview now. Installation, setup and reference are on
+  [docs.riftor.dev](https://docs.riftor.dev). Some pages there were corrected: which tools
+  mark target output as untrusted, how the methodology checklist gets ticked, and what
+  happens while a provider is briefly overloaded.
+
 ## [1.13.1](https://github.com/amanverasia/riftor/releases/tag/v1.13.1) — 2026-12-16
 
 ### Usage data

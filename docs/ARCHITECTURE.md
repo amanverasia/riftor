@@ -5,7 +5,7 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 | Inspiration | Pattern Adopted in Riftor |
 | --- | --- |
 | **T3 Code** | Control Plane ↔ Agent Runtime boundary (`@riftor/contracts`, typed WS protocol, RPC adapters for `omp`/`pi`/ACP, injected extension/MCP tools, mobile-friendly approval UI). |
-| **Herdr** | Multi-machine daemon mindset: local + SSH machine registry, capability probing, live `working`/`blocked`/`idle` session tracking, and terminal `riftor attach`. |
+| **Herdr** | Multi-machine daemon mindset: a registry of local machines, remote nodes and SSH machines, capability probing, live `working`/`blocked`/`idle` session tracking, and terminal `riftor attach`. |
 | **ARTEX** | Offensive security domain model: dual **Asset Graph + Exploration Graph**, `PreToolUse` scope & dangerous-command gates, noise profiles, nonce-framed untrusted outputs, and evidence receipts tied to findings. |
 
 ---
@@ -15,10 +15,11 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 | Package | Path | Responsibility |
 | --- | --- | --- |
 | `@riftor/contracts` | `packages/contracts/` | Shared TypeScript types, WebSocket event protocol, expanded 140-item OWASP & business-logic checklist, and boundary-anchored scope engine (`scopeMatcher.ts`). |
-| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 17 `riftor_*` tools (including `riftor_probe`, `riftor_burp`, `riftor_machines`, and `riftor_sessions`), role prompts, `tool_call` scope/danger guard, and `tool_result` auto-ticking. |
+| `@riftor/extension` | `packages/extension/` | Single-file, zero-dependency ESM bundle (`dist/riftor-extension.mjs`) injected into `omp`/`pi` via `--no-extensions -e ...`. Registers 17 `riftor_*` tools (including `riftor_probe`, `riftor_burp`, `riftor_machines`, and `riftor_sessions`), role prompts, and the `tool_call` scope/danger guard. `riftor_recon`, `riftor_http` and `riftor_probe` tick their own methodology items, and only when they worked. |
 | `@riftor/server` | `packages/server/` | Control Plane daemon (`Bun.serve`), SQLite WAL persistence, SHA-256 evidence chain, `PiRpcClient`, `AcpClient`, `NodeHub` + `startRiftorNodeDaemon` (`/ws/node` relay), SSH fallback transport, `SessionManager`, `EngagementOrchestrator`, optional `CaidoClient` & `BurpMcpClient`, and `/mcp` JSON-RPC 2.0 server. |
-| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `tailscale`, `share`, `node`, `engagements`, `machines`, `attach`, `approvals`). |
+| `@riftor/cli` | `packages/cli/` | `riftor` CLI (`start`, `status`, `doctor`, `update`, `version`, `tailscale`, `share`, `node`, `engagements`, `machines`, `sessions`, `attach`, `approvals`, `browser`, `telemetry`). |
 | `@riftor/web` | `packages/web/` | Vite + React 19 + Tailwind CSS v4 Mission Control SPA with T3-Code-style Paper Light (default) / Warm Ink Dark theme tokens. |
+| `@riftor/telemetry` | `infra/telemetry/` | Cloudflare Worker and D1 database that collect the opt-out anonymous usage data. |
 
 ---
 
@@ -37,16 +38,18 @@ Riftor synthesizes three complementary patterns into a single TypeScript/Bun red
 |  - SessionManager & EngagementOrchestrator                    |
 |  - Security Policy, Scope Parser, Reports, Caido Client       |
 +---------------+-------------------------------+---------------+
-                | Local stdio (--mode rpc/acp)  | SSH + -R tunnel
+                | Local stdio (--mode rpc/acp)  | /ws/node relay or SSH -R
 +---------------v---------------+   +-----------v---------------+
-|   Local Host (`mch_local`)    |   |   Remote Kali (`ssh`)     |
-|   omp / pi --no-extensions    |   |   staged extension bundle |
-|   -e riftor-extension.mjs     |   |   callback -> 127.0.0.1   |
+|   Local Host (`mch_local`)    |   |   Remote Kali / Linux     |
+|   omp / pi --no-extensions    |   |   `remote_daemon`: riftor |
+|   -e riftor-extension.mjs     |   |   node join (omp, pi)     |
+|                               |   |   `ssh`: staged bundle,   |
+|                               |   |   callback -> 127.0.0.1   |
 +-------------------------------+   +---------------------------+
 ```
 
-1. **Durable Extension Injection & Session Resume:** Every `omp` or `pi` session launches with `--mode rpc --session-dir <sessionDir> --no-extensions -e <riftor-extension.mjs>` (and appends `--continue` when resumed via `resumeSession`). User-global extensions never interfere, zero external npm dependencies are required in the bundle, and live sessions support dynamic model & thinking switching (`set_model` / `set_thinking_level`). Provider errors (`stopReason === "error"` / `errorMessage`) are persisted as `error` session messages and transition the session to `status: "error"`.
-2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/*` (`delegate`, `machines`, `sessions`, `burp`) verify engagement ownership; operator-level mutations require an operator/admin token.
+1. **Durable Extension Injection & Session Resume:** Every `omp` or `pi` session launches with `--mode rpc --session-dir <sessionDir> --no-extensions -e <riftor-extension.mjs>` (and appends `--continue` when resumed via `resumeSession`). User-global extensions never interfere, zero external npm dependencies are required in the bundle, and live sessions support dynamic model & thinking switching (`set_model` / `set_thinking_level`). While an agent retries an overloaded provider or summarizes a conversation that got too long, the session says so and Riftor waits. A provider error that ends the turn (`stopReason === "error"` / `errorMessage`) is persisted as an `error` session message and moves the session to `status: "error"`.
+2. **Per-Session Scoped Tokens:** Each spawned session receives an ephemeral `RIFTOR_SESSION_TOKEN` bound strictly to `(sessionId, engagementId, machineId)`. Internal callbacks to `/api/engagements/:id/*` and `/api/agent/*` (`delegate`, `machines`, `sessions`, `burp`, `browser`) verify engagement ownership; operator-level mutations require an operator/admin token.
 3. **Outbound WebSocket Node Relay (`/ws/node`) + Optional SSH Tunnel (`-R`):** Remote workers connect outbound via `riftor node join <url>` with the join token from `RIFTOR_NODE_TOKEN`/`--token-stdin` (sent in the WebSocket handshake `Authorization` header, never the URL; the legacy `?token=` form is still accepted for older daemons) (`NodeDaemon` ↔ `NodeHub`) over Tailscale or NAT — authenticating with SHA-256-hashed `node_tokens`, auto-downloading `riftor-extension.mjs`, verifying local binaries (`brokenTools`), and keeping local `omp`/`pi` RPC sessions alive across brief network drops. A connection can be dead for a while before anyone notices, so the node numbers every frame that matters and keeps it until the control plane has confirmed it (`ctrl.received`). After a reconnect it sends the rest again, and the control plane skips what it has already handled, also after a restart (`node_runs`). SSH `-R` reverse tunneling remains available for agentless hosts.
 
 ---
@@ -59,7 +62,7 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
 2. **Exploration Graph (`exploration_nodes`):** Tracks `goal`, `intent`, `fact`, `finding`, and `hint` nodes with status (`open`, `in_progress`, `completed`, `proven`, `blocked`), parent lineage, assigned session, and `anchor_asset_ids`.
 
 `EngagementOrchestrator` supports:
-- **Pipeline Scans (`quick`, `baseline`, `full`):** Spawns `recon`, chains `tester` on idle, and chains `analyst` to deduplicate findings and write reports — halting downstream phases and marking the goal/intent node `blocked` whenever an upstream phase ends with an error (`result.ok === false`).
+- **Pipeline Scans (`quick`, `baseline`, `full`):** `quick` runs `recon` only. `baseline` chains a `tester` when recon goes idle. `full` also chains an `analyst` that deduplicates findings and writes the report. An upstream phase that ends with an error (`result.ok === false`) halts the downstream phases and marks the goal/intent node `blocked`.
 - **Autonomous Goal Loop:** Spawns a `planner` session that inspects both graphs, creates `intent` nodes, and delegates parallel workers via `riftor_delegate` until `prove_goal`.
 
 ---
@@ -72,9 +75,10 @@ Riftor stores two complementary structures in SQLite (`packages/server/src/db/da
    - Exempts well-known OSINT infrastructure (`crt.sh`, `api.certspotter.com`, `api.shodan.io`, `web.archive.org`, `proxy.golang.org`, etc.), strips heredocs, skips non-network Riftor metadata CLIs (`riftor_scope`, `riftor_asset`, `riftor_exploration`, etc.), skips bare-token checks inside local file utilities (`cat`, `jq`, `awk`), and ignores shell variables (`$HOST`) and local filenames (e.g. `scope.md`, `assets.raw`, `live.tsv`).
 2. **Interactive Approval Bridge (`tool_call` -> `extension_ui_request`):**
    - When a `bash` command or `caido_*` sender hits an out-of-scope host, an unlisted host under `strict` scope, or matches dangerous command rules (`rm -rf`, `mkfs`/`dd`, `--flood`, `hping3`, high-rate `masscan`), the extension invokes `ctx.ui.confirm(...)`.
+   - Riftor's own network tools (`riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_burp`, `riftor_browser`) refuse out-of-scope and strict-unlisted hosts outright with a `BLOCKED` error. They ask only for private, loopback or metadata hosts that are not explicitly in scope, or while the scope can't be loaded (`scope_unavailable`).
    - `SessionManager` intercepts the RPC `extension_ui_request`, transitions the session to `blocked`, persists an `ApprovalRequest` (including parsed target `host`), and broadcasts `approval.created` over WebSocket. Resolving the approval supports **Allow Once**, **Allow Host for Engagement** (updating `scope.inScope`), or **Deny**.
 3. **Untrusted Output Nonce Framing:**
-   - Responses from `riftor_http`, `riftor_recon`, and `riftor_burp` are wrapped in `<<<RIFTOR_UNTRUSTED_<nonce> source="...">>> ... <<<END_RIFTOR_UNTRUSTED_<nonce>>>>` delimiters (with collision sanitization), instructing the model to treat target output strictly as data.
+   - Responses from `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_browser` and `riftor_burp`, and evidence that agents read back with `riftor_evidence` (`list`, `read`), are wrapped in `<<<RIFTOR_UNTRUSTED_<nonce> source="...">>> ... <<<END_RIFTOR_UNTRUSTED_<nonce>>>>` delimiters (with collision sanitization), instructing the model to treat target output strictly as data.
 4. **Tamper-Evident Evidence Chain:**
    - Every record inserted into `evidence` computes `sha256(JSON([prev_hash, id, engagementId, ..., createdAt]))` starting from `GENESIS`. `verifyEvidenceChain` recomputes every link to detect post-hoc edits.
 5. **Secret Isolation:**

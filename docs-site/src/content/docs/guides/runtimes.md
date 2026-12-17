@@ -31,15 +31,15 @@ Locally, Riftor starts the agent with:
 
 On a remote node the daemon does the same on that machine. Over SSH, Riftor stages the extension and launches through an SSH command.
 
-If the agent reports a provider error, Riftor stores it as an `error` message in the transcript and the session moves to `error` status.
+If the provider is overloaded for a moment, or the conversation gets too long for the model, the agent tries again or summarizes the conversation by itself. The session says so, and Riftor waits. If a provider error ends the turn, Riftor stores it as an `error` message in the transcript and the session moves to `error` status.
 
 ## The extension
 
-The extension is a single-file, zero-dependency bundle (`riftor-extension.mjs`). It registers the `riftor_*` tools the agent uses, adds role prompts, guards every `tool_call` against [scope and danger rules](/guides/scope-and-approvals/), and auto-ticks the methodology checklist from tool results.
+The extension is a single-file, zero-dependency bundle (`riftor-extension.mjs`). It registers the `riftor_*` tools the agent uses, adds role prompts, and guards every `tool_call` against [scope and danger rules](/guides/scope-and-approvals/). `riftor_recon`, `riftor_http` and `riftor_probe` tick their own methodology items, and only when they worked.
 
 [Agent tools](/reference/agent-tools/) lists them all, with their actions and parameters.
 
-Output from `riftor_http`, `riftor_recon` and `riftor_burp`, and evidence read back with `riftor_evidence`, is wrapped in untrusted nonce delimiters so the model treats target content as data, not instructions.
+Output from `riftor_http`, `riftor_recon`, `riftor_probe`, `riftor_browser` and `riftor_burp`, and evidence read back with `riftor_evidence`, is wrapped in untrusted nonce delimiters so the model treats target content as data, not instructions.
 
 ## Your own skills
 
