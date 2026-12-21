@@ -67,7 +67,7 @@ You normally edit these in **Settings** rather than by hand. `GET /api/secrets` 
 | --- | --- |
 | `RIFTOR_DATA_DIR` | Data directory. |
 | `RIFTOR_AUTH_TOKEN` | Operator token, instead of `config.json`. Also read by client commands. |
-| `RIFTOR_HOST`, `RIFTOR_PORT` | Bind host and port for `start`, and the target for client commands. Port defaults to `4777`. |
+| `RIFTOR_HOST`, `RIFTOR_PORT` | Bind host and port for `start`, and the target for client commands. Port defaults to `4777`; `RIFTOR_PORT=0` binds an ephemeral port for `start` only (client commands need the actual port). Invalid ports are rejected at startup. |
 | `RIFTOR_TAILSCALE` | `1` or `true` behaves like `--tailscale`. |
 | `RIFTOR_DB_PATH` | SQLite file path. Default `<data-dir>/riftor.db`. |
 | `RIFTOR_LOG_REQUESTS` | `1` or `true` [logs every HTTP request](/guides/monitoring/#log-every-request), like `--log-requests`. |

@@ -37,6 +37,15 @@ export function extractBearerToken(req: Request, _url?: URL): string | null {
 
 export { extractWsToken, tokensEqual } from "../security/tokenAuth.ts";
 
+/** Decodes a URL path segment, or returns null for malformed %-encoding. */
+function decodePathSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 function serveStaticFile(webDistPath: string, url: URL): Response {
   const { pathname, host } = url;
   // Subresource requests can start before the bootstrap removes a query token.
@@ -187,7 +196,9 @@ export function createHttpHandler(deps: RouteDeps) {
         return errJson("Forbidden: session tokens cannot access global /mcp", 403);
       }
       const engMatch = path.match(/^\/api\/engagements\/([^/]+)/);
-      if (engMatch && decodeURIComponent(engMatch[1]!) !== sessionCtx.engagementId) {
+      const engagementId = engMatch ? decodePathSegment(engMatch[1]!) : null;
+      if (engMatch && engagementId === null) return errJson("The address is not valid", 400);
+      if (engMatch && engagementId !== sessionCtx.engagementId) {
         return errJson("Forbidden: token scoped to another engagement", 403);
       }
       if (!engMatch && !path.startsWith("/api/agent/")) {
@@ -202,7 +213,9 @@ export function createHttpHandler(deps: RouteDeps) {
           return errJson("Forbidden: engagement-scoped token cannot access global /mcp", 403);
         }
         const engMatch = path.match(/^\/api\/engagements\/([^/]+)/);
-        if (engMatch && decodeURIComponent(engMatch[1]!) !== principal.engagementId) {
+        const engagementId = engMatch ? decodePathSegment(engMatch[1]!) : null;
+        if (engMatch && engagementId === null) return errJson("The address is not valid", 400);
+        if (engMatch && engagementId !== principal.engagementId) {
           return errJson("Forbidden: token restricted to another engagement", 403);
         }
       }

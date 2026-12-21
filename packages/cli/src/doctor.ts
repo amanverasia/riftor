@@ -1,8 +1,11 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { findTailscaleBinary, getTailscaleStatus, RiftorStores, resolveBundledAssetPaths } from "@riftor/server";
+import { flagStr, parsePort } from "./args.ts";
+import { envPort, normalizeBaseUrl } from "./client.ts";
 
 export type DoctorLevel = "pass" | "warn" | "fail";
 
@@ -334,6 +337,33 @@ export interface DoctorOptions {
   port: number;
   webDistPath?: string;
   dbPath?: string;
+}
+
+/**
+ * Resolves what doctor checks the same way `start` and client commands do:
+ * flags beat `RIFTOR_HOST`/`RIFTOR_PORT`/`RIFTOR_DATA_DIR`/`RIFTOR_DB_PATH`,
+ * which beat the defaults. Unlike `resolveClientTarget` this never reads the
+ * auth token, so a corrupt config is reported by the config check instead of
+ * aborting doctor.
+ */
+export function resolveDoctorTarget(
+  flags: Record<string, string | boolean>,
+  env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+): Required<Omit<DoctorOptions, "webDistPath">> {
+  const dataDir = resolve(flagStr(flags, "data-dir") || env.RIFTOR_DATA_DIR || join(home, ".riftor"));
+  const rawUrl = flagStr(flags, "url");
+  const parsedUrl = rawUrl ? new URL(normalizeBaseUrl(rawUrl)) : undefined;
+  const host = parsedUrl?.hostname ?? flagStr(flags, "host") ?? env.RIFTOR_HOST ?? "127.0.0.1";
+  const port = parsedUrl
+    ? parsedUrl.port
+      ? Number(parsedUrl.port)
+      : parsedUrl.protocol === "https:"
+        ? 443
+        : 80
+    : (parsePort(flags.port) ?? envPort(env.RIFTOR_PORT) ?? 4777);
+  const dbPath = resolve(env.RIFTOR_DB_PATH || join(dataDir, "riftor.db"));
+  return { dataDir, host, port, dbPath };
 }
 
 /** Resolves the built Web UI location the same way the server does. */

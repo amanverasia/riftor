@@ -197,6 +197,26 @@ export function resolveBundledAssetPaths(
   return { extensionBundlePath, webDistPath };
 }
 
+/**
+ * Validates the bind port before any config side effects. Port 0 (ephemeral)
+ * stays supported for `start`/embedding; client commands reject it because
+ * there is no fixed port to connect to.
+ */
+function resolvePort(override: number | undefined): number {
+  if (override !== undefined) {
+    if (!Number.isInteger(override) || override < 0 || override > 65535) {
+      throw new Error(`Invalid port "${override}": expected an integer between 0 and 65535`);
+    }
+    return override;
+  }
+  const raw = process.env.RIFTOR_PORT;
+  if (!raw) return 4777;
+  if (!/^\d+$/.test(raw) || Number(raw) > 65535) {
+    throw new Error(`Invalid RIFTOR_PORT "${raw}": expected an integer between 0 and 65535`);
+  }
+  return Number(raw);
+}
+
 export function loadConfig(
   overrides: Loose<Partial<{
     dataDir: string;
@@ -209,6 +229,7 @@ export function loadConfig(
     logRequests: boolean;
   }>> = {},
 ): RiftorConfig {
+  const port = resolvePort(overrides.port);
   const dataDir = resolve(overrides.dataDir || process.env.RIFTOR_DATA_DIR || join(homedir(), ".riftor"));
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
@@ -261,7 +282,7 @@ export function loadConfig(
     dataDir,
     dbPath: overrides.dbPath || process.env.RIFTOR_DB_PATH || join(dataDir, "riftor.db"),
     host: rawHost,
-    port: overrides.port ?? Number(process.env.RIFTOR_PORT || 4777),
+    port,
     bindMode,
     authToken: token,
     extensionBundlePath,

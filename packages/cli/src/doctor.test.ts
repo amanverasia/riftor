@@ -10,6 +10,7 @@ import {
   inspectDatabase,
   inspectPort,
   inspectWebDist,
+  resolveDoctorTarget,
   summarizeDoctor,
   type DoctorCheck,
 } from "./doctor.ts";
@@ -150,5 +151,34 @@ test("inspectPort tells a healthy control plane, a broken one and another progra
   });
   expect(await answer(() => new Response("busy", { status: 503 }))).toMatchObject({
     level: "warn", detail: expect.stringContaining("in use by another process"),
+  });
+});
+
+describe("resolveDoctorTarget", () => {
+  test("honours RIFTOR_PORT and RIFTOR_DB_PATH from the environment", () => {
+    const target = resolveDoctorTarget(
+      {},
+      { RIFTOR_PORT: "5000", RIFTOR_DB_PATH: join(dir, "custom.db"), RIFTOR_DATA_DIR: dir },
+      dir,
+    );
+    expect(target).toMatchObject({ dataDir: dir, host: "127.0.0.1", port: 5000, dbPath: join(dir, "custom.db") });
+  });
+
+  test("flags and --url beat the environment; defaults fill the rest", () => {
+    expect(resolveDoctorTarget({ port: "6000" }, { RIFTOR_PORT: "5000" }, dir).port).toBe(6000);
+    expect(resolveDoctorTarget({ url: "http://example.test:7000" }, { RIFTOR_PORT: "5000" }, dir)).toMatchObject({
+      host: "example.test",
+      port: 7000,
+    });
+    expect(resolveDoctorTarget({}, {}, dir)).toMatchObject({
+      dataDir: join(dir, ".riftor"),
+      host: "127.0.0.1",
+      port: 4777,
+      dbPath: join(dir, ".riftor", "riftor.db"),
+    });
+  });
+
+  test("rejects an invalid RIFTOR_PORT", () => {
+    expect(() => resolveDoctorTarget({}, { RIFTOR_PORT: "abc" }, dir)).toThrow(/Invalid RIFTOR_PORT "abc"/);
   });
 });

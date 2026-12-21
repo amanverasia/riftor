@@ -113,6 +113,16 @@ describe("compareVersions", () => {
     expect(compareVersions("1.7.1", "1.7.2")).toBe(-1);
     expect(compareVersions("1.8.0-rc.1", "1.8.0")).toBe(-1);
   });
+
+  test("compares prerelease identifiers per semver rules", () => {
+    expect(compareVersions("1.8.0-rc.10", "1.8.0-rc.2")).toBe(1);
+    expect(compareVersions("1.8.0-beta.11", "1.8.0-beta.2")).toBe(1);
+    expect(compareVersions("1.8.0-alpha-1", "1.8.0-alpha-2")).toBe(-1);
+    expect(compareVersions("1.8.0-alpha", "1.8.0-alpha.1")).toBe(-1);
+    expect(compareVersions("1.8.0-alpha.1", "1.8.0-alpha.beta")).toBe(-1);
+    expect(compareVersions("1.0.0+build", "1.0.0")).toBe(0);
+    expect(compareVersions("1.0.0-rc.1+build.5", "1.0.0-rc.1")).toBe(0);
+  });
 });
 
 describe("runStandaloneUpdate (installer)", () => {

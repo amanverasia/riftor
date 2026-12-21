@@ -99,12 +99,20 @@ export function detectStandaloneInstall(
   return null;
 }
 
-/** Numeric `major.minor.patch` comparison; a prerelease sorts before its release. */
+/**
+ * Semver comparison: numeric `major.minor.patch`, a prerelease sorts before
+ * its release, and prerelease identifiers compare per semver rules (numeric
+ * identifiers numerically and before alphanumeric ones; a shorter identifier
+ * list first when it is a prefix of the longer). Build metadata is ignored.
+ */
 export function compareVersions(a: string, b: string): number {
   const parse = (v: string) => {
-    const [core = "", pre] = v.replace(/^v/, "").split("-", 2);
+    const withoutBuild = v.replace(/^v/, "").split("+", 1)[0]!;
+    const dash = withoutBuild.indexOf("-");
+    const core = dash === -1 ? withoutBuild : withoutBuild.slice(0, dash);
+    const pre = dash === -1 ? null : withoutBuild.slice(dash + 1);
     const nums = core.split(".").map((n) => Number.parseInt(n, 10) || 0);
-    return { nums: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0], pre: pre ?? null };
+    return { nums: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0], pre };
   };
   const pa = parse(a);
   const pb = parse(b);
@@ -115,7 +123,22 @@ export function compareVersions(a: string, b: string): number {
   if (pa.pre === pb.pre) return 0;
   if (pa.pre === null) return 1;
   if (pb.pre === null) return -1;
-  return pa.pre < pb.pre ? -1 : 1;
+  const idsA = pa.pre.split(".");
+  const idsB = pb.pre.split(".");
+  for (let i = 0; i < Math.max(idsA.length, idsB.length); i++) {
+    const idA = idsA[i];
+    const idB = idsB[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+    const numA = /^\d+$/.test(idA) ? Number(idA) : null;
+    const numB = /^\d+$/.test(idB) ? Number(idB) : null;
+    if (numA !== null && numB !== null) return Math.sign(numA - numB);
+    if (numA !== null) return -1;
+    if (numB !== null) return 1;
+    return idA < idB ? -1 : 1;
+  }
+  return 0;
 }
 
 function normalizeTag(version: string): string {

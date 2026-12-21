@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   type AccessTokenRecord,
@@ -36,8 +35,8 @@ import {
   parseScopeMode,
 } from "./args.ts";
 import { BROWSER_USAGE, runBrowserCommand } from "./browser.ts";
-import { apiRequest, fetchTranscript, normalizeBaseUrl, resolveClientTarget, type ClientTarget } from "./client.ts";
-import { formatDoctorReport, runDoctor, summarizeDoctor } from "./doctor.ts";
+import { apiRequest, fetchTranscript, resolveClientTarget, type ClientTarget } from "./client.ts";
+import { formatDoctorReport, resolveDoctorTarget, runDoctor, summarizeDoctor } from "./doctor.ts";
 import {
   formatApprovalLine,
   formatEngagementLine,
@@ -547,11 +546,14 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
 async function cmdApprovals(args: string[], flags: Record<string, string | boolean>) {
   const sub = args[0];
   const isResolve = sub === "approve" || sub === "deny";
-  assertKnownFlags(
-    flags,
-    isResolve ? CONN_FLAGS : [...CONN_FLAGS, "json"],
-    "riftor approvals [approve <id> | deny <id>] [--json]",
-  );
+  const usage = "riftor approvals [list | approve <id> | deny <id>] [--json]";
+  if (sub !== undefined && sub !== "list" && !isResolve) {
+    throw new Error(`Unknown approvals subcommand: ${sub}\nUsage: ${usage}`);
+  }
+  if (isResolve ? args.length > 2 : args.length > 1) {
+    throw new Error(`Usage: ${usage}`);
+  }
+  assertKnownFlags(flags, isResolve ? CONN_FLAGS : [...CONN_FLAGS, "json"], usage);
   const conn = resolveClientConn(flags);
   if (isResolve) {
     const id = args[1];
@@ -657,20 +659,9 @@ async function cmdSessions(args: string[], flags: Record<string, string | boolea
 }
 
 async function cmdDoctor(flags: Record<string, string | boolean>) {
-  assertKnownFlags(flags, [...CONN_FLAGS, "json"], "riftor doctor [--json]");
-  const dataDir = resolve(flagStr(flags, "data-dir") || process.env.RIFTOR_DATA_DIR || join(homedir(), ".riftor"));
-  const rawUrl = flagStr(flags, "url");
-  const parsedUrl = rawUrl ? new URL(normalizeBaseUrl(rawUrl)) : undefined;
-  const host = parsedUrl?.hostname ?? flagStr(flags, "host") ?? process.env.RIFTOR_HOST ?? "127.0.0.1";
-  const port = parsedUrl
-    ? parsedUrl.port
-      ? Number(parsedUrl.port)
-      : parsedUrl.protocol === "https:"
-        ? 443
-        : 80
-    : (parsePort(flags.port) ?? 4777);
-
-  const checks = await runDoctor({ dataDir, host, port });
+  // Doctor checks local state, so --token/--timeout have no meaning here.
+  assertKnownFlags(flags, ["url", "data-dir", "port", "host", "json"], "riftor doctor [--json]");
+  const checks = await runDoctor(resolveDoctorTarget(flags));
   const summary = summarizeDoctor(checks);
   if (wantsJson(flags)) {
     printJson({ checks, summary });

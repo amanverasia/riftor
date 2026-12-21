@@ -170,7 +170,7 @@ function emitOutput(log: (line: string) => void, result: CommandResult): void {
 
 /**
  * Updates a Riftor source checkout:
- * verify repo/branch/upstream -> fast-forward -> `bun install` -> `bun run build`.
+ * verify repo/branch/upstream -> fast-forward -> `bun install --frozen-lockfile` -> `bun run build`.
  *
  * The working tree must have no uncommitted tracked changes, and the branch must
  * be fast-forwardable from its upstream. Nothing here touches a standalone
@@ -335,8 +335,11 @@ async function updateCheckout(
     log("Retrying the incomplete update…");
   }
 
-  log("Installing dependencies (bun install)…");
-  emitOutput(log, await requireSuccess(deps, ["bun", "install"], root, "bun install"));
+  log("Installing dependencies (bun install --frozen-lockfile)…");
+  emitOutput(
+    log,
+    await requireSuccess(deps, ["bun", "install", "--frozen-lockfile"], root, "bun install --frozen-lockfile"),
+  );
   if (!options.skipBuild) {
     log("Rebuilding the extension bundle, server and Web UI…");
     emitOutput(log, await requireSuccess(deps, ["bun", "run", "build"], root, "bun run build"));

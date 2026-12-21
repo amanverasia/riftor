@@ -173,6 +173,13 @@ test("riftor approvals lists what is waiting and records the decision", async ()
   expect(srv.stores.getApproval(allowed.id)!.status).toBe("approved");
   expect(srv.stores.getApproval(refused.id)!.status).toBe("denied");
   expect(await riftor(["approvals", "approve", refused.id])).toMatchObject({ code: 1, err: expect.stringContaining("already resolved") });
+  // A typo'd subcommand must fail loudly, not silently list with exit 0.
+  expect(await riftor(["approvals", "approvee", allowed.id])).toMatchObject({
+    code: 1,
+    err: expect.stringContaining("Unknown approvals subcommand: approvee"),
+  });
+  expect(await riftor(["approvals", "approve", allowed.id, "extra"])).toMatchObject({ code: 1 });
+  expect(await riftor(["approvals", "list", "extra"])).toMatchObject({ code: 1 });
 });
 
 test("text from a target can't control the terminal or hide a part of an approval", async () => {
