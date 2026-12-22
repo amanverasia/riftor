@@ -6,6 +6,23 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### Mission Control
+
+- Returning to a backgrounded Mission Control tab now reconnects the live
+  connection even if it dropped and automatic retries ran out while the tab
+  was hidden. Before, the disconnected banner stayed until you clicked
+  reconnect.
+
+### Documentation
+
+- Install docs corrected: source checkouts upgrade with
+  `bun run riftor update` (a bare `riftor` would update a standalone install
+  instead), the Node/Bun installer steps now clone the repository first, and
+  Linux arm64 users are pointed at a package-manager Chromium or
+  `RIFTOR_BROWSER_PATH` instead of a managed-Chromium retry that can never
+  succeed. The shell installer's Chromium failure note says the same on
+  Linux arm64.
+
 ## [1.14.0](https://github.com/amanverasia/riftor/releases/tag/v1.14.0) — 2026-12-17
 
 ### Terminal dashboard
