@@ -162,6 +162,16 @@ function post(path: string, body: unknown, headers: Record<string, string> = {})
   });
 }
 
+/** A POST whose body arrives as a stream, so it carries no content-length (chunked). */
+function postStream(path: string, body: ReadableStream<Uint8Array>): Request {
+  return new Request(`https://telemetry.riftor.dev${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+    duplex: "half",
+  } as RequestInit);
+}
+
 function getStats(token?: string): Request {
   return new Request("https://telemetry.riftor.dev/v1/stats", {
     headers: token ? { authorization: `Bearer ${token}` } : {},
@@ -342,6 +352,47 @@ describe("telemetry ingest worker", () => {
     ).toBe(400);
     expect(db.query("SELECT COUNT(*) AS n FROM installs_live").get()).toEqual({ n: 0 });
     expect(db.query("SELECT COUNT(*) AS n FROM rollup_receipts").get()).toEqual({ n: 0 });
+  });
+
+  test("body limit counts streamed bytes, so chunked and multi-byte bodies cannot bypass it", async () => {
+    const { env, db } = makeEnv();
+    // Chunked: no content-length to check up front, and the stream never ends on
+    // its own. The Worker must abort with 413 once the cap is exceeded instead
+    // of buffering the whole body.
+    let pulled = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(8 * 1024).fill(0x78));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const chunked = postStream("/v1/heartbeat", endless);
+    expect(chunked.headers.get("content-length")).toBeNull();
+    expect((await handle(chunked, env, atNow)).status).toBe(413);
+    expect(cancelled).toBe(true);
+    // 32 KiB cap / 8 KiB chunks: a handful of pulls, not an unbounded read.
+    expect(pulled).toBeLessThanOrEqual(6);
+
+    // Multi-byte: under 32k characters but over 32 KiB of UTF-8 bytes.
+    const encode = (text: string) => new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    });
+    const overBytes = `{"x":"${"é".repeat(17_000)}"}`;
+    expect(overBytes.length).toBeLessThan(32 * 1024);
+    expect(new TextEncoder().encode(overBytes).byteLength).toBeGreaterThan(32 * 1024);
+    expect((await handle(postStream("/v1/heartbeat", encode(overBytes)), env, atNow)).status).toBe(413);
+    // The same shape under the byte cap is read and then rejected as a payload, not as too large.
+    const underBytes = `{"x":"${"é".repeat(11_000)}"}`;
+    expect((await handle(postStream("/v1/heartbeat", encode(underBytes)), env, atNow)).status).toBe(400);
+
+    expect(db.query("SELECT COUNT(*) AS n FROM installs_live").get()).toEqual({ n: 0 });
   });
 
   test("rollups are summed across installs, never double-counted, and only for finished recent days", async () => {
