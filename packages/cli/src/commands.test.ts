@@ -179,6 +179,11 @@ test("riftor approvals lists what is waiting and records the decision", async ()
     err: expect.stringContaining("Unknown approvals subcommand: approvee"),
   });
   expect(await riftor(["approvals", "approve", allowed.id, "extra"])).toMatchObject({ code: 1 });
+  // --json is list-only; help and usage must not imply it works when resolving.
+  expect(await riftor(["approvals", "approve", allowed.id, "--json"])).toMatchObject({
+    code: 1,
+    err: expect.stringContaining("Usage: riftor approvals approve|deny <id>"),
+  });
   expect(await riftor(["approvals", "list", "extra"])).toMatchObject({ code: 1 });
 });
 
