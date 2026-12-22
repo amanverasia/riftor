@@ -96,6 +96,18 @@ describe("detectStandaloneInstall", () => {
     }
   });
 
+  test("recognises a marked install dir even without the legacy payload trio", () => {
+    const installDir = join(dir, "share", "riftor");
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(join(installDir, "riftor"), "");
+    writeFileSync(join(installDir, ".riftor-install"), "marker\n");
+    expect(detectStandaloneInstall(join(installDir, "riftor"))).toEqual({
+      kind: "installer",
+      binary: join(installDir, "riftor"),
+      installDir,
+    });
+  });
+
   test("returns null when running from source under bun or a bare binary", () => {
     expect(detectStandaloneInstall("/usr/local/bin/bun", { realpath: (p) => p, exists: () => true })).toBeNull();
     const bare = join(dir, "bin");
@@ -237,6 +249,65 @@ describe("runStandaloneUpdate (installer)", () => {
     const deps = fakeDeps(new Map(), "v1.1.0", calls);
     await expect(runStandaloneUpdate(installer("1.0.0"), { currentVersion: "1.0.0" }, deps)).rejects.toThrow("SHA256SUMS.txt (HTTP 404)");
     expect(calls).toHaveLength(2);
+  });
+
+  test("writes the install marker and preserves unknown extra files (#327)", async () => {
+    const install = installer("1.0.0"); // Legacy trio, no marker yet.
+    writeFileSync(join(install.installDir, "keep.txt"), "mine\n");
+    mkdirSync(join(install.installDir, "notes"), { recursive: true });
+    writeFileSync(join(install.installDir, "notes", "todo.txt"), "later\n");
+    writeFileSync(join(install.installDir, "web-dist", "extra.txt"), "custom\n");
+    const result = await runStandaloneUpdate(
+      install,
+      { currentVersion: "1.0.0" },
+      fakeDeps(makeRelease("1.1.0"), "v1.1.0", []),
+    );
+    expect(result.updated).toBe(true);
+    expect(existsSync(join(install.installDir, ".riftor-install"))).toBe(true);
+    expect(readFileSync(join(install.installDir, "keep.txt"), "utf8")).toBe("mine\n");
+    expect(readFileSync(join(install.installDir, "notes", "todo.txt"), "utf8")).toBe("later\n");
+    expect(readFileSync(join(install.installDir, "web-dist", "extra.txt"), "utf8")).toBe("custom\n");
+    expect(readFileSync(join(install.installDir, "web-dist", "index.html"), "utf8")).toContain("1.1.0");
+    expect(existsSync(`${install.installDir}.lock`)).toBe(false);
+  });
+
+  test("refuses a shared directory and an unmarked non-empty directory (#327)", async () => {
+    // A legacy trio extracted into ~/.local/bin must not be swapped wholesale.
+    const sharedDir = join(dir, ".local", "bin");
+    writeBundle(sharedDir, "1.0.0");
+    writeFileSync(join(sharedDir, "other-tool"), "not riftor\n");
+    await expect(
+      runStandaloneUpdate(
+        { kind: "installer", binary: join(sharedDir, "riftor"), installDir: sharedDir },
+        { currentVersion: "1.0.0" },
+        fakeDeps(makeRelease("1.1.0"), "v1.1.0", [], { env: { HOME: dir } }),
+      ),
+    ).rejects.toThrow("shared directory");
+    expect(readFileSync(join(sharedDir, "other-tool"), "utf8")).toBe("not riftor\n");
+    expect(readFileSync(join(sharedDir, "riftor-extension.mjs"), "utf8")).toContain("1.0.0");
+
+    const unmarkedDir = join(dir, "documents");
+    mkdirSync(unmarkedDir, { recursive: true });
+    writeFileSync(join(unmarkedDir, "taxes.txt"), "important\n");
+    await expect(
+      runStandaloneUpdate(
+        { kind: "installer", binary: join(unmarkedDir, "riftor"), installDir: unmarkedDir },
+        { currentVersion: "1.0.0" },
+        fakeDeps(makeRelease("1.1.0"), "v1.1.0", []),
+      ),
+    ).rejects.toThrow("no .riftor-install marker");
+    expect(readFileSync(join(unmarkedDir, "taxes.txt"), "utf8")).toBe("important\n");
+  });
+
+  test("refuses to update while another install holds the lock (#327)", async () => {
+    const install = installer("1.0.0");
+    mkdirSync(`${install.installDir}.lock`, { recursive: true });
+    await expect(
+      runStandaloneUpdate(install, { currentVersion: "1.0.0" }, fakeDeps(makeRelease("1.1.0"), "v1.1.0", [])),
+    ).rejects.toThrow("in progress");
+    expect(readFileSync(join(install.installDir, "riftor-extension.mjs"), "utf8")).toContain("1.0.0");
+    // The other process's lock is left alone.
+    expect(existsSync(`${install.installDir}.lock`)).toBe(true);
   });
 
   test("honours RIFTOR_VERSION and RIFTOR_RELEASE_BASE_URL like install.sh", async () => {
