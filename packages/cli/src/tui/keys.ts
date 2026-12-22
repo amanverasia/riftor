@@ -50,12 +50,26 @@ function withModifiers(key: Key, param: string | undefined): Key {
   return key;
 }
 
+/** Where a paste-end marker split across reads could start in `data`, or its end. */
+function splitMarkerStart(data: string, from: number): number {
+  for (let k = Math.max(from, data.length - PASTE_END.length + 1); k < data.length; k++) {
+    if (PASTE_END.startsWith(data.slice(k))) return k;
+  }
+  return data.length;
+}
+
 /** Turns what the terminal sends in raw mode into key presses. */
 export class KeyParser {
   /** The start of an escape sequence whose end hasn't arrived yet. */
   private pending = "";
   /** Text pasted so far, while a bracketed paste is open. */
   private paste: string | null = null;
+  /**
+   * A paste was flushed before its end marker arrived. Everything up to the end marker is
+   * still paste, however late it comes, so it is dropped rather than parsed as key presses:
+   * pasted text must never answer an approval or stop a session.
+   */
+  private discarding = false;
 
   feed(chunk: string): Key[] {
     const data = this.pending + chunk;
@@ -63,17 +77,22 @@ export class KeyParser {
     const keys: Key[] = [];
     let i = 0;
     while (i < data.length) {
+      if (this.discarding) {
+        const end = data.indexOf(PASTE_END, i);
+        if (end < 0) {
+          // Keep a possible start of the end marker, split across reads; drop the rest.
+          this.pending = data.slice(splitMarkerStart(data, i));
+          return keys;
+        }
+        this.discarding = false;
+        i = end + PASTE_END.length;
+        continue;
+      }
       if (this.paste !== null) {
         const end = data.indexOf(PASTE_END, i);
         if (end < 0) {
           // The end marker may be split across reads: keep a possible start of it.
-          let keep = data.length;
-          for (let k = Math.max(i, data.length - PASTE_END.length + 1); k < data.length; k++) {
-            if (PASTE_END.startsWith(data.slice(k))) {
-              keep = k;
-              break;
-            }
-          }
+          const keep = splitMarkerStart(data, i);
           this.paste += data.slice(i, keep);
           this.pending = data.slice(keep);
           return keys;
@@ -113,15 +132,29 @@ export class KeyParser {
 
   /** Whether the input ends in a sequence that may still be completed. */
   get waiting(): boolean {
-    return this.pending !== "" || this.paste !== null;
+    return this.pending !== "" || this.paste !== null || this.discarding;
   }
 
-  /** A lone Escape arrives without anything after it. Call when no more input follows soon. */
+  /** Whether a bracketed paste is open. It waits far longer than an escape sequence. */
+  get pasting(): boolean {
+    return this.paste !== null;
+  }
+
+  /**
+   * A lone Escape arrives without anything after it. Call when no more input follows soon.
+   * An open paste flushed this way is delivered as paste, and the rest of it — up to its end
+   * marker, whenever that arrives — is discarded, never parsed as key presses.
+   */
   flush(): Key[] {
+    if (this.discarding) return [];
     if (this.paste !== null) {
-      const text = this.paste + this.pending;
+      // A pending fragment that could start the end marker stays pending, so the marker is
+      // still recognised when its remainder arrives; anything else is pasted text.
+      const markerFragment = this.pending !== "" && PASTE_END.startsWith(this.pending);
+      const text = markerFragment ? this.paste : this.paste + this.pending;
+      if (!markerFragment) this.pending = "";
       this.paste = null;
-      this.pending = "";
+      this.discarding = true;
       return [{ name: "paste", text }];
     }
     const pending = this.pending;
