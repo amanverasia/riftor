@@ -6,6 +6,13 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### Fixes
+
+- `riftor attach` no longer loses output or approvals emitted while the transcript is
+  loading, surfaces approvals already pending for the session, survives malformed live
+  frames, and reports and reconnects after a dropped connection instead of silently
+  going quiet.
+
 ## [1.14.0](https://github.com/amanverasia/riftor/releases/tag/v1.14.0) — 2026-12-17
 
 ### Terminal dashboard
