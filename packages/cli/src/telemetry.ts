@@ -11,7 +11,7 @@ import {
   telemetrySettingsPath,
   updateTelemetrySettings,
 } from "@riftor/server";
-import { assertKnownFlags, parseDataDir } from "./args.ts";
+import { assertKnownFlags, flagBool, parseDataDir } from "./args.ts";
 
 export const TELEMETRY_USAGE = "riftor telemetry [status | on | off | preview] [--data-dir <dir>] [--json]";
 
@@ -132,7 +132,7 @@ export async function runTelemetryCommand(
       now: now(),
       readOnly: true,
     });
-    if (flags.json) {
+    if (flagBool(flags, "json")) {
       log(JSON.stringify({ status, settingsPath }, null, 2));
     } else {
       log(formatTelemetryStatus(status, settingsPath));
@@ -150,7 +150,7 @@ export async function runTelemetryCommand(
       now: now(),
       readOnly: true,
     });
-    if (flags.json) {
+    if (flagBool(flags, "json")) {
       log(JSON.stringify({ status, settingsPath }, null, 2));
     } else {
       const header = sub === "on" ? "Telemetry turned on." : "Telemetry turned off.";
@@ -168,7 +168,7 @@ export async function runTelemetryCommand(
         : Promise.reject(new Error("Remote telemetry preview requires fetchPreview")))
     : buildLocalTelemetryPreview({ dataDir, env, release: deps.release, now });
 
-  if (flags.json) {
+  if (flagBool(flags, "json")) {
     log(JSON.stringify(preview, null, 2));
   } else {
     log(formatTelemetryPreview(preview));
