@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { flagBool, flagStr } from "./args.ts";
 import type { BrowserInstallProgress } from "@riftor/contracts";
 import {
   defaultSharedBrowserRuntimeDir,
@@ -43,7 +44,7 @@ export function renderProgressBar(percent: number, detail = ""): string {
 }
 
 function resolveRuntimeDir(flags: Record<string, string | boolean>, env: Record<string, string | undefined>): string {
-  const dir = typeof flags.dir === "string" ? flags.dir : undefined;
+  const dir = flagStr(flags, "dir");
   return resolve(dir || defaultSharedBrowserRuntimeDir(env));
 }
 
@@ -63,7 +64,7 @@ export async function runBrowserCommand(
   if (sub === "status") {
     assertKnownFlags(flags, ["json", "dir"], "riftor browser status [--json] [--dir <path>]");
     const rt = deps.discover(runtimeDir);
-    if (flags.json) {
+    if (flagBool(flags, "json")) {
       deps.out(JSON.stringify({ runtimeDir, ...rt }, null, 2));
       return 0;
     }
@@ -83,7 +84,7 @@ export async function runBrowserCommand(
   if (sub === "install") {
     assertKnownFlags(flags, ["force", "dir"], "riftor browser install [--force] [--dir <path>]");
     const existing = deps.discover(runtimeDir);
-    if (existing.found && !flags.force) {
+    if (existing.found && !flagBool(flags, "force")) {
       deps.out(`Browser runtime already available: ${describeRuntime(existing)}`);
       deps.out("  Use --force to download a managed Chromium anyway.");
       return 0;
