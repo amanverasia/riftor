@@ -69,3 +69,8 @@ Page content that comes back to the agent is wrapped in untrusted nonce delimite
 Profile names are lowercase letters, digits, `.`, `_` and `-`, up to 64 characters, starting with a letter or digit. They are stored per engagement under `<dataDir>/browser-profiles`. Treat them as secrets, since they hold live session cookies.
 
 A typical flow: open the Browser view, log in by hand, save the profile, then tell the agent to `use_profile` that name.
+
+Profiles are only ever sent to the machine and engagement the control plane
+requested them for. A remote node cannot reassign its browser context to
+another engagement or session: the control plane pins that identity itself and
+refuses context ids that are malformed or already owned by another engagement.

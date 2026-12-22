@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type {
   ApprovalRequest,
   BrowserContextSummary,
@@ -55,6 +55,25 @@ const VALID_INPUT_TYPES = new Set([
   "forward",
   "reload",
 ]);
+
+/**
+ * Context IDs come back from remote nodes, so they are untrusted input: only a
+ * plain identifier is accepted, never a path fragment. The local manager mints
+ * `bctx_<hex>`; the allowlist stays a little wider for other daemon builds.
+ */
+const CONTEXT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+/** Identity the control plane already knows; a node may not rewrite any of it. */
+interface PinnedContextIdentity {
+  engagementId: string;
+  machineId: string;
+  kind: BrowserContextSummary["kind"];
+  sessionId?: string | undefined;
+  /** Set for updates to a known context: the node must answer for that context. */
+  contextId?: string | undefined;
+  label?: string | undefined;
+  profileName?: string | undefined;
+}
 
 function stripViewerStatusFields(status: BrowserRuntimeStatus): BrowserRuntimeStatus {
   const { executablePath: _ignored, ...rest } = status;
@@ -150,7 +169,67 @@ export class BrowserHub {
     }
   }
 
+  /**
+   * Normalize a context summary returned by a machine RPC. The node controls the
+   * payload, so identity fields are pinned from the request (or the known
+   * context being updated), `contextId` must pass a strict allowlist, and a
+   * contextId already owned by another engagement/machine/session is rejected
+   * instead of silently reassigning that context. Anything else fails closed.
+   */
+  private normalizeReturnedContext(
+    raw: BrowserContextSummary | undefined,
+    pinned: PinnedContextIdentity,
+  ): BrowserContextSummary {
+    if (!raw || typeof raw !== "object" || typeof raw.contextId !== "string" || !CONTEXT_ID_PATTERN.test(raw.contextId)) {
+      throw new BrowserHttpError(502, "Browser node returned an invalid context id");
+    }
+    if (pinned.contextId !== undefined && raw.contextId !== pinned.contextId) {
+      throw new BrowserHttpError(502, "Browser node answered for a different context than requested");
+    }
+    const existing = this.contexts.get(raw.contextId);
+    if (
+      existing &&
+      (existing.engagementId !== pinned.engagementId ||
+        existing.machineId !== pinned.machineId ||
+        existing.kind !== pinned.kind ||
+        (existing.sessionId ?? undefined) !== (pinned.sessionId ?? undefined))
+    ) {
+      throw new BrowserHttpError(502, "Browser node returned a context id owned by another engagement, machine or session");
+    }
+    if (pinned.sessionId) {
+      const mapped = this.sessionContextIds.get(pinned.sessionId);
+      if (mapped && mapped !== raw.contextId && this.contexts.has(mapped)) {
+        throw new BrowserHttpError(502, "Browser node returned a second context for a session that already has one");
+      }
+    }
+    const summary: BrowserContextSummary = {
+      ...raw,
+      contextId: raw.contextId,
+      engagementId: pinned.engagementId,
+      machineId: pinned.machineId,
+      kind: pinned.kind,
+      ...(pinned.label !== undefined ? { label: pinned.label } : {}),
+      ...(pinned.profileName !== undefined ? { profileName: pinned.profileName } : {}),
+    };
+    if (pinned.sessionId) summary.sessionId = pinned.sessionId;
+    else delete summary.sessionId;
+    if (pinned.profileName === undefined) delete summary.profileName;
+    return summary;
+  }
+
   private upsertContextSummary(summary: BrowserContextSummary): void {
+    // Last line of defence for locally-originated updates: never let a summary
+    // reassign a contextId to a different engagement/machine/session.
+    const existing = this.contexts.get(summary.contextId);
+    if (
+      existing &&
+      (existing.engagementId !== summary.engagementId ||
+        existing.machineId !== summary.machineId ||
+        existing.kind !== summary.kind ||
+        (existing.sessionId ?? undefined) !== (summary.sessionId ?? undefined))
+    ) {
+      return;
+    }
     const cachedFrame = this.frames.has(summary.contextId);
     const merged: BrowserContextSummary = {
       ...summary,
@@ -358,17 +437,24 @@ export class BrowserHub {
       }
     }
 
+    const label = input.label?.trim() || (profileName ? `Interactive (${profileName})` : "Interactive Browser");
     const res = await this.dispatchMachineRpc<{ context: BrowserContextSummary }>(machineId, "openContext", {
       engagementId: eng.id,
       scope: eng.scope,
       kind: "interactive",
-      label: input.label?.trim() || (profileName ? `Interactive (${profileName})` : "Interactive Browser"),
+      label,
       profileName,
       storageState,
       initialUrl: input.url?.trim() || undefined,
     });
 
-    const summary: BrowserContextSummary = { ...res.context, machineId };
+    const summary = this.normalizeReturnedContext(res.context, {
+      engagementId: eng.id,
+      machineId,
+      kind: "interactive",
+      label,
+      profileName,
+    });
     this.upsertContextSummary(summary);
     return summary;
   }
@@ -409,7 +495,15 @@ export class BrowserHub {
       contextId: ctx.contextId,
       event,
     });
-    const updated: BrowserContextSummary = { ...res.context, machineId: ctx.machineId };
+    const updated = this.normalizeReturnedContext(res.context, {
+      engagementId: ctx.engagementId,
+      machineId: ctx.machineId,
+      kind: ctx.kind,
+      sessionId: ctx.sessionId,
+      contextId: ctx.contextId,
+      label: ctx.label,
+      profileName: ctx.profileName,
+    });
     this.upsertContextSummary(updated);
     return updated;
   }
@@ -463,7 +557,15 @@ export class BrowserHub {
       state,
       profileName: safeName,
     });
-    const updated: BrowserContextSummary = { ...res.context, machineId: ctx.machineId };
+    const updated = this.normalizeReturnedContext(res.context, {
+      engagementId: ctx.engagementId,
+      machineId: ctx.machineId,
+      kind: ctx.kind,
+      sessionId: ctx.sessionId,
+      contextId: ctx.contextId,
+      label: ctx.label,
+      profileName: safeName,
+    });
     this.upsertContextSummary(updated);
     return updated;
   }
@@ -520,15 +622,19 @@ export class BrowserHub {
     checkFinding();
     const bytes = Buffer.from(shot.base64, "base64");
     const ext = format === "png" ? "png" : "jpg";
-    const filename = `browser-${ctx.contextId}-${Date.now()}-${randomUUID().slice(0, 6)}.${ext}`;
-    const evidenceDir = join(this.config.dataDir, "evidence", input.engagementId);
+    // Server-generated filename only: no node-supplied id reaches the path.
+    const filename = `browser-${Date.now()}-${randomUUID()}.${ext}`;
+    const evidenceDir = resolve(join(this.config.dataDir, "evidence", input.engagementId));
     mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
     try {
       chmodSync(evidenceDir, 0o700);
     } catch {
       // ignore
     }
-    const fullPath = join(evidenceDir, filename);
+    const fullPath = resolve(join(evidenceDir, filename));
+    if (!fullPath.startsWith(evidenceDir + sep)) {
+      throw new BrowserHttpError(500, "Screenshot path escapes the evidence directory");
+    }
     writeFileSync(fullPath, bytes, { mode: 0o600 });
     try {
       chmodSync(fullPath, 0o600);
@@ -630,6 +736,15 @@ export class BrowserHub {
     const existingId = this.sessionContextIds.get(sessionCtx.sessionId);
     if (existingId && this.contexts.has(existingId)) {
       const ctx = this.contexts.get(existingId)!;
+      if (
+        ctx.engagementId !== sessionCtx.engagementId ||
+        ctx.machineId !== sessionCtx.machineId ||
+        ctx.kind !== "session" ||
+        ctx.sessionId !== sessionCtx.sessionId
+      ) {
+        this.sessionContextIds.delete(sessionCtx.sessionId);
+        throw new BrowserHttpError(502, "Stored browser context identity does not match this session");
+      }
       return { ok: true, context: ctx };
     }
 
@@ -683,7 +798,14 @@ export class BrowserHub {
           initialUrl: opts.initialUrl,
         },
       );
-      const summary: BrowserContextSummary = { ...res.context, machineId: sessionCtx.machineId };
+      const summary = this.normalizeReturnedContext(res.context, {
+        engagementId: sessionCtx.engagementId,
+        machineId: sessionCtx.machineId,
+        kind: "session",
+        sessionId: sessionCtx.sessionId,
+        label,
+        profileName,
+      });
       this.upsertContextSummary(summary);
       return { ok: true, context: summary };
     } catch (err) {
@@ -766,7 +888,15 @@ export class BrowserHub {
         "navigate",
         { contextId: ensured.context.contextId, url: targetUrl },
       );
-      const context: BrowserContextSummary = { ...res.context, machineId: sessionCtx.machineId };
+      const context = this.normalizeReturnedContext(res.context, {
+        engagementId: ensured.context.engagementId,
+        machineId: ensured.context.machineId,
+        kind: ensured.context.kind,
+        sessionId: ensured.context.sessionId,
+        contextId: ensured.context.contextId,
+        label: ensured.context.label,
+        profileName: ensured.context.profileName,
+      });
       this.upsertContextSummary(context);
       const snapshot = await this.dispatchMachineRpc<{ snapshot: BrowserSnapshotResult }>(
         sessionCtx.machineId,
@@ -816,7 +946,15 @@ export class BrowserHub {
         "click",
         { contextId, selector: body.selector, x: body.x, y: body.y },
       );
-      const context: BrowserContextSummary = { ...res.context, machineId: sessionCtx.machineId };
+      const context = this.normalizeReturnedContext(res.context, {
+        engagementId: ensured.context.engagementId,
+        machineId: ensured.context.machineId,
+        kind: ensured.context.kind,
+        sessionId: ensured.context.sessionId,
+        contextId: ensured.context.contextId,
+        label: ensured.context.label,
+        profileName: ensured.context.profileName,
+      });
       this.upsertContextSummary(context);
       const snap = await this.dispatchMachineRpc<{ snapshot: BrowserSnapshotResult }>(
         sessionCtx.machineId,
@@ -839,7 +977,15 @@ export class BrowserHub {
           submit: Boolean(body.submit),
         },
       );
-      const context: BrowserContextSummary = { ...res.context, machineId: sessionCtx.machineId };
+      const context = this.normalizeReturnedContext(res.context, {
+        engagementId: ensured.context.engagementId,
+        machineId: ensured.context.machineId,
+        kind: ensured.context.kind,
+        sessionId: ensured.context.sessionId,
+        contextId: ensured.context.contextId,
+        label: ensured.context.label,
+        profileName: ensured.context.profileName,
+      });
       this.upsertContextSummary(context);
       const snap = await this.dispatchMachineRpc<{ snapshot: BrowserSnapshotResult }>(
         sessionCtx.machineId,
