@@ -27,6 +27,7 @@ import {
 } from "@riftor/server";
 import {
   assertKnownFlags,
+  flagBool,
   flagStr,
   parseCliArgs,
   parseExpiresHours,
@@ -76,7 +77,7 @@ function printJson(value: unknown): void {
 }
 
 function wantsJson(flags: Record<string, string | boolean>): boolean {
-  return Boolean(flags.json);
+  return flagBool(flags, "json");
 }
 
 function printHelp() {
@@ -138,7 +139,7 @@ async function autoUpdateBeforeStart(
 ): Promise<string | null> {
   const relaunched = process.env[UPDATE_RELAUNCH_ENV] === "1";
   delete process.env[UPDATE_RELAUNCH_ENV];
-  if (flags["no-auto-update"] || autoUpdateDisabledByEnv()) return null;
+  if (flagBool(flags, "no-auto-update") || autoUpdateDisabledByEnv()) return null;
   const root = findSourceRoot(import.meta.dir);
   if (!root || relaunched) return root;
 
@@ -232,9 +233,9 @@ async function cmdStart(flags: Record<string, string | boolean>) {
   const port = parsePort(flags.port);
   const host = flagStr(flags, "host");
   const dataDir = flagStr(flags, "data-dir");
-  const noOpen = Boolean(flags["no-open"]);
-  const tailscale = Boolean(flags.tailscale);
-  const serve = Boolean(flags.serve);
+  const noOpen = flagBool(flags, "no-open");
+  const tailscale = flagBool(flags, "tailscale");
+  const serve = flagBool(flags, "serve");
 
   const updateRoot = await autoUpdateBeforeStart(flags);
 
@@ -259,7 +260,7 @@ async function cmdStart(flags: Record<string, string | boolean>) {
     host,
     dataDir,
     tailscale: tailscale || serve,
-    logRequests: flags["log-requests"] ? true : undefined,
+    logRequests: flagBool(flags, "log-requests") ? true : undefined,
   });
   surviveUnexpectedErrors();
   const localMachine = srv.stores.listMachines().find((m) => m.kind === "local");
@@ -519,7 +520,7 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
       conn,
       "POST",
       `/api/machines/${machine.id}/readiness`,
-      { checkAuth: !flags["no-auth"] },
+      { checkAuth: !flagBool(flags, "no-auth") },
     );
     printReadiness(res.readiness);
     return;
@@ -528,10 +529,10 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
     const id = args[1];
     if (!id) throw new Error("Usage: riftor machines probe <machineId> [--no-auth] [--refresh] [--json]");
     const res = await apiRequest<{ machine: Machine; readiness: MachineReadiness }>(conn, "POST", `/api/machines/${id}/readiness`, {
-      checkAuth: !flags["no-auth"],
-      refresh: Boolean(flags.refresh),
+      checkAuth: !flagBool(flags, "no-auth"),
+      refresh: flagBool(flags, "refresh"),
     });
-    if (flags.json) {
+    if (flagBool(flags, "json")) {
       console.log(JSON.stringify(res.readiness, null, 2));
     } else {
       const caps = res.machine.capabilities;
@@ -681,9 +682,9 @@ async function cmdUpdate(flags: Record<string, string | boolean>) {
   // unless --dir points it at a source checkout instead.
   const standalone = explicitDir ? null : detectStandaloneInstall(process.execPath);
   if (standalone) {
-    if (flags["no-build"]) throw new Error("--no-build only applies to source checkouts.");
+    if (flagBool(flags, "no-build")) throw new Error("--no-build only applies to source checkouts.");
     const result = await runStandaloneUpdate(standalone, {
-      checkOnly: Boolean(flags.check),
+      checkOnly: flagBool(flags, "check"),
       currentVersion: RIFTOR_VERSION,
       log: (line) => console.log(line),
     });
@@ -693,8 +694,8 @@ async function cmdUpdate(flags: Record<string, string | boolean>) {
   const root = resolveSourceRoot(explicitDir, [import.meta.dir, process.cwd()]);
   const result = await runUpdate({
     sourceRoot: root,
-    checkOnly: Boolean(flags.check),
-    skipBuild: Boolean(flags["no-build"]),
+    checkOnly: flagBool(flags, "check"),
+    skipBuild: flagBool(flags, "no-build"),
     log: (line) => console.log(line),
   });
   console.log(formatUpdateResult(result));
@@ -794,7 +795,7 @@ async function cmdNode(args: string[], flags: Record<string, string | boolean>) 
     // sends it in the WS Authorization header, never the URL); --token kept.
     const token = await resolveNodeJoinToken({
       flagToken: flagStr(flags, "token"),
-      tokenStdin: Boolean(flags["token-stdin"]),
+      tokenStdin: flagBool(flags, "token-stdin"),
     });
     const name = flagStr(flags, "name");
     const workdir = flagStr(flags, "workdir");
@@ -874,11 +875,11 @@ async function main() {
   const cmd = positional[0];
   const rest = positional.slice(1);
 
-  if (flags.version || cmd === "version") {
+  if (flagBool(flags, "version") || cmd === "version") {
     console.log(versionLine());
     return;
   }
-  if (flags.help) {
+  if (flagBool(flags, "help")) {
     printHelp();
     return;
   }
