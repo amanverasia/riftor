@@ -18,7 +18,7 @@ When you run it from a terminal, the installer shows a progress bar for the down
 - **Minimal**: the Riftor CLI, control plane and Web UI. This is the default.
 - **Full**: Minimal plus headless Chromium for the [Riftor Browser](/guides/browser/), set up with [`riftor browser install`](/reference/cli/#riftor-browser). If a Chromium-based browser is already installed, nothing extra is downloaded.
 
-If the Chromium step fails, the install still succeeds and you can retry later with `riftor browser install`. Without a terminal (in CI, or with output redirected) the installer never prompts and uses Minimal unless you ask for Full.
+If the Chromium step fails, the install still succeeds and you can retry later with `riftor browser install`. Managed Chromium covers macOS (arm64 and x64) and Linux x64 only: on Linux arm64 there is no managed build to retry, so install Chromium with your package manager or set `RIFTOR_BROWSER_PATH` to a Chromium binary. Without a terminal (in CI, or with output redirected) the installer never prompts and uses Minimal unless you ask for Full.
 
 Options (pass them after `sh -s --` when piping):
 
@@ -62,9 +62,11 @@ The binary finds its extension and Web UI next to itself. To point it elsewhere,
 
 ## Node or Bun installer script
 
-The repository also carries a zero-dependency installer that installs the same files as the shell installer. It has no profile prompt or `--full` option; run `riftor browser install` afterwards if you want Chromium set up in advance:
+The repository also carries a zero-dependency installer that installs the same files as the shell installer. It has no profile prompt or `--full` option; run `riftor browser install` afterwards if you want Chromium set up in advance. Clone the repository first, then run the script from inside the checkout:
 
 ```sh
+git clone https://github.com/amanverasia/riftor.git
+cd riftor
 bun scripts/riftor-install.mjs   # or: node scripts/riftor-install.mjs
 ```
 
@@ -82,11 +84,11 @@ bun run riftor start
 
 To package your own standalone binaries, run `bun run build:binary`. For development with live reload, `bun run dev` runs the server and the Vite web UI together.
 
-To upgrade that checkout later, run `riftor update` from inside it (or pass `--dir`). It fast-forwards the branch from its upstream, runs `bun install` and rebuilds the extension bundle and Web UI. `riftor start` also runs this check automatically before boot and relaunches with the new code; disable it with `--no-auto-update` or `RIFTOR_AUTO_UPDATE=0`. Use `riftor update --check` to see whether commits are waiting first.
+To upgrade that checkout later, run `bun run riftor update` from inside it (or pass `--dir`). A source checkout never puts `riftor` on your `PATH`, and a bare `riftor` from a standalone install would update that install instead of the checkout you are standing in. It fast-forwards the branch from its upstream, runs `bun install` and rebuilds the extension bundle and Web UI. `bun run riftor start` also runs this check automatically before boot and relaunches with the new code; disable it with `--no-auto-update` or `RIFTOR_AUTO_UPDATE=0`. Use `bun run riftor update --check` to see whether commits are waiting first.
 
 ## Upgrading
 
-Run `riftor update` whichever way you installed. Installer and release-binary installs download and verify the latest release and swap it in place. Homebrew installs upgrade through `brew`. Source checkouts pull and rebuild. Use `riftor update --check` to see whether an update is waiting. Versions before 1.8.0 can't update standalone installs this way, so re-run the installer once to get onto a newer one.
+Run `riftor update` whichever way you installed. Installer and release-binary installs download and verify the latest release and swap it in place. Homebrew installs upgrade through `brew`. Source checkouts pull and rebuild with `bun run riftor update` from inside the checkout. Use `riftor update --check` (or `bun run riftor update --check` from a checkout) to see whether an update is waiting. Versions before 1.8.0 can't update standalone installs this way, so re-run the installer once to get onto a newer one.
 
 ## Check the install
 

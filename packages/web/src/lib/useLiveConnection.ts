@@ -1,6 +1,7 @@
 import { type ServerWsEvent, WS_HEARTBEAT_INTERVAL_MS } from "@riftor/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, buildWsUrl, getStoredToken, rejectAuthToken } from "../api.ts";
+import { shouldRestartLiveConnection } from "./liveConnectionRestart.ts";
 
 export type LiveConnectionState = "connecting" | "live" | "reconnecting" | "disconnected";
 
@@ -118,17 +119,28 @@ export function useLiveConnection(handlers: LiveConnectionHandlers) {
 
     // After sleep or a network change the browser can keep reporting a dead
     // connection as open for minutes. Only missing heartbeats give it away.
-    const restartIfSilent = () => {
-      if (heardAt !== null && Date.now() - heardAt > SILENCE_LIMIT_MS) restart();
+    // Returning to the tab or regaining network also restarts a connection
+    // that is down: retries may have run out while the tab was hidden.
+    const restartOn = (trigger: "watchdog" | "visibility" | "online") => () => {
+      if (
+        shouldRestartLiveConnection({
+          trigger,
+          heardAt,
+          now: Date.now(),
+          silenceLimitMs: SILENCE_LIMIT_MS,
+          visibilityState: document.visibilityState,
+        })
+      ) {
+        restart();
+      }
     };
-    const restartIfDown = () => {
-      if (heardAt === null) restart();
-      else restartIfSilent();
-    };
-    const watchdog = setInterval(restartIfSilent, WATCHDOG_INTERVAL_MS);
+    const onWatchdog = restartOn("watchdog");
+    const onVisibilityChange = restartOn("visibility");
+    const onOnline = restartOn("online");
+    const watchdog = setInterval(onWatchdog, WATCHDOG_INTERVAL_MS);
     // Background tabs throttle timers, so also check as soon as someone looks.
-    document.addEventListener("visibilitychange", restartIfSilent);
-    window.addEventListener("online", restartIfDown);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
 
     connect();
     return () => {
@@ -137,8 +149,8 @@ export function useLiveConnection(handlers: LiveConnectionHandlers) {
       authCheck?.abort();
       clearTimeout(retryTimer);
       clearInterval(watchdog);
-      document.removeEventListener("visibilitychange", restartIfSilent);
-      window.removeEventListener("online", restartIfDown);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
       ws?.close();
     };
   }, []);
