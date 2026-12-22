@@ -448,7 +448,13 @@ if [ "${PROFILE}" = "full" ]; then
   # stdin is /dev/null: under `curl | sh` it is the rest of this script.
   if "${WRAPPER_PATH}" help </dev/null 2>/dev/null | grep -q 'riftor browser install'; then
     if ! "${WRAPPER_PATH}" browser install </dev/null; then
-      BROWSER_NOTE="Chromium was not set up (see the error above). Riftor will offer to download it the first time an agent uses the browser, or run: riftor browser install"
+      if [ "${OS}" = "linux" ] && [ "${ARCH}" = "arm64" ]; then
+        # Managed Chromium has no Linux arm64 build, so a retry can never
+        # succeed; point at the system-browser route instead.
+        BROWSER_NOTE="Chromium was not set up. Managed Chromium covers macOS and Linux x64 only, so on Linux arm64 install Chromium with your package manager or set RIFTOR_BROWSER_PATH to a Chromium binary."
+      else
+        BROWSER_NOTE="Chromium was not set up (see the error above). Riftor will offer to download it the first time an agent uses the browser, or run: riftor browser install"
+      fi
     fi
   else
     BROWSER_NOTE="This release cannot pre-install Chromium. Riftor will offer to download it the first time an agent uses the browser."
