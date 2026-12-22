@@ -107,7 +107,7 @@ Manages the headless Chromium the [Riftor Browser](/guides/browser/) uses. `stat
 | --- | --- |
 | `--dir <path>` | Runtime directory. Default: `<data dir>/browser-runtime`, that is `~/.riftor/browser-runtime` or `$RIFTOR_DATA_DIR/browser-runtime`. |
 | `--force` | Download a managed Chromium even when another runtime is available. |
-| `--json` | `status` only: print the result as JSON. |
+| `--json` | `status` only: print the result as JSON. Rejected on `install`, as `--force` is on `status`. |
 
 Managed install covers macOS (arm64 and x64) and Linux x64. On Linux arm64, install Chromium with your package manager or set `RIFTOR_BROWSER_PATH`.
 
@@ -159,7 +159,7 @@ riftor approvals approve <approvalId>
 riftor approvals deny <approvalId>
 ```
 
-With no subcommand, lists pending approvals.
+With no subcommand, lists pending approvals. `--json` applies to listing only, not to `approve`/`deny`.
 
 ## `riftor engagements`
 
@@ -185,14 +185,14 @@ riftor engagements import <file.json>
 
 ```text
 riftor machines list [--json]
-riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
+riftor machines add <name> --ssh <user@host> [--ssh-port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
 riftor machines probe <machineId> [--no-auth] [--refresh] [--json]
 ```
 
 | Flag | Applies to | Meaning |
 | --- | --- | --- |
 | `--ssh <user@host>` | `add` | Required. SSH target. |
-| `--port <port>` | `add` | SSH port. Default 22. |
+| `--ssh-port <port>` | `add` | SSH port. Default 22. (`--port` is the control-plane connection flag.) |
 | `--identity <file>` | `add` | SSH identity file. |
 | `--workdir <dir>` | `add` | Remote working directory. |
 | `--no-auth` | `add`, `probe` | Skip the provider sign-in check. |
