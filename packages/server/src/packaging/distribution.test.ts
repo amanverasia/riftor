@@ -38,8 +38,16 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-async function runCmd(cmd: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+async function runCmd(
+  cmd: string[],
+  opts: { cwd?: string; env?: Record<string, string> } = {},
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const proc = Bun.spawn(cmd, {
+    stdout: "pipe",
+    stderr: "pipe",
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+  });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -332,6 +340,114 @@ test("scripts/riftor-install.mjs supports --dry-run, verified install, and check
   expect(tamperedRun.stderr).toContain("checksum mismatch");
   expect(existsSync(tamperedInstallDir)).toBe(false);
   expect(existsSync(join(tamperedBinDir, "riftor"))).toBe(false);
+});
+
+describe.each([
+  ["install.sh", ["sh", INSTALL_SH_PATH]],
+  ["riftor-install.mjs", [process.execPath, INSTALL_MJS_PATH]],
+])("dedicated install directory (#327), %s", (_name, command) => {
+  test("refuses a non-empty unmarked directory and leaves it untouched", async () => {
+    const { baseUrl } = startFixtureServer();
+    const root = makeTempDir("riftor-unmarked-");
+    const installDir = join(root, "documents");
+    mkdirSync(installDir, { recursive: true });
+    writeFileSync(join(installDir, "taxes.txt"), "important\n");
+
+    const result = await runCmd([
+      ...command,
+      "--base-url",
+      `${baseUrl}/valid`,
+      "--install-dir",
+      installDir,
+      "--bin-dir",
+      join(root, "bin"),
+    ]);
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain(".riftor-install");
+    expect(readFileSync(join(installDir, "taxes.txt"), "utf8")).toBe("important\n");
+    expect(existsSync(join(installDir, "riftor"))).toBe(false);
+  });
+
+  test("refuses a known shared directory even with a legacy payload in it", async () => {
+    const { baseUrl } = startFixtureServer();
+    const root = makeTempDir("riftor-shared-");
+    const home = join(root, "home");
+    const installDir = join(home, ".local", "bin");
+    mkdirSync(join(installDir, "web-dist"), { recursive: true });
+    writeFileSync(join(installDir, "riftor"), "old\n");
+    writeFileSync(join(installDir, "riftor-extension.mjs"), "old\n");
+    writeFileSync(join(installDir, "web-dist", "index.html"), "old\n");
+    writeFileSync(join(installDir, "other-tool"), "not riftor\n");
+
+    const result = await runCmd(
+      [...command, "--base-url", `${baseUrl}/valid`, "--install-dir", installDir, "--bin-dir", join(root, "bin")],
+      { env: { HOME: home } },
+    );
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain("shared directory");
+    expect(readFileSync(join(installDir, "other-tool"), "utf8")).toBe("not riftor\n");
+    expect(readFileSync(join(installDir, "riftor"), "utf8")).toBe("old\n");
+  });
+
+  test("legacy trio and marked installs keep unknown extra files and gain the marker", async () => {
+    const { baseUrl } = startFixtureServer();
+    const root = makeTempDir("riftor-legacy-");
+    const installDir = join(root, "share/riftor");
+    const binDir = join(root, "bin");
+    mkdirSync(join(installDir, "web-dist"), { recursive: true });
+    writeFileSync(join(installDir, "riftor"), "old\n");
+    writeFileSync(join(installDir, "riftor-extension.mjs"), "old\n");
+    writeFileSync(join(installDir, "web-dist", "index.html"), "old\n");
+    writeFileSync(join(installDir, "keep.txt"), "mine\n");
+    writeFileSync(join(installDir, ".hidden-keep"), "mine too\n");
+    writeFileSync(join(installDir, "web-dist", "extra.txt"), "custom\n");
+
+    const result = await runCmd([
+      ...command,
+      "--base-url",
+      `${baseUrl}/valid`,
+      "--install-dir",
+      installDir,
+      "--bin-dir",
+      binDir,
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(installDir, ".riftor-install"))).toBe(true);
+    expect(readFileSync(join(installDir, "keep.txt"), "utf8")).toBe("mine\n");
+    expect(readFileSync(join(installDir, ".hidden-keep"), "utf8")).toBe("mine too\n");
+    expect(readFileSync(join(installDir, "web-dist", "extra.txt"), "utf8")).toBe("custom\n");
+    expect(readFileSync(join(installDir, "web-dist", "index.html"), "utf8")).toContain("valid");
+    expect(existsSync(`${installDir}.lock`)).toBe(false);
+
+    // A second run over the now-marked install also preserves extras.
+    const again = await runCmd([
+      ...command,
+      "--base-url",
+      `${baseUrl}/valid`,
+      "--install-dir",
+      installDir,
+      "--bin-dir",
+      binDir,
+    ]);
+    expect(again.exitCode).toBe(0);
+    expect(readFileSync(join(installDir, "keep.txt"), "utf8")).toBe("mine\n");
+  });
+
+  test("relative install dir with a trailing slash installs and wraps absolute paths", async () => {
+    const { baseUrl } = startFixtureServer();
+    const root = realpathSync(makeTempDir("riftor-relative-"));
+    const result = await runCmd(
+      [...command, "--base-url", `${baseUrl}/valid`, "--install-dir", "share/riftor/", "--bin-dir", "bin/"],
+      { cwd: root },
+    );
+    expect(result.exitCode).toBe(0);
+    const installDir = join(root, "share/riftor");
+    expect(existsSync(join(installDir, ".riftor-install"))).toBe(true);
+    const wrapperRun = await runCmd([join(root, "bin", "riftor"), "--help"]);
+    expect(wrapperRun.exitCode).toBe(0);
+    expect(wrapperRun.stdout).toContain(`EXT=${join(installDir, "riftor-extension.mjs")}`);
+    expect(wrapperRun.stdout).toContain(`WEB=${join(installDir, "web-dist")}`);
+  });
 });
 
 test("Formula/riftor.rb is what the generator writes", () => {
