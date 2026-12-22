@@ -25,7 +25,7 @@ Options (pass them after `sh -s --` when piping):
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--version <tag>` | latest release | Release tag or version to install. |
-| `--install-dir <dir>` | `$HOME/.local/share/riftor` | Where the binary and assets go. |
+| `--install-dir <dir>` | `$HOME/.local/share/riftor` | Dedicated directory for the binary and assets (see below). |
 | `--bin-dir <dir>` | `$HOME/.local/bin` | Where the wrapper goes. |
 | `--base-url <url>` | none | Custom release base URL that holds `SHA256SUMS.txt` and the tarballs. |
 | `--repo <owner/repo>` | `amanverasia/riftor` | GitHub repository slug. |
@@ -33,6 +33,8 @@ Options (pass them after `sh -s --` when piping):
 | `--full` | prompt | Also set up headless Chromium. Skips the prompt. |
 
 The same settings can be given as environment variables: `RIFTOR_VERSION`, `RIFTOR_INSTALL_DIR`, `RIFTOR_BIN_DIR`, `RIFTOR_RELEASE_BASE_URL`, `RIFTOR_REPO` and `RIFTOR_INSTALL_PROFILE` (`minimal` or `full`).
+
+The install directory must be dedicated to Riftor. The installer writes a `.riftor-install` marker file into it and replaces the Riftor payload on each install or `riftor update`, preserving any other files you keep there. It refuses shared directories such as `$HOME` or `~/.local/bin`, and existing non-empty directories that are not a Riftor install, rather than deleting their contents. Installs from before the marker existed are recognised by their payload files and keep updating.
 
 ```sh
 curl -fsSL https://riftor.dev/install.sh | sh -s -- --version v1.14.0
