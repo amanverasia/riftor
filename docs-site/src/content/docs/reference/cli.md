@@ -5,7 +5,7 @@ description: Command summaries, options and defaults for the Riftor CLI.
 
 The `riftor` command starts the control plane and talks to a running one. Run `riftor --help` for the built-in summary and `riftor --version` (or `riftor version`) for the version.
 
-Unknown flags are rejected with a usage message instead of being ignored.
+Unknown flags are rejected with a usage message instead of being ignored. A flag that takes a value must have one: `--engagement` with a missing or empty value is an error, not the same as leaving the flag out. Boolean flags accept `--json`, `--json=true` and `--json=false`; any other value is rejected. `--` ends flag parsing, so everything after it is positional.
 
 ## Connection flags
 
