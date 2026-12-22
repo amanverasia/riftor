@@ -104,8 +104,42 @@ describe("KeyParser", () => {
 
   test("a paste whose end never comes is kept when the input goes quiet", () => {
     const parser = new KeyParser();
+    expect(parser.feed("\x1b[200~partial text")).toEqual([]);
+    expect(parser.pasting).toBe(true);
+    expect(parser.flush()).toEqual([{ name: "paste", text: "partial text" }]);
+    expect(parser.pasting).toBe(false);
+  });
+
+  test("a paste flushed early discards its remainder instead of parsing it as keys", () => {
+    const parser = new KeyParser();
+    // The first chunk of a slow paste, then the flush timer fires before the rest arrives.
+    expect(parser.feed("\x1b[200~had")).toEqual([]);
+    expect(parser.flush()).toEqual([{ name: "paste", text: "had" }]);
+    // The remainder arrives in small, slow chunks: none of it may become a key press, so
+    // it cannot answer an approval (a/h/d), cancel (c), stop (x then y) or quit (q).
+    for (const chunk of ["a", "h", "d", "c", "x", "y", "q", "\r"]) {
+      expect(parser.feed(chunk)).toEqual([]);
+      expect(parser.flush()).toEqual([]);
+    }
+    // Only the end marker ends the discard; keys after it work again.
+    expect(parser.feed("\x1b[201~j")).toEqual([{ name: "j", text: "j" }]);
+    expect(parser.waiting).toBe(false);
+  });
+
+  test("a paste flushed with a split end marker still recognises the marker", () => {
+    const parser = new KeyParser();
     expect(parser.feed("\x1b[200~partial\x1b[2")).toEqual([]);
-    expect(parser.flush()).toEqual([{ name: "paste", text: "partial\x1b[2" }]);
+    // The fragment that could start the end marker is not pasted text.
+    expect(parser.flush()).toEqual([{ name: "paste", text: "partial" }]);
+    expect(parser.feed("01~a")).toEqual([{ name: "a", text: "a" }]);
+  });
+
+  test("the discard after an early flush survives a split end marker", () => {
+    const parser = new KeyParser();
+    expect(parser.feed("\x1b[200~first")).toEqual([]);
+    expect(parser.flush()).toEqual([{ name: "paste", text: "first" }]);
+    expect(parser.feed("rest of the paste\x1b[20")).toEqual([]);
+    expect(parser.feed("1~q")).toEqual([{ name: "q", text: "q" }]);
     expect(parser.waiting).toBe(false);
   });
 });
