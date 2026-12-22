@@ -164,7 +164,9 @@ export class TokenStore {
     return { record: mapNodeToken(row), rawToken };
   }
 
-  verifyNodeToken(rawToken: string): Loose<{ tokenId: string; label: string; machineId?: string }> | null {
+  verifyNodeToken(
+    rawToken: string,
+  ): Loose<{ tokenId: string; label: string; machineId?: string; expiresAt?: string }> | null {
     if (!rawToken || !rawToken.startsWith("rfn_")) return null;
     const tokenHash = hashToken(rawToken);
     const row = this.db
@@ -172,16 +174,32 @@ export class TokenStore {
       .get(tokenHash) as Record<string, unknown> | null;
     if (!row) return null;
     if (row.revoked_at) return null;
-    if (row.expires_at && new Date(String(row.expires_at)).getTime() < Date.now()) {
-      return null;
-    }
+    const expiresAt = row.expires_at ? String(row.expires_at) : undefined;
+    if (expiresAt && !(Date.parse(expiresAt) > Date.now())) return null;
 
     this.maybeTouchToken("node_tokens", String(row.id), row.last_used_at);
-    return {
+    return omitUndefined<{ tokenId: string; label: string; machineId?: string; expiresAt?: string }>({
       tokenId: String(row.id),
       label: String(row.label),
       machineId: row.machine_id ? String(row.machine_id) : undefined,
-    };
+      expiresAt,
+    });
+  }
+
+  /**
+   * Whether a node token may still join or stay connected. Checked again at
+   * `node.hello` and on socket open, because revocation or expiry can land
+   * between the WebSocket upgrade and the hello. A missing token counts as
+   * revoked: it must not join either way.
+   */
+  checkNodeToken(id: string, now = Date.now()): "ok" | "revoked" | "expired" {
+    const row = this.db.query("SELECT revoked_at, expires_at FROM node_tokens WHERE id = ?").get(id) as {
+      revoked_at: string | null;
+      expires_at: string | null;
+    } | null;
+    if (!row || row.revoked_at) return "revoked";
+    if (row.expires_at && !(Date.parse(row.expires_at) > now)) return "expired";
+    return "ok";
   }
 
   linkNodeTokenMachine(tokenId: string, machineId: string): void {

@@ -9,6 +9,8 @@ export type ServerWsData =
       tokenId: string;
       label: string;
       machineId?: string | undefined;
+      /** Join-token deadline (epoch ms); the socket is closed when it passes. */
+      expiresAt?: number | undefined;
       /** Only for nodes that number their frames: this run of the daemon, and its last frame that arrived. */
       run?: { id: string; received: number } | undefined;
     };
