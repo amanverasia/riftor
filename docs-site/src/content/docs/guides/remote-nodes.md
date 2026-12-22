@@ -51,7 +51,7 @@ The daemon sends the join token in the WebSocket handshake `Authorization` heade
 
 The daemon downloads the current extension bundle from the control plane, verifies which local tools actually run, and reports them. Mission Control then lists the machine in **Node Fleet** and the planner can dispatch workers there.
 
-Manage tokens with `riftor node token list` and `riftor node token revoke <tokenId>`.
+Manage tokens with `riftor node token list` and `riftor node token revoke <tokenId>`. Revoking a token disconnects its node immediately, including a connection that has not finished joining, and a node is disconnected when its token expires — neither can reconnect with that token.
 
 To get rid of a node, remove its machine in **Node Fleet**. This stops its sessions, revokes its join token and ends the daemon.
 

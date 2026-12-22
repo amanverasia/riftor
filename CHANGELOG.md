@@ -51,6 +51,10 @@ history, release artifacts and checksums.
 
 ### Fixes
 
+- Revoking a node join token now disconnects its node immediately, including a
+  connection that has not finished joining, and a connected node is
+  disconnected when its token expires instead of staying connected past the
+  deadline.
 - `riftor_http` request values can no longer make curl read local files: an
   `@`-leading body is sent literally, a header starting with `@` is refused,
   and a cookie without `=` is refused instead of being read as a cookie-jar

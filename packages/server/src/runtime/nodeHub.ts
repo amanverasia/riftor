@@ -119,6 +119,12 @@ export class NodeHub {
 
   private readonly sockets = new Map<string, ServerWebSocket<ServerWsData>>();
   private readonly tokenToMachine = new Map<string, string>();
+  /**
+   * Every open node socket by join-token id, from upgrade — including ones
+   * that have not sent `node.hello` yet, so revocation can close them too.
+   */
+  private readonly socketsByToken = new Map<string, Set<ServerWebSocket<ServerWsData>>>();
+  private readonly expiryTimers = new Map<ServerWebSocket<ServerWsData>, ReturnType<typeof setTimeout>>();
   private readonly pendingRpc = new Map<string, PendingRpc>();
   private readonly heartbeatTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly extensionIssues = new Map<string, NodeExtensionStatus>();
@@ -151,6 +157,84 @@ export class NodeHub {
 
   get connectedCount(): number {
     return this.sockets.size;
+  }
+
+  /**
+   * A node socket has opened. Index it by token right away — before hello —
+   * so `disconnectByTokenId` can close it, recheck the token (a revoke can
+   * land between upgrade and open), and arm the expiry close.
+   */
+  handleOpen(ws: ServerWebSocket<ServerWsData>): void {
+    if (ws.data.kind !== "node") return;
+    this.registerSocket(ws);
+    const state = this.stores.tokens.checkNodeToken(ws.data.tokenId);
+    if (state !== "ok") {
+      this.cutOffSocket(ws, state === "expired" ? "Node token expired" : "Node token revoked");
+      return;
+    }
+    this.armExpiry(ws);
+  }
+
+  private registerSocket(ws: ServerWebSocket<ServerWsData>): void {
+    if (ws.data.kind !== "node") return;
+    let set = this.socketsByToken.get(ws.data.tokenId);
+    if (!set) {
+      set = new Set();
+      this.socketsByToken.set(ws.data.tokenId, set);
+    }
+    set.add(ws);
+  }
+
+  private unregisterSocket(ws: ServerWebSocket<ServerWsData>): void {
+    const timer = this.expiryTimers.get(ws);
+    if (timer) {
+      clearTimeout(timer);
+      this.expiryTimers.delete(ws);
+    }
+    if (ws.data.kind !== "node") return;
+    const set = this.socketsByToken.get(ws.data.tokenId);
+    if (set) {
+      set.delete(ws);
+      if (set.size === 0) this.socketsByToken.delete(ws.data.tokenId);
+    }
+  }
+
+  /** Closes the socket when its join token expires, however far out that is. */
+  private armExpiry(ws: ServerWebSocket<ServerWsData>): void {
+    if (ws.data.kind !== "node" || ws.data.expiresAt === undefined) return;
+    const existing = this.expiryTimers.get(ws);
+    if (existing) clearTimeout(existing);
+    const delay = ws.data.expiresAt - Date.now();
+    if (delay <= 0) {
+      this.cutOffSocket(ws, "Node token expired");
+      return;
+    }
+    // setTimeout overflows past ~24.8 days; wake up then and re-arm.
+    const timer = setTimeout(() => {
+      this.expiryTimers.delete(ws);
+      this.armExpiry(ws);
+    }, Math.min(delay, 2_147_483_647));
+    timer.unref?.();
+    this.expiryTimers.set(ws, timer);
+  }
+
+  /**
+   * Ends one node socket for a token reason (revoked/expired). A joined
+   * node's connection is torn down at once — machine offline, RPCs rejected —
+   * instead of waiting for the close event; a pre-hello socket is just closed.
+   */
+  private cutOffSocket(ws: ServerWebSocket<ServerWsData>, reason: string): void {
+    this.unregisterSocket(ws);
+    const machineId = ws.data.kind === "node" ? ws.data.machineId : undefined;
+    if (machineId && this.sockets.get(machineId) === ws) {
+      this.dropNodeConnection(machineId, ws, true, 4003, reason);
+      return;
+    }
+    try {
+      ws.close(4003, reason);
+    } catch {
+      // ignore if already closing
+    }
   }
 
   /** Latest extension-bundle verification problem for a machine, if any. */
@@ -310,6 +394,15 @@ export class NodeHub {
     frame: NodeToControlFrame,
   ): void {
     if (frame.type === "node.hello") {
+      // The token was verified at upgrade, which may have been a while ago:
+      // a revoke or expiry since then must stop this hello from joining.
+      const tokenState = this.stores.tokens.checkNodeToken(data.tokenId);
+      if (tokenState !== "ok") {
+        console.warn(`[riftor] Rejected node.hello: token ${data.tokenId} is ${tokenState}`);
+        this.cutOffSocket(ws, tokenState === "expired" ? "Node token expired" : "Node token revoked");
+        return;
+      }
+      this.registerSocket(ws);
       const hello = parseHelloPayload((frame as { payload?: unknown }).payload);
       if (!hello) {
         console.warn(`[riftor] Rejected malformed node.hello from token ${data.tokenId}`);
@@ -364,6 +457,7 @@ export class NodeHub {
       this.sockets.set(machine.id, ws);
       this.tokenToMachine.set(data.tokenId, machine.id);
       this.armHeartbeatWatchdog(machine.id);
+      this.armExpiry(ws);
       // Only now, or closing it would count as a disconnect and mark the machine offline.
       if (oldWs && oldWs !== ws) {
         try {
@@ -413,6 +507,12 @@ export class NodeHub {
     // Frames from a superseded or heartbeat-expired socket must not keep the
     // machine alive or mutate its sessions.
     if (this.sockets.get(machineId) !== ws) return;
+    // The expiry timer should have closed this already; don't act on frames
+    // from a token past its deadline if it somehow hasn't.
+    if (data.expiresAt !== undefined && data.expiresAt <= Date.now()) {
+      this.cutOffSocket(ws, "Node token expired");
+      return;
+    }
     this.armHeartbeatWatchdog(machineId);
 
     const { run } = data;
@@ -560,6 +660,7 @@ export class NodeHub {
 
   handleClose(ws: ServerWebSocket<ServerWsData>): void {
     if (ws.data.kind !== "node") return;
+    this.unregisterSocket(ws);
     const machineId = ws.data.machineId;
     if (!machineId) return;
     if (this.sockets.get(machineId) !== ws) return;
@@ -793,22 +894,33 @@ export class NodeHub {
   }
 
   disconnectByTokenId(tokenId: string): void {
+    // Indexed from upgrade, so this also closes sockets that connected with
+    // the token but have not sent hello yet.
+    const indexed = [...(this.socketsByToken.get(tokenId) ?? [])];
+    for (const ws of indexed) this.cutOffSocket(ws, "Node token revoked");
+    // Fallback for a joined socket that somehow was never indexed.
     const machineId = this.tokenToMachine.get(tokenId);
     if (!machineId) return;
     const ws = this.sockets.get(machineId);
-    if (ws && ws.data.kind === "node" && ws.data.tokenId === tokenId) {
-      try {
-        ws.close(4003, "Node token revoked");
-      } catch {
-        // ignore
-      }
+    if (ws && ws.data.kind === "node" && ws.data.tokenId === tokenId && !indexed.includes(ws)) {
+      this.cutOffSocket(ws, "Node token revoked");
     }
   }
 
   /** Cuts off the node of a machine that is being removed. With its token, it would join again by itself. */
   removeNode(machineId: string): void {
     this.stores.tokens.revokeMachineTokens(machineId);
-    this.sockets.get(machineId)?.close(4003, "The machine was removed");
+    const joined = this.sockets.get(machineId);
+    if (joined) this.cutOffSocket(joined, "The machine was removed");
+    // Pre-hello sockets bound to this machine hold now-revoked tokens; the
+    // hello recheck would refuse them, but close them now rather than later.
+    for (const set of [...this.socketsByToken.values()]) {
+      for (const ws of [...set]) {
+        if (ws.data.kind === "node" && ws.data.machineId === machineId) {
+          this.cutOffSocket(ws, "The machine was removed");
+        }
+      }
+    }
   }
 
   disconnectAll(): void {
@@ -820,7 +932,14 @@ export class NodeHub {
     for (const machineId of [...this.heartbeatTimers.keys()]) {
       this.clearHeartbeatWatchdog(machineId);
     }
-    for (const ws of this.sockets.values()) {
+    for (const timer of this.expiryTimers.values()) clearTimeout(timer);
+    this.expiryTimers.clear();
+    const all = new Set<ServerWebSocket<ServerWsData>>(this.sockets.values());
+    for (const set of this.socketsByToken.values()) {
+      for (const ws of set) all.add(ws);
+    }
+    this.socketsByToken.clear();
+    for (const ws of all) {
       try {
         ws.close(1001, "Server shutting down");
       } catch {

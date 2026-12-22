@@ -207,6 +207,7 @@ export async function startRiftorServer(
             tokenId: nodeAuth.tokenId,
             label: nodeAuth.label,
             machineId: nodeAuth.machineId,
+            expiresAt: nodeAuth.expiresAt ? Date.parse(nodeAuth.expiresAt) : undefined,
           },
         });
         if (ok) return undefined;
@@ -250,7 +251,12 @@ export async function startRiftorServer(
       // Once closed, it reconnects and loads the current state.
       closeOnBackpressureLimit: true,
       open(ws) {
-        if (ws.data.kind === "node") return;
+        if (ws.data.kind === "node") {
+          // Index by token from upgrade, so revocation reaches pre-hello
+          // sockets too, and arm the expiry close.
+          nodeHub.handleOpen(ws);
+          return;
+        }
         const { principal, tokenKind, tokenId, expiresAt } = ws.data;
         if (expiresAt !== undefined && expiresAt <= Date.now()) {
           ws.close(4001, "Access token expired");
