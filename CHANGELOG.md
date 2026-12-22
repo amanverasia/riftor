@@ -68,6 +68,11 @@ history, release artifacts and checksums.
 - A slow bracketed paste into `riftor tui` can no longer be cut short by the escape-key
   timer and have its remainder act as key presses, so pasted text cannot answer an
   approval, cancel or stop a session, or quit.
+- Browser contexts returned by a remote node can no longer claim another
+  engagement, session or machine, or use a crafted context id to write
+  screenshot evidence outside the evidence directory. Identity is pinned by
+  the control plane, invalid or colliding context ids are refused, and
+  screenshot filenames are server-generated.
 
 ### Mission Control
 
