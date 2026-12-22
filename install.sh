@@ -11,13 +11,27 @@ PROFILE="${RIFTOR_INSTALL_PROFILE:-}"
 TMP_DIR=""
 STAGING_DIR=""
 BACKUP_DIR=""
+LOCK_DIR=""
+LOCK_ACQUIRED=0
 
 cleanup() {
+  # Interrupted between moving the old install aside and moving the new one
+  # in: put the old install back rather than leaving none (#327).
+  if [ -n "${BACKUP_DIR}" ] && [ -e "${BACKUP_DIR}" ]; then
+    if [ ! -e "${INSTALL_DIR}" ] && [ ! -L "${INSTALL_DIR}" ]; then
+      mv "${BACKUP_DIR}" "${INSTALL_DIR}" || true
+    else
+      printf 'Note: the previous install was kept at %s; move anything you need from it into %s manually.\n' "${BACKUP_DIR}" "${INSTALL_DIR}" >&2
+    fi
+  fi
   if [ -n "${TMP_DIR}" ] && [ -d "${TMP_DIR}" ]; then
     rm -rf "${TMP_DIR}"
   fi
   if [ -n "${STAGING_DIR}" ] && [ -d "${STAGING_DIR}" ]; then
     rm -rf "${STAGING_DIR}"
+  fi
+  if [ "${LOCK_ACQUIRED}" = "1" ] && [ -n "${LOCK_DIR}" ]; then
+    rm -rf "${LOCK_DIR}"
   fi
 }
 
@@ -28,6 +42,108 @@ fail() {
   exit 1
 }
 
+# Marker file installers write into a dedicated Riftor install directory (#327).
+INSTALL_MARKER=".riftor-install"
+
+# normalize_path <path>: absolute, no trailing slash, "." and ".." resolved
+# lexically, so staging/backup siblings and wrapper paths are stable whatever
+# form --install-dir was given in (relative, trailing slash, ...).
+normalize_path() {
+  case "$1" in
+    /*) _np_path=$1 ;;
+    *)  _np_path=$PWD/$1 ;;
+  esac
+  _np_out=""
+  _np_old_ifs=$IFS
+  IFS=/
+  set -f
+  # Intentional word splitting on "/" only (IFS above); globbing is off.
+  # shellcheck disable=SC2086
+  set -- $_np_path
+  set +f
+  IFS=$_np_old_ifs
+  for _np_part in "$@"; do
+    case "${_np_part}" in
+      ""|.) ;;
+      ..) _np_out=${_np_out%/*} ;;
+      *)  _np_out="${_np_out}/${_np_part}" ;;
+    esac
+  done
+  [ -n "${_np_out}" ] || _np_out="/"
+  printf '%s' "${_np_out}"
+}
+
+# is_shared_dir <normalized-path>: directories shared with other programs are
+# never a dedicated install dir, marker or not.
+is_shared_dir() {
+  case "$1" in
+    /|/bin|/etc|/home|/opt|/sbin|/tmp|/Users|/usr|/usr/bin|/usr/local|/usr/local/bin|/usr/share|/var)
+      return 0
+      ;;
+  esac
+  if [ -n "${HOME:-}" ]; then
+    _home=$(normalize_path "${HOME}")
+    case "$1" in
+      "${_home}"|"${_home}/.local"|"${_home}/.local/bin"|"${_home}/.local/share")
+        return 0
+        ;;
+    esac
+  fi
+  return 1
+}
+
+# has_legacy_payload <dir>: installs from before the marker existed are
+# recognised by the payload trio so they keep updating; the first install
+# under the marker scheme writes the marker.
+has_legacy_payload() {
+  [ -f "$1/riftor" ] && [ -f "$1/riftor-extension.mjs" ] && [ -f "$1/web-dist/index.html" ]
+}
+
+# check_install_dir: refuse to replace anything that is not missing, empty,
+# marked, or a legacy payload-trio install. Refused directories are untouched.
+check_install_dir() {
+  if is_shared_dir "${INSTALL_DIR}"; then
+    fail "Refusing to replace ${INSTALL_DIR}: it is a shared directory, not a dedicated Riftor install directory. Point --install-dir at a directory dedicated to Riftor (default: \$HOME/.local/share/riftor)."
+  fi
+  if [ -L "${INSTALL_DIR}" ] && [ ! -d "${INSTALL_DIR}" ]; then
+    fail "Refusing to replace ${INSTALL_DIR}: it exists and is not a directory."
+  fi
+  if [ -e "${INSTALL_DIR}" ] && [ ! -d "${INSTALL_DIR}" ]; then
+    fail "Refusing to replace ${INSTALL_DIR}: it exists and is not a directory."
+  fi
+  if [ -d "${INSTALL_DIR}" ]; then
+    if ! _entries=$(ls -A "${INSTALL_DIR}" 2>/dev/null); then
+      fail "Refusing to replace ${INSTALL_DIR}: it cannot be read, so it cannot be verified as a dedicated Riftor install directory."
+    fi
+    if [ -z "${_entries}" ]; then
+      return
+    fi
+    if [ -f "${INSTALL_DIR}/${INSTALL_MARKER}" ] || has_legacy_payload "${INSTALL_DIR}"; then
+      return
+    fi
+    fail "Refusing to replace ${INSTALL_DIR}: it is not empty and has no ${INSTALL_MARKER} marker, so it does not look like a dedicated Riftor install directory. Point --install-dir at a new or empty directory, or at an existing Riftor install."
+  fi
+}
+
+# preserve_unknown_files <backup> <install-dir>: move unknown extra files from
+# the replaced install back into the new one. Payload files present in both
+# stay replaced; directories present in both (e.g. web-dist) merge recursively.
+# Runs in a subshell so recursion cannot clobber the caller's loop variables.
+preserve_unknown_files() (
+  _src=$1
+  _dst=$2
+  for _entry in "${_src}"/* "${_src}"/.[!.]* "${_src}"/..?*; do
+    [ -e "${_entry}" ] || [ -L "${_entry}" ] || continue
+    _name=${_entry##*/}
+    [ "${_name}" = "${INSTALL_MARKER}" ] && continue
+    if [ ! -e "${_dst}/${_name}" ] && [ ! -L "${_dst}/${_name}" ]; then
+      mv "${_entry}" "${_dst}/${_name}" || exit 1
+    elif [ -d "${_entry}" ] && [ ! -L "${_entry}" ] && [ -d "${_dst}/${_name}" ] && [ ! -L "${_dst}/${_name}" ]; then
+      preserve_unknown_files "${_entry}" "${_dst}/${_name}" || exit 1
+    fi
+  done
+)
+
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
@@ -36,7 +152,8 @@ Install the standalone Riftor binary, extension bundle, and Web UI assets.
 
 Options:
   --version <tag>       Release tag or version to install (default: latest release)
-  --install-dir <dir>   Install directory (default: $HOME/.local/share/riftor)
+  --install-dir <dir>   Dedicated install directory (default: $HOME/.local/share/riftor);
+                        must be new, empty, or an existing Riftor install
   --bin-dir <dir>       Wrapper binary directory (default: $HOME/.local/bin)
   --base-url <url>      Custom release base URL containing SHA256SUMS.txt and tarballs
   --repo <owner/repo>   GitHub repository slug (default: amanverasia/riftor)
@@ -135,14 +252,19 @@ case "${PROFILE}" in
   *) fail "Invalid install profile: ${PROFILE} (expected minimal or full)" ;;
 esac
 
-case "${INSTALL_DIR}" in
-  ""|"/")
-    fail "Refusing invalid --install-dir: ${INSTALL_DIR}"
-    ;;
-esac
+[ -n "${INSTALL_DIR}" ] || fail "Refusing invalid --install-dir: ${INSTALL_DIR}"
+INSTALL_DIR=$(normalize_path "${INSTALL_DIR}")
+# A symlinked install dir is checked (and replaced) at its real location.
+if [ -L "${INSTALL_DIR}" ] && [ -d "${INSTALL_DIR}" ]; then
+  INSTALL_DIR=$(cd "${INSTALL_DIR}" && pwd -P)
+fi
+# Refuse a shared/unmarked directory before downloading anything (#327).
+check_install_dir
 
+[ -n "${BIN_DIR}" ] || fail "Refusing invalid --bin-dir: ${BIN_DIR}"
+BIN_DIR=$(normalize_path "${BIN_DIR}")
 case "${BIN_DIR}" in
-  ""|"/")
+  "/")
     fail "Refusing invalid --bin-dir: ${BIN_DIR}"
     ;;
 esac
@@ -394,6 +516,17 @@ fi
 INSTALL_PARENT=$(dirname "${INSTALL_DIR}")
 mkdir -p "${INSTALL_PARENT}" "${BIN_DIR}"
 
+# Install lock (a sibling directory, created atomically) so two installers or
+# updaters cannot swap the same install dir at once. A lock left by a killed
+# process blocks with a message naming it, rather than being silently broken.
+LOCK_DIR="${INSTALL_DIR}.lock"
+if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+  fail "Another Riftor install or update appears to be in progress (lock: ${LOCK_DIR}). If none is running, remove that directory and retry."
+fi
+LOCK_ACQUIRED=1
+printf '%s\n' "$$" > "${LOCK_DIR}/pid" || true
+
+# Staging and backup are siblings of the normalized install dir.
 STAGING_DIR="${INSTALL_DIR}.tmp.$$"
 rm -rf "${STAGING_DIR}"
 mkdir -p "${STAGING_DIR}"
@@ -402,6 +535,10 @@ cp "${PAYLOAD_DIR}/riftor" "${STAGING_DIR}/riftor"
 cp "${PAYLOAD_DIR}/riftor-extension.mjs" "${STAGING_DIR}/riftor-extension.mjs"
 cp -R "${PAYLOAD_DIR}/web-dist" "${STAGING_DIR}/web-dist"
 chmod 0755 "${STAGING_DIR}/riftor"
+printf 'This directory is a dedicated Riftor install directory.\nInstallers and riftor update replace the Riftor payload here and preserve other files.\n' > "${STAGING_DIR}/${INSTALL_MARKER}"
+
+# Re-check under the lock: the directory may have changed while downloading.
+check_install_dir
 
 if [ -e "${INSTALL_DIR}" ] || [ -L "${INSTALL_DIR}" ]; then
   BACKUP_DIR="${INSTALL_DIR}.bak.$$"
@@ -410,14 +547,18 @@ if [ -e "${INSTALL_DIR}" ] || [ -L "${INSTALL_DIR}" ]; then
 fi
 
 if ! mv "${STAGING_DIR}" "${INSTALL_DIR}"; then
-  if [ -n "${BACKUP_DIR}" ] && [ -e "${BACKUP_DIR}" ]; then
+  if [ -n "${BACKUP_DIR}" ] && [ -e "${BACKUP_DIR}" ] && [ ! -e "${INSTALL_DIR}" ]; then
     mv "${BACKUP_DIR}" "${INSTALL_DIR}" || true
+    BACKUP_DIR=""
   fi
   fail "Failed to move staged installation into ${INSTALL_DIR}"
 fi
 STAGING_DIR=""
 
 if [ -n "${BACKUP_DIR}" ] && [ -e "${BACKUP_DIR}" ]; then
+  if ! preserve_unknown_files "${BACKUP_DIR}" "${INSTALL_DIR}"; then
+    fail "Riftor was installed, but some extra files could not be restored."
+  fi
   rm -rf "${BACKUP_DIR}"
   BACKUP_DIR=""
 fi

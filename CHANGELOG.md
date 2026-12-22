@@ -6,6 +6,43 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### Installer and updates
+
+- The install directory must now be dedicated to Riftor. The installers and
+  `riftor update` write a `.riftor-install` marker, refuse shared directories
+  such as `$HOME` or `~/.local/bin` and existing non-empty directories that
+  are not a Riftor install, and preserve other files kept in the install
+  directory. Installs from before the marker are recognised by their payload
+  files and keep updating.
+- Source-checkout updates install dependencies with a frozen lockfile.
+- `riftor doctor` honours `RIFTOR_PORT` and `RIFTOR_DB_PATH`, and an invalid
+  `RIFTOR_PORT` is rejected up front with a clear error instead of failing
+  later at bind time.
+- Version comparison orders prereleases by semver rules, so for example
+  `1.8.0-rc.10` is newer than `1.8.0-rc.2`.
+
+### CLI
+
+- Missing flag values and `--flag=false` forms are no longer silently
+  misread: for example `riftor share create --engagement` with no ID errors
+  instead of minting an unpinned token.
+- `riftor approvals` with a misspelled subcommand errors with usage instead
+  of silently listing pending approvals.
+
+### Reliability
+
+- One corrupt `running_scans` row no longer prevents startup: the row is
+  quarantined, its goal is visibly halted, and the log names the goal.
+- The telemetry Worker enforces its body-size limit while streaming, in
+  bytes, so chunked requests cannot bypass it.
+- A malformed percent-encoding in an engagement path returns 400 instead of
+  500.
+
+### Contributors
+
+- The release workflow fails early if the git tag does not match the package
+  versions.
+
 ## [1.14.0](https://github.com/amanverasia/riftor/releases/tag/v1.14.0) — 2026-12-17
 
 ### Terminal dashboard

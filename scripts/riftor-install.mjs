@@ -5,11 +5,14 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { arch as osArch, homedir, platform as osPlatform, tmpdir } from "node:os";
@@ -84,7 +87,8 @@ Install the standalone Riftor binary, extension bundle, and Web UI assets.
 
 Options:
   --version <tag>       Release tag or version to install (default: latest release)
-  --install-dir <dir>   Install directory (default: ~/.local/share/riftor)
+  --install-dir <dir>   Dedicated install directory (default: ~/.local/share/riftor);
+                        must be new, empty, or an existing Riftor install
   --bin-dir <dir>       Wrapper binary directory (default: ~/.local/bin)
   --base-url <url>      Custom release base URL containing SHA256SUMS.txt and tarballs
   --repo <owner/repo>   GitHub repository slug (default: ${DEFAULT_REPO})
@@ -166,6 +170,158 @@ function assertSafeTargetDir(dirPath, label) {
   return resolved;
 }
 
+/** Marker file installers write into a dedicated Riftor install directory (#327). */
+export const INSTALL_MARKER = ".riftor-install";
+
+const INSTALL_MARKER_CONTENT =
+  "This directory is a dedicated Riftor install directory.\n" +
+  "Installers and `riftor update` replace the Riftor payload here and preserve other files.\n";
+
+/**
+ * Installs from before the marker existed are recognised by the payload trio
+ * (`riftor`, `riftor-extension.mjs`, `web-dist/index.html`) so they keep
+ * updating; the first install under the marker scheme writes the marker.
+ */
+function hasLegacyPayload(dir) {
+  return (
+    isFile(join(dir, "riftor")) &&
+    isFile(join(dir, "riftor-extension.mjs")) &&
+    isFile(join(dir, "web-dist", "index.html"))
+  );
+}
+
+/** Directories shared with other programs; never a dedicated install dir. */
+function sharedDirs(home) {
+  const dirs = [
+    "/",
+    "/bin",
+    "/etc",
+    "/home",
+    "/opt",
+    "/sbin",
+    "/tmp",
+    "/Users",
+    "/usr",
+    "/usr/bin",
+    "/usr/local",
+    "/usr/local/bin",
+    "/usr/share",
+    "/var",
+  ];
+  if (home) {
+    dirs.push(home, join(home, ".local"), join(home, ".local", "bin"), join(home, ".local", "share"));
+  }
+  return new Set(dirs.map((dir) => resolve(dir)));
+}
+
+/**
+ * Verifies that `installDir` is safe to replace wholesale: not a known shared
+ * directory, and either missing, empty, marked with `.riftor-install`, or a
+ * legacy payload-trio install. Anything else is refused untouched (#327).
+ * Returns the normalized absolute path.
+ */
+export function assertDedicatedInstallDir(installDir, home = homedir()) {
+  let dir = resolve(installDir);
+  // A symlinked install dir is checked (and replaced) at its real location.
+  try {
+    if (lstatSync(dir).isSymbolicLink()) dir = realpathSync(dir);
+  } catch {
+    // Missing (or dangling): the checks below report it precisely.
+  }
+  if (sharedDirs(home).has(dir)) {
+    throw new Error(
+      `Refusing to replace ${dir}: it is a shared directory, not a dedicated Riftor install directory. ` +
+        "Point --install-dir at a directory dedicated to Riftor (default: ~/.local/share/riftor).",
+    );
+  }
+  let stat;
+  try {
+    stat = lstatSync(dir);
+  } catch {
+    return dir; // Does not exist yet; creating it is safe.
+  }
+  if (!stat.isDirectory()) {
+    throw new Error(`Refusing to replace ${dir}: it exists and is not a directory.`);
+  }
+  if (readdirSync(dir).length === 0) return dir;
+  if (isFile(join(dir, INSTALL_MARKER)) || hasLegacyPayload(dir)) return dir;
+  throw new Error(
+    `Refusing to replace ${dir}: it is not empty and has no ${INSTALL_MARKER} marker, ` +
+      "so it does not look like a dedicated Riftor install directory. " +
+      "Point --install-dir at a new or empty directory, or at an existing Riftor install.",
+  );
+}
+
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isSymlink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectory(path) {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Moves unknown extra files from the replaced install (`backup`) back into the
+ * new one, so files a user kept in a marked/legacy install dir survive the
+ * swap. Payload files present in both stay replaced; directories present in
+ * both (e.g. `web-dist`) are merged recursively.
+ */
+export function preserveUnknownFiles(backup, installDir) {
+  for (const name of readdirSync(backup)) {
+    if (name === INSTALL_MARKER) continue;
+    const from = join(backup, name);
+    const to = join(installDir, name);
+    if (!existsSync(to) && !isSymlink(to)) {
+      renameSync(from, to);
+    } else if (isDirectory(from) && isDirectory(to)) {
+      preserveUnknownFiles(from, to);
+    }
+  }
+}
+
+/**
+ * Takes the install lock (a sibling directory, created atomically) so two
+ * installers/updaters cannot swap the same install dir at once. Returns the
+ * release function. A lock left by a killed process blocks with a message
+ * naming it, rather than being silently broken.
+ */
+function acquireInstallLock(installDir) {
+  const lock = `${installDir}.lock`;
+  try {
+    mkdirSync(lock);
+  } catch (err) {
+    if (err.code === "EEXIST") {
+      throw new Error(
+        `Another Riftor install or update appears to be in progress (lock: ${lock}). ` +
+          "If none is running, remove that directory and retry.",
+      );
+    }
+    throw err;
+  }
+  try {
+    writeFileSync(join(lock, "pid"), `${process.pid}\n`);
+  } catch {
+    // The lock directory itself is the lock; the pid file is only a hint.
+  }
+  return () => rmSync(lock, { recursive: true, force: true });
+}
+
 /**
  * Downloads a file, with up to five attempts. GitHub's download server has several addresses, and on
  * some networks not all of them work. A new attempt usually gets another one.
@@ -236,7 +392,8 @@ function isInPath(dirPath, pathEnv = process.env.PATH || "") {
  */
 export async function installRiftor(options) {
   const { os, arch } = detectPlatform();
-  const installDir = assertSafeTargetDir(options.installDir, "--install-dir");
+  // Refuse a shared/unmarked directory before downloading anything (#327).
+  const installDir = assertDedicatedInstallDir(options.installDir);
   const binDir = assertSafeTargetDir(options.binDir, "--bin-dir");
 
   const { releaseBaseUrl, tag } = await resolveReleaseBaseUrl({
@@ -295,6 +452,8 @@ export async function installRiftor(options) {
   const tempRoot = mkdtempSync(join(tmpdir(), "riftor-install-"));
   let stagingDir = "";
   let backupDir = "";
+  mkdirSync(dirname(installDir), { recursive: true });
+  const releaseLock = acquireInstallLock(installDir);
 
   try {
     const archivePath = join(tempRoot, archiveName);
@@ -324,9 +483,9 @@ export async function installRiftor(options) {
       throw new Error("Missing web-dist/index.html in extracted archive");
     }
 
-    mkdirSync(dirname(installDir), { recursive: true });
     mkdirSync(binDir, { recursive: true });
 
+    // Staging and backup are siblings of the normalized install dir.
     stagingDir = `${installDir}.tmp-${process.pid}`;
     rmSync(stagingDir, { recursive: true, force: true });
     mkdirSync(stagingDir, { recursive: true });
@@ -335,7 +494,10 @@ export async function installRiftor(options) {
     cpSync(srcExt, join(stagingDir, "riftor-extension.mjs"));
     cpSync(srcWebDir, join(stagingDir, "web-dist"), { recursive: true });
     chmodSync(join(stagingDir, "riftor"), 0o755);
+    writeFileSync(join(stagingDir, INSTALL_MARKER), INSTALL_MARKER_CONTENT);
 
+    // Re-check under the lock: the directory may have changed while downloading.
+    assertDedicatedInstallDir(installDir);
     if (existsSync(installDir)) {
       backupDir = `${installDir}.bak-${process.pid}`;
       rmSync(backupDir, { recursive: true, force: true });
@@ -346,17 +508,27 @@ export async function installRiftor(options) {
       renameSync(stagingDir, installDir);
       stagingDir = "";
     } catch (err) {
-      if (backupDir && existsSync(backupDir)) {
+      if (backupDir && existsSync(backupDir) && !existsSync(installDir)) {
         try {
           renameSync(backupDir, installDir);
+          backupDir = "";
         } catch {
-          // Best-effort restore
+          // Best-effort restore; the backup path is named below if it remains.
         }
       }
       throw err;
     }
 
     if (backupDir && existsSync(backupDir)) {
+      try {
+        preserveUnknownFiles(backupDir, installDir);
+      } catch (err) {
+        throw new Error(
+          `Riftor was installed, but some extra files could not be restored from ${backupDir} ` +
+            `(${err instanceof Error ? err.message : String(err)}). The backup was kept; ` +
+            "move anything you need from it into the install directory manually.",
+        );
+      }
       rmSync(backupDir, { recursive: true, force: true });
       backupDir = "";
     }
@@ -407,6 +579,7 @@ export async function installRiftor(options) {
     if (stagingDir && existsSync(stagingDir)) {
       rmSync(stagingDir, { recursive: true, force: true });
     }
+    releaseLock();
   }
 }
 
