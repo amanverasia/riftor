@@ -6,6 +6,15 @@ history, release artifacts and checksums.
 
 ## Unreleased
 
+### CLI
+
+- `riftor machines add` takes `--ssh-port` for the SSH port. `--port` is only the
+  control-plane connection flag now, so adding an SSH machine on a non-default port
+  works without also passing `--url`.
+- `riftor browser install --json` and `riftor browser status --force` are rejected
+  instead of silently ignored, and the `riftor approvals` help shows `--json` as
+  list-only.
+
 ## [1.14.0](https://github.com/amanverasia/riftor/releases/tag/v1.14.0) — 2026-12-17
 
 ### Terminal dashboard
