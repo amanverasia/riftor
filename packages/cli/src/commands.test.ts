@@ -239,6 +239,9 @@ test("riftor attach prints the transcript, follows new output and leaves on /qui
 describe("mistakes", () => {
   test.each([
     [["share", "create", "x", "--role", "owner"], /role/i],
+    [["share", "create", "x", "--engagement"], /Invalid --engagement \(missing value\)/],
+    [["share", "create", "x", "--engagement="], /Invalid --engagement \(missing value\)/],
+    [["status", "--json=maybe"], /Invalid --json "maybe"/],
     [["share", "create", "x", "--expires-hours", "-1"], /expires-hours/i],
     [["share", "explode"], "Unknown share subcommand: explode"],
     [["node"], "riftor node join"],

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   assertKnownFlags,
+  flagBool,
   flagStr,
   parseCliArgs,
   parseDataDir,
@@ -18,15 +19,67 @@ describe("parseCliArgs", () => {
     expect(flags).toEqual({ role: "viewer", tailscale: true });
   });
 
-  test("supports --key=value and turns missing values into true", () => {
-    const { flags } = parseCliArgs(["--port=5000", "--role"]);
-    expect(flags).toEqual({ port: "5000", role: true });
+  test("supports --key=value", () => {
+    const { flags } = parseCliArgs(["--port=5000", "--role=viewer"]);
+    expect(flags).toEqual({ port: "5000", role: "viewer" });
   });
 
-  test("flagStr only returns string values", () => {
+  test("a value flag with no value is an error, never silently absent", () => {
+    // The share-token case: a forgotten --engagement ID must not mint an
+    // unpinned token.
+    expect(() => parseCliArgs(["share", "create", "alice", "--engagement"])).toThrow(
+      /Invalid --engagement \(missing value\)/,
+    );
+    expect(() => parseCliArgs(["share", "create", "alice", "--engagement", "--role", "viewer"])).toThrow(
+      /Invalid --engagement \(missing value\)/,
+    );
+    for (const argv of [["--dir"], ["--url"], ["--host"], ["--token"], ["--workdir"], ["--engagement="], ["--dir", "  "]]) {
+      expect(() => parseCliArgs(argv)).toThrow(/missing value/);
+    }
+  });
+
+  test("flagStr distinguishes absent from present-without-value", () => {
     expect(flagStr({ role: "viewer" }, "role")).toBe("viewer");
-    expect(flagStr({ role: true }, "role")).toBeUndefined();
     expect(flagStr({}, "role")).toBeUndefined();
+    expect(() => flagStr({ engagement: true }, "engagement")).toThrow(/Invalid --engagement \(missing value\)/);
+    expect(() => flagStr({ engagement: "" }, "engagement")).toThrow(/missing value/);
+  });
+
+  test("--flag=false disables instead of enabling; other values are rejected", () => {
+    expect(parseCliArgs(["--json=false"]).flags).toEqual({ json: false });
+    expect(parseCliArgs(["--no-open=false"]).flags).toEqual({ "no-open": false });
+    expect(parseCliArgs(["--json=true"]).flags).toEqual({ json: true });
+    expect(() => parseCliArgs(["--json=maybe"])).toThrow(/Invalid --json "maybe": expected true or false/);
+    expect(() => parseCliArgs(["--json="])).toThrow(/Invalid --json/);
+  });
+
+  test("flagBool rejects string values instead of treating them as truthy", () => {
+    expect(flagBool({ json: true }, "json")).toBe(true);
+    expect(flagBool({ json: false }, "json")).toBe(false);
+    expect(flagBool({}, "json")).toBe(false);
+    expect(() => flagBool({ json: "false" }, "json")).toThrow(/Invalid --json "false"/);
+  });
+
+  test("--force is boolean and never swallows the next positional", () => {
+    const { positional, flags } = parseCliArgs(["browser", "install", "--force", "extra"]);
+    expect(positional).toEqual(["browser", "install", "extra"]);
+    expect(flags).toEqual({ force: true });
+  });
+
+  test("-- ends flag parsing", () => {
+    const { positional, flags } = parseCliArgs(["attach", "--", "--json", "ses_1"]);
+    expect(positional).toEqual(["attach", "--json", "ses_1"]);
+    expect(flags).toEqual({});
+  });
+
+  test("unknown flags do not consume the next positional", () => {
+    const { positional, flags } = parseCliArgs(["sessions", "list", "--jsn", "extra"]);
+    expect(positional).toEqual(["sessions", "list", "extra"]);
+    expect(flags).toEqual({ jsn: true });
+  });
+
+  test("negative-looking values are still consumed for validation", () => {
+    expect(parseCliArgs(["--expires-hours", "-1"]).flags).toEqual({ "expires-hours": "-1" });
   });
 });
 
@@ -45,6 +98,15 @@ describe("assertKnownFlags", () => {
     expect(() => assertKnownFlags({ out: "report.json" }, ["target"], "riftor engagements create")).toThrow(
       /--out/,
     );
+  });
+
+  test("rejects wrongly-typed values even when flags bypass the parser", () => {
+    expect(() => assertKnownFlags({ engagement: true }, ["engagement"], "usage")).toThrow(/missing value/);
+    expect(() => assertKnownFlags({ json: "false" }, ["json"], "usage")).toThrow(/Invalid --json "false"/);
+  });
+
+  test("rejects allowed flags missing from the registry", () => {
+    expect(() => assertKnownFlags({}, ["unregistered-flag"], "usage")).toThrow(/not registered/);
   });
 });
 
