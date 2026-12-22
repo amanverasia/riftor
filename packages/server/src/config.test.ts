@@ -14,6 +14,7 @@ import { loadConfig, loadSecrets, saveSecrets } from "./config.ts";
 
 // Never touch the real ~/.riftor: every test gets an isolated temp data dir.
 const ENV_KEYS = [
+  "RIFTOR_PORT",
   "RIFTOR_AUTH_TOKEN",
   "CAIDO_URL",
   "CAIDO_TOKEN",
@@ -202,5 +203,33 @@ describe("config file permissions", () => {
 
     expect(modeOf(configPath)).toBe(0o600);
     expect(modeOf(secretsPath)).toBe(0o600);
+  });
+});
+
+describe("loadConfig port validation", () => {
+  test("rejects invalid RIFTOR_PORT values before creating config", () => {
+    for (const value of ["abc", "99999", "-1", "3.5"]) {
+      process.env.RIFTOR_PORT = value;
+      expect(() => loadConfig({ dataDir: dir })).toThrow(
+        `Invalid RIFTOR_PORT "${value}": expected an integer between 0 and 65535`,
+      );
+    }
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  test("accepts a valid RIFTOR_PORT and ephemeral port 0", () => {
+    process.env.RIFTOR_PORT = "5000";
+    expect(loadConfig({ dataDir: dir }).port).toBe(5000);
+    process.env.RIFTOR_PORT = "0";
+    expect(loadConfig({ dataDir: dir }).port).toBe(0);
+    delete process.env.RIFTOR_PORT;
+    expect(loadConfig({ dataDir: dir, port: 0 }).port).toBe(0);
+    expect(loadConfig({ dataDir: dir }).port).toBe(4777);
+  });
+
+  test("rejects invalid programmatic port overrides", () => {
+    for (const port of [Number.NaN, 99999, -1, 3.5]) {
+      expect(() => loadConfig({ dataDir: dir, port })).toThrow(/Invalid port/);
+    }
   });
 });

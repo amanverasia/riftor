@@ -18,6 +18,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Verify tag matches package versions
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, sys
+          root = json.load(open("package.json"))["version"]
+          mismatched = {
+              path: json.load(open(path))["version"]
+              for path in sorted(glob.glob("packages/*/package.json"))
+              if json.load(open(path))["version"] != root
+          }
+          if mismatched:
+              sys.exit(f"Workspace versions disagree with root {root}: {mismatched}")
+          if os.environ["REF_TYPE"] == "tag":
+              tag = os.environ["REF_NAME"].removeprefix("v")
+              if tag != root:
+                  sys.exit(f"Tag {os.environ['REF_NAME']} does not match package.json version {root}")
+          print(f"Version check OK: {root}")
+          PY
+
       - uses: ./.github/actions/install-workspace
 
       - name: Typecheck workspace

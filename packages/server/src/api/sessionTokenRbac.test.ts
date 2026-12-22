@@ -309,4 +309,11 @@ describe("Session token RBAC and MCP engagement binding", () => {
     });
     expect(operatorList.status).toBe(200);
   });
+
+  test("malformed %-encoding in the engagement path is a 400 for every token type", async () => {
+    for (const token of [sessionToken, scopedOperatorToken, srv.config.authToken]) {
+      expect((await api("/api/engagements/%zz", token)).status).toBe(400);
+      expect((await api("/api/engagements/%", token)).status).toBe(400);
+    }
+  });
 });

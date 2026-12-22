@@ -54,7 +54,8 @@ export function readAuthTokenFromConfig(dataDir: string): string | undefined {
   return token;
 }
 
-function envPort(raw: string | undefined): number | undefined {
+/** Validates a client-side `RIFTOR_PORT` (1–65535; 0 is only for binding). */
+export function envPort(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   if (!/^\d+$/.test(raw)) throw new Error(`Invalid RIFTOR_PORT "${raw}": expected an integer between 1 and 65535`);
   const port = Number(raw);

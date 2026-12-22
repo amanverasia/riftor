@@ -78,7 +78,7 @@ function fakeDeps(root: string, state: FakeGitState, calls: string[]): UpdateDep
             writeFileSync(join(root, "package.json"), JSON.stringify({ name: "riftor", version: state.newVersion }));
           }
           return ok("Fast-forward\n");
-        case "bun install":
+        case "bun install --frozen-lockfile":
           return ok("installed\n");
         case "bun run build":
           return state.buildFails ? bad("fixture build failure") : ok("built\n");
@@ -136,8 +136,8 @@ describe("runUpdate", () => {
     expect(result.dependenciesInstalled).toBe(true);
     expect(result.built).toBe(true);
     expect(calls).toContain("git merge --ff-only origin/main");
-    expect(calls.indexOf("git merge --ff-only origin/main")).toBeLessThan(calls.indexOf("bun install"));
-    expect(calls.indexOf("bun install")).toBeLessThan(calls.indexOf("bun run build"));
+    expect(calls.indexOf("git merge --ff-only origin/main")).toBeLessThan(calls.indexOf("bun install --frozen-lockfile"));
+    expect(calls.indexOf("bun install --frozen-lockfile")).toBeLessThan(calls.indexOf("bun run build"));
     expect(formatUpdateResult(result)).toContain("Restart `riftor start`");
   });
 
@@ -153,7 +153,7 @@ describe("runUpdate", () => {
     expect(result.behind).toBe(3);
     expect(calls).toContain("git fetch origin --prune");
     expect(calls).not.toContain("git merge --ff-only origin/main");
-    expect(calls).not.toContain("bun install");
+    expect(calls).not.toContain("bun install --frozen-lockfile");
     expect(calls).not.toContain("bun run build");
     expect(formatUpdateResult(result)).toContain("Run `riftor update`");
   });
@@ -167,7 +167,7 @@ describe("runUpdate", () => {
 
     expect(result.updated).toBe(false);
     expect(calls).not.toContain("git merge --ff-only origin/main");
-    expect(calls).not.toContain("bun install");
+    expect(calls).not.toContain("bun install --frozen-lockfile");
     expect(calls).not.toContain("bun run build");
     expect(formatUpdateResult(result)).toContain("already up to date");
   });
@@ -181,7 +181,7 @@ describe("runUpdate", () => {
       /uncommitted tracked changes[\s\S]*packages\/cli\/src\/index\.ts[\s\S]*stash/,
     );
     expect(calls).not.toContain("git merge --ff-only origin/main");
-    expect(calls).not.toContain("bun install");
+    expect(calls).not.toContain("bun install --frozen-lockfile");
   });
 
   test("refuses to update a diverged branch", async () => {
@@ -282,7 +282,7 @@ describe("runUpdate", () => {
     expect(result.updated).toBe(true);
     expect(result.dependenciesInstalled).toBe(true);
     expect(result.built).toBe(false);
-    expect(calls).toContain("bun install");
+    expect(calls).toContain("bun install --frozen-lockfile");
     expect(calls).not.toContain("bun run build");
     expect(formatUpdateResult(result)).toContain("skipped (--no-build)");
   });
