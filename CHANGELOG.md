@@ -24,7 +24,7 @@ history, release artifacts and checksums.
 ### CLI
 
 - Missing flag values and `--flag=false` forms are no longer silently
-  misread: for example `riftor token create --engagement` with no ID errors
+  misread: for example `riftor share create --engagement` with no ID errors
   instead of minting an unpinned token.
 - `riftor approvals` with a misspelled subcommand errors with usage instead
   of silently listing pending approvals.
