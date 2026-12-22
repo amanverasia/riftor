@@ -56,7 +56,7 @@ Starts the control plane and prints the Mission Control URL with your token. The
 | `--no-auto-update` | Skip the source-checkout update check and relaunch. Also disabled by `RIFTOR_AUTO_UPDATE=0`. |
 | `--log-requests` | Write one JSON line per HTTP request to stderr. See [Monitoring and logs](/guides/monitoring/#log-every-request). |
 
-On a git source checkout, `start` checks the tracked upstream before boot, fast-forwards, installs dependencies, rebuilds, and relaunches itself so the new server code runs. If an update fails after the checkout has advanced, startup exits and the next start retries the unfinished update. You can also retry with `riftor update`. A running control plane checks again every six hours and warns when a restart will apply an update; it does not hot-swap server code. Standalone installs skip this check.
+On a git source checkout, `start` checks the tracked upstream before boot, fast-forwards, installs dependencies, rebuilds, and relaunches itself so the new server code runs. If an update fails after the checkout has advanced, startup exits and the next start retries the unfinished update. You can also retry with `bun run riftor update` from inside the checkout (a bare `riftor` would update a standalone install, if one is on your `PATH`, instead of the checkout). A running control plane checks again every six hours and warns when a restart will apply an update; it does not hot-swap server code. Standalone installs skip this check.
 
 It warns if Tailscale is requested but not installed or not running, and still starts.
 
