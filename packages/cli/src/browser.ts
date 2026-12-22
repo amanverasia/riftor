@@ -7,6 +7,7 @@ import {
   discoverBrowserRuntime,
   installManagedChromium,
 } from "@riftor/server";
+import { assertKnownFlags } from "./args.ts";
 
 export const BROWSER_USAGE = "riftor browser status [--json] [--dir <path>] | riftor browser install [--force] [--dir <path>]";
 
@@ -61,6 +62,7 @@ export async function runBrowserCommand(
   const runtimeDir = resolveRuntimeDir(flags, deps.env);
 
   if (sub === "status") {
+    assertKnownFlags(flags, ["json", "dir"], "riftor browser status [--json] [--dir <path>]");
     const rt = deps.discover(runtimeDir);
     if (flagBool(flags, "json")) {
       deps.out(JSON.stringify({ runtimeDir, ...rt }, null, 2));
@@ -80,6 +82,7 @@ export async function runBrowserCommand(
   }
 
   if (sub === "install") {
+    assertKnownFlags(flags, ["force", "dir"], "riftor browser install [--force] [--dir <path>]");
     const existing = deps.discover(runtimeDir);
     if (existing.found && !flagBool(flags, "force")) {
       deps.out(`Browser runtime already available: ${describeRuntime(existing)}`);
