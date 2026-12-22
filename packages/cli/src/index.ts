@@ -10,10 +10,8 @@ import {
   type Machine,
   type MachineReadiness,
   type NodeJoinTokenRecord,
-  type ServerWsEvent,
   type TailscaleStatus,
   type TelemetryPreview,
-  visibleText,
 } from "@riftor/contracts";
 import {
   configureTailscaleServe,
@@ -34,6 +32,7 @@ import {
   parseRole,
   parseScopeMode,
 } from "./args.ts";
+import { AttachStream, type AttachSocket } from "./attach.ts";
 import { BROWSER_USAGE, runBrowserCommand } from "./browser.ts";
 import { apiRequest, fetchTranscript, resolveClientTarget, type ClientTarget } from "./client.ts";
 import { formatDoctorReport, resolveDoctorTarget, runDoctor, summarizeDoctor } from "./doctor.ts";
@@ -583,44 +582,42 @@ async function cmdAttach(args: string[], flags: Record<string, string | boolean>
   const sessionId = args[0];
   if (!sessionId) throw new Error("Usage: riftor attach <sessionId>");
   const conn = resolveClientConn(flags);
-  for (const m of await fetchTranscript(conn, sessionId)) {
-    console.log(`[${m.role}/${m.kind}] ${m.content}`);
-  }
-
   const wsUrl = `${conn.baseUrl.replace(/^http/, "ws")}/ws?token=${encodeURIComponent(conn.token)}`;
-  const ws = new WebSocket(wsUrl);
-  ws.onmessage = (ev) => {
-    const event = JSON.parse(String(ev.data)) as ServerWsEvent;
-    if (event.type === "session.delta" && event.sessionId === sessionId) {
-      process.stdout.write(visibleText(event.delta));
-    } else if (event.type === "session.message" && event.message.sessionId === sessionId) {
-      console.log(`\n[${event.message.role}/${event.message.kind}] ${event.message.content}`);
-    } else if (event.type === "approval.created" && event.approval.sessionId === sessionId) {
-      console.log(`\n[APPROVAL NEEDED ${event.approval.id}] ${event.approval.title}: ${event.approval.message}`);
-    }
-  };
+  // Connect first and buffer live events while the transcript loads, so
+  // nothing emitted in between is lost; see AttachStream.
+  const stream = new AttachStream({
+    sessionId,
+    connect: () => new WebSocket(wsUrl) as unknown as AttachSocket,
+    fetchTranscript: () => fetchTranscript(conn, sessionId),
+    write: (text) => process.stdout.write(text),
+    log: (line) => console.log(line),
+  });
+  await stream.start();
 
   console.log(`\nAttached to ${sessionId}. Type prompt to send, /abort to abort, /quit to exit.\n`);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (trimmed === "/quit" || trimmed === "/exit") break;
-    if (trimmed === "/abort") {
-      await apiRequest(conn, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/abort`);
-      console.log("[aborted]");
-      continue;
+  try {
+    for await (const line of rl) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (trimmed === "/quit" || trimmed === "/exit") break;
+      if (trimmed === "/abort") {
+        await apiRequest(conn, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/abort`);
+        console.log("[aborted]");
+        continue;
+      }
+      await apiRequest(
+        conn,
+        "POST",
+        `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        { message: trimmed },
+        { timeoutMs: flags.timeout !== undefined ? conn.timeoutMs : null },
+      );
     }
-    await apiRequest(
-      conn,
-      "POST",
-      `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
-      { message: trimmed },
-      { timeoutMs: flags.timeout !== undefined ? conn.timeoutMs : null },
-    );
+  } finally {
+    stream.stop();
+    rl.close();
   }
-  ws.close();
-  rl.close();
 }
 
 const TUI_USAGE = "riftor tui [--engagement <id>]";
