@@ -273,6 +273,15 @@ export function migrateSchema(db: Database): void {
       goal_id TEXT PRIMARY KEY REFERENCES exploration_nodes(id) ON DELETE CASCADE,
       scan_json TEXT NOT NULL
     );
+    -- Corrupt running_scans rows are moved here at startup (issue #339) instead of
+    -- bricking the control plane or being silently deleted. No foreign key: the
+    -- record stays inspectable even if the goal node is later deleted.
+    CREATE TABLE IF NOT EXISTS running_scans_quarantine (
+      goal_id TEXT PRIMARY KEY,
+      scan_json TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      quarantined_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS session_tokens (
       session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
       token_hash TEXT NOT NULL UNIQUE
