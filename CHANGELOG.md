@@ -23,6 +23,12 @@ history, release artifacts and checksums.
 
 ### CLI
 
+- `riftor machines add` takes `--ssh-port` for the SSH port. `--port` is only the
+  control-plane connection flag now, so adding an SSH machine on a non-default port
+  works without also passing `--url`. Old scripts passing the SSH port as `--port 2222` will now target control-plane port 2222 and fail to connect; use `--ssh-port 2222`.
+- `riftor browser install --json` and `riftor browser status --force` are rejected
+  instead of silently ignored, and the `riftor approvals` help shows `--json` as
+  list-only.
 - Missing flag values and `--flag=false` forms are no longer silently
   misread: for example `riftor share create --engagement` with no ID errors
   instead of minting an unpinned token.
