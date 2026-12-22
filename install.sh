@@ -535,7 +535,7 @@ cp "${PAYLOAD_DIR}/riftor" "${STAGING_DIR}/riftor"
 cp "${PAYLOAD_DIR}/riftor-extension.mjs" "${STAGING_DIR}/riftor-extension.mjs"
 cp -R "${PAYLOAD_DIR}/web-dist" "${STAGING_DIR}/web-dist"
 chmod 0755 "${STAGING_DIR}/riftor"
-printf 'This directory is a dedicated Riftor install directory.\nInstallers and `riftor update` replace the Riftor payload here and preserve other files.\n' > "${STAGING_DIR}/${INSTALL_MARKER}"
+printf 'This directory is a dedicated Riftor install directory.\nInstallers and riftor update replace the Riftor payload here and preserve other files.\n' > "${STAGING_DIR}/${INSTALL_MARKER}"
 
 # Re-check under the lock: the directory may have changed while downloading.
 check_install_dir
