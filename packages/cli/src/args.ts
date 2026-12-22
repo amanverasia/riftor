@@ -33,6 +33,7 @@ const VALUE_FLAGS = new Set([
   "url",
   "host",
   "port",
+  "ssh-port",
   "token",
   "data-dir",
   "timeout",
