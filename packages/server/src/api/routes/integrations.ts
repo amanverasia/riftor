@@ -1,5 +1,9 @@
 import { evaluateScopeHost, isInfraHost, isPrivateOrRestrictedHost, normalizeHost } from "@riftor/contracts";
-import { burpToolRequiresDestination, inspectBurpCallArguments } from "../../burp/burpMcpClient.ts";
+import {
+  burpToolRequiresDestination,
+  burpToolRequiresUnscopedPrincipal,
+  inspectBurpCallArguments,
+} from "../../burp/burpMcpClient.ts";
 import { buildCurlFromCaido } from "../../caido/caidoClient.ts";
 import { saveSecrets } from "../../config.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
@@ -45,6 +49,12 @@ export async function integrationRoutes(ctx: RouteContext): Promise<Response | n
     const args = body.arguments ?? {};
     const requestedEngId = body.engagementId?.trim() || undefined;
     const pinnedEngagementId = sessionCtx?.engagementId || principal?.engagementId;
+    if (burpToolRequiresUnscopedPrincipal(body.name) && (sessionCtx || !principal || principal.engagementId)) {
+      return errJson(
+        "Forbidden: Burp proxy history, scanner issues and editor contents require an unscoped token",
+        403,
+      );
+    }
     if (pinnedEngagementId && requestedEngId && requestedEngId !== pinnedEngagementId) {
       return errJson("Forbidden: token restricted to another engagement", 403);
     }
