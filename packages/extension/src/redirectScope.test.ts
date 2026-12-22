@@ -129,7 +129,7 @@ describe("buildScopedCurlCommand", () => {
     expect(cmd).not.toMatch(/(^|\s)-L(\s|$)/);
     expect(cmd).toContain("-H 'Authorization: Bearer secret'");
     expect(cmd).toContain("-b 'sid=abc'");
-    expect(cmd).toContain(`-d '{"user":"admin"}'`);
+    expect(cmd).toContain(`--data-raw '{"user":"admin"}'`);
     expect(cmd).toContain(" -k");
     expect(cmd).toContain("'https://app.acme.test/api/login'");
   });

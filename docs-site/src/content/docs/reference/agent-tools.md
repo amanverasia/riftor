@@ -23,7 +23,7 @@ To connect a program of your own, use the [MCP server](/reference/mcp/) instead.
 | Tool | Parameters | Notes |
 | --- | --- | --- |
 | `riftor_recon` | `task`, `target`, `batchTasks`, `timeout` | **Untrusted.** See the [tasks](#recon-tasks). Doesn't follow redirects. |
-| `riftor_http` | `url`, `method`, `headers`, `body`, `cookie`, `followRedirects`, `insecure` | **Untrusted.** Checks the scope again for every redirect, and drops credentials when one leads to another origin. |
+| `riftor_http` | `url`, `method`, `headers`, `body`, `cookie`, `followRedirects`, `insecure` | **Untrusted.** Checks the scope again for every redirect, and drops credentials when one leads to another origin. Values are sent literally: an `@`-leading body is not read from a file, a header starting with `@` is refused, and `cookie` must be `name=value`. |
 | `riftor_probe` | `url`, `vulnClass`, `param`, `location`, `method`, `value`, `payloads`, `maxPayloads`, `intrusive` | **Untrusted.** Tests one parameter. See [probe classes](#probe-classes). |
 | `riftor_browser` | `action` and its parameters | **Untrusted.** See [Riftor Browser](/guides/browser/#the-agent-tool). |
 | `riftor_burp` | `status`, `tools`, `call` | **Untrusted.** See [Burp](/guides/burp-caido/#agent-tool). |
