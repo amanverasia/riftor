@@ -370,6 +370,63 @@ describe("riftor tui", () => {
     await app.finished;
   });
 
+  test("a slow bracketed paste never answers an approval", async () => {
+    const gate = addApproval({ kind: "out_of_scope", title: "Slow paste guard", details: { host: "slow-paste.test" } });
+    const { app, terminal } = open();
+    await live(app);
+    const index = attentionItems(app.model).findIndex((item) => item.approvalId === gate.id);
+    terminal.type(...Array<string>(Math.abs(index - app.ui.needsIndex)).fill(index > app.ui.needsIndex ? "j" : "k"));
+    expect(app.ui.needsIndex).toBe(index);
+    // Paste chunks arrive further apart than the 40ms escape timer, in small pieces: the
+    // remainder must stay paste, not become the a/h/d keys that answer the approval.
+    terminal.type("\x1b[200~had");
+    await Bun.sleep(150);
+    for (const chunk of ["a", "h", "d"]) {
+      terminal.type(chunk);
+      await Bun.sleep(60);
+    }
+    expect(srv.stores.getApproval(gate.id)?.status).toBe("pending");
+    expect(srv.stores.getEngagement(scenario.engagementId)?.scope.inScope).not.toContain("slow-paste.test");
+    terminal.type("\x1b[201~");
+    await Bun.sleep(100);
+    expect(srv.stores.getApproval(gate.id)?.status).toBe("pending");
+    app.stop();
+  });
+
+  test("stopping during startup never takes the terminal", async () => {
+    const sockets: FakeSocket[] = [];
+    const { app, terminal } = open({
+      openSocket: (url, token) => {
+        const socket = new FakeSocket(url, token);
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    // Ctrl-C while the startup requests are still in flight.
+    const starting = app.start();
+    app.stop();
+    await starting;
+    await app.finished;
+    expect(terminal.written).toBe("");
+    expect(terminal.rawModes).toEqual([]);
+    expect(terminal.listening).toBe(0);
+    expect(sockets).toHaveLength(0);
+    // Stopping again, and starting again, are both harmless no-ops.
+    app.stop();
+    await app.start();
+    expect(terminal.written).toBe("");
+    expect(terminal.rawModes).toEqual([]);
+  });
+
+  test("a startup failure after stopping is not reported as an error", async () => {
+    const { app, terminal } = open({ token: "not-a-token" });
+    const starting = app.start();
+    app.stop();
+    await starting;
+    expect(terminal.written).toBe("");
+    expect(terminal.rawModes).toEqual([]);
+  });
+
   test("reconnects, notices a silent connection, and stops when the token is revoked", async () => {
     const sockets: FakeSocket[] = [];
     let now = Date.now();

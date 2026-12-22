@@ -54,6 +54,13 @@ const TOAST_MS = 5000;
 const FRAME_MS = 33;
 /** How long an Escape waits for the rest of a key sequence. */
 const ESCAPE_MS = 40;
+/**
+ * How long an open bracketed paste waits for its next chunk. Far longer than an escape
+ * sequence: chunks of a large paste over a slow link can arrive well over 40ms apart, and
+ * flushing early would leave the remainder to be parsed as key presses. If even this runs
+ * out, the parser discards the remainder up to the paste-end marker instead.
+ */
+const PASTE_MS = 5000;
 const READ_ONLY = "Read-only: viewer tokens can't change anything.";
 /** Keys that only move around. Held down, several can arrive in one read. */
 const MOVES = new Set(["up", "down", "j", "k", "pageup", "pagedown", "home", "end", "g", "G", "tab", "backtab", "[", "]"]);
@@ -105,10 +112,22 @@ export class TuiApp {
    * terminal if the control plane can't be reached or refuses the token.
    */
   async start(): Promise<void> {
-    const [{ principal }, state] = await Promise.all([
-      this.api<{ principal: AuthPrincipal }>("GET", "/api/auth/me"),
-      this.api<WorkspaceState>("GET", "/api/state"),
-    ]);
+    if (this.stopped) return;
+    let principal: AuthPrincipal;
+    let state: WorkspaceState;
+    try {
+      [{ principal }, state] = await Promise.all([
+        this.api<{ principal: AuthPrincipal }>("GET", "/api/auth/me"),
+        this.api<WorkspaceState>("GET", "/api/state"),
+      ]);
+    } catch (error) {
+      // Stopped while signing in: the operator already quit, so there is nothing to report.
+      if (this.stopped) return;
+      throw error;
+    }
+    // Stopped while the startup requests were in flight (Ctrl-C, SIGTERM): startup must not
+    // go on to take the terminal, register listeners, or start timers nobody will clear.
+    if (this.stopped) return;
     this.model.principal = principal;
     const wanted = this.opts.engagementId;
     if (wanted) {
@@ -134,18 +153,30 @@ export class TuiApp {
     this.tickTimer = setInterval(() => this.tick(), 1000);
     this.fillPanes();
     this.draw();
+    if (this.stopped) {
+      // Stopped re-entrantly while taking the terminal: give it straight back.
+      this.stop();
+      return;
+    }
     void this.loadEngagement();
     this.connect();
   }
 
-  /** Gives the terminal back. Safe to call more than once. */
+  /**
+   * Gives the terminal back. Safe to call more than once, including before `start()` has
+   * finished: cleanup runs every time, so anything created after an early stop is still
+   * cleared and the terminal is restored whenever it was taken.
+   */
   stop(): void {
-    if (this.stopped) return;
     this.stopped = true;
     clearTimeout(this.frameTimer);
     clearTimeout(this.escapeTimer);
     clearTimeout(this.retryTimer);
     clearInterval(this.tickTimer);
+    this.frameTimer = undefined;
+    this.escapeTimer = undefined;
+    this.retryTimer = undefined;
+    this.tickTimer = undefined;
     for (const unsubscribe of this.unsubscribe.splice(0)) unsubscribe();
     const socket = this.socket;
     this.socket = null;
@@ -160,14 +191,18 @@ export class TuiApp {
 
   /** Handles what the terminal sent, which can be several keys or a part of one. */
   input(chunk: string): void {
+    if (this.stopped) return;
     clearTimeout(this.escapeTimer);
     const keys = this.parser.feed(chunk);
     if (keys.length > 1 && !keys.some((key) => key.name === "paste")) this.pressMany(keys);
     else for (const key of keys) this.press(key);
     if (this.parser.waiting) {
+      // An open paste gets far longer than an escape sequence (see PASTE_MS): flushing it
+      // on the escape timer would leave the rest of a slow paste to act as key presses.
+      const wait = this.parser.pasting ? PASTE_MS : ESCAPE_MS;
       this.escapeTimer = setTimeout(() => {
         for (const key of this.parser.flush()) this.press(key);
-      }, ESCAPE_MS);
+      }, wait);
     }
   }
 

@@ -55,6 +55,11 @@ history, release artifacts and checksums.
   loading, surfaces approvals already pending for the session, survives malformed live
   frames, and reports and reconnects after a dropped connection instead of silently
   going quiet.
+- Interrupting `riftor tui` while it is still starting no longer leaves the terminal in
+  raw mode or the alternate screen, or keeps the process alive.
+- A slow bracketed paste into `riftor tui` can no longer be cut short by the escape-key
+  timer and have its remainder act as key presses, so pasted text cannot answer an
+  approval, cancel or stop a session, or quit.
 
 ### Mission Control
 
