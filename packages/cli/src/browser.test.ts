@@ -84,3 +84,14 @@ test("browser status reports the runtime and --json includes the runtime dir", a
 
   await expect(runBrowserCommand(["bogus"], {}, h.deps)).rejects.toThrow("Usage: riftor browser");
 });
+
+test("browser flags are validated per subcommand", async () => {
+  const h = harness(NONE);
+  await expect(runBrowserCommand(["install"], { json: true }, h.deps)).rejects.toThrow(
+    "Unknown flag for this command: --json",
+  );
+  expect(h.installs).toHaveLength(0);
+  await expect(runBrowserCommand(["status"], { force: true }, h.deps)).rejects.toThrow(
+    "Unknown flag for this command: --force",
+  );
+});

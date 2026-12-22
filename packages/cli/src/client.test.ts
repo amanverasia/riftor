@@ -224,4 +224,55 @@ describe("apiRequest", () => {
       server.stop(true);
     }
   });
+
+  test("machines add --ssh-port is the SSH port, --port stays the control plane", async () => {
+    const addBodies: Array<Record<string, unknown>> = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/machines" && req.method === "POST") {
+          addBodies.push((await req.json()) as Record<string, unknown>);
+          return Response.json({ machine: { id: "mch_1", sshTarget: "op@10.0.0.5" } });
+        }
+        if (url.pathname === "/api/machines/mch_1/readiness" && req.method === "POST") {
+          return Response.json({
+            machine: { id: "mch_1", capabilities: { os: "linux", isKali: false } },
+            readiness: { status: "ready", online: true, providers: [], tools: { ok: [], broken: [] }, issues: [] },
+          });
+        }
+        return Response.json({ error: "not found" }, { status: 404 });
+      },
+    });
+    const add = async (extra: string[]) => {
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          "run",
+          join(import.meta.dir, "index.ts"),
+          "machines",
+          "add",
+          "kali",
+          "--ssh",
+          "op@10.0.0.5",
+          "--no-auth",
+          // Control-plane port only; must not leak into the SSH port.
+          "--port",
+          String(server.port),
+          "--token",
+          "test-token",
+          ...extra,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(await proc.exited).toBe(0);
+    };
+    try {
+      await add(["--ssh-port", "2222"]);
+      await add([]);
+      expect(addBodies.map((b) => b.sshPort)).toEqual([2222, 22]);
+    } finally {
+      server.stop(true);
+    }
+  });
 });
