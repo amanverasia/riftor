@@ -35,7 +35,7 @@ import {
   parseRole,
   parseScopeMode,
 } from "./args.ts";
-import { BROWSER_USAGE, runBrowserCommand } from "./browser.ts";
+import { runBrowserCommand } from "./browser.ts";
 import { apiRequest, fetchTranscript, resolveClientTarget, type ClientTarget } from "./client.ts";
 import { formatDoctorReport, resolveDoctorTarget, runDoctor, summarizeDoctor } from "./doctor.ts";
 import {
@@ -106,11 +106,12 @@ Usage:
   riftor engagements export <engagementId> [--out <file.json>]
   riftor engagements import <file.json>
   riftor machines list [--json]
-  riftor machines add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
+  riftor machines add <name> --ssh <user@host> [--ssh-port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth]
   riftor machines probe <machineId> [--no-auth] [--refresh] [--json]   (readiness diagnostics)
   riftor tui [--engagement <id>]                      (live terminal dashboard)
   riftor attach <sessionId>
-  riftor approvals [approve <id> | deny <id>] [--json]
+  riftor approvals [--json]
+  riftor approvals approve|deny <id>
   riftor telemetry [status|on|off|preview] [--json]
 
 Connection options (client commands):
@@ -480,13 +481,13 @@ function printReadiness(r: MachineReadiness): void {
 }
 
 const MACHINES_USAGE =
-  "riftor machines list | add <name> --ssh <user@host> [--port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth] | probe <machineId> [--no-auth] [--refresh] [--json]";
+  "riftor machines list | add <name> --ssh <user@host> [--ssh-port 22] [--identity ~/.ssh/id] [--workdir /tmp/riftor] [--no-auth] | probe <machineId> [--no-auth] [--refresh] [--json]";
 
 async function cmdMachines(args: string[], flags: Record<string, string | boolean>) {
   const sub = args[0] || "list";
   const subFlags: Record<string, readonly string[]> = {
     list: ["json"],
-    add: ["ssh", "port", "identity", "workdir", "no-auth"],
+    add: ["ssh", "ssh-port", "identity", "workdir", "no-auth"],
     probe: ["no-auth", "refresh", "json"],
   };
   assertKnownFlags(flags, [...CONN_FLAGS, ...(subFlags[sub] ?? [])], MACHINES_USAGE);
@@ -505,12 +506,12 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
   if (sub === "add") {
     const name = args[1];
     const sshTarget = flagStr(flags, "ssh");
-    if (!name || !sshTarget) throw new Error("Usage: riftor machines add <name> --ssh <user@host>");
+    if (!name || !sshTarget) throw new Error("Usage: riftor machines add <name> --ssh <user@host> [--ssh-port 22]");
     const { machine } = await apiRequest<{ machine: Machine }>(conn, "POST", "/api/machines", {
       name,
       kind: "ssh",
       sshTarget,
-      sshPort: parsePort(flags.port) ?? 22,
+      sshPort: parsePort(flags["ssh-port"], "ssh-port") ?? 22,
       sshIdentityFile: flagStr(flags, "identity"),
       remoteWorkdir: flagStr(flags, "workdir"),
     });
@@ -547,9 +548,11 @@ async function cmdMachines(args: string[], flags: Record<string, string | boolea
 async function cmdApprovals(args: string[], flags: Record<string, string | boolean>) {
   const sub = args[0];
   const isResolve = sub === "approve" || sub === "deny";
-  const usage = "riftor approvals [list | approve <id> | deny <id>] [--json]";
+  const usage = isResolve ? "riftor approvals approve|deny <id>" : "riftor approvals [list] [--json]";
   if (sub !== undefined && sub !== "list" && !isResolve) {
-    throw new Error(`Unknown approvals subcommand: ${sub}\nUsage: ${usage}`);
+    throw new Error(
+      `Unknown approvals subcommand: ${sub}\nUsage: riftor approvals [list] [--json]\n       riftor approvals approve|deny <id>`,
+    );
   }
   if (isResolve ? args.length > 2 : args.length > 1) {
     throw new Error(`Usage: ${usage}`);
@@ -890,7 +893,6 @@ async function main() {
   if (cmd === "doctor") return await cmdDoctor(flags);
   if (cmd === "update") return await cmdUpdate(flags);
   if (cmd === "browser") {
-    assertKnownFlags(flags, ["json", "dir", "force"], BROWSER_USAGE);
     process.exitCode = await runBrowserCommand(rest, flags);
     return;
   }
