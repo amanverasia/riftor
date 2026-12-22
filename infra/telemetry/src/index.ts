@@ -103,8 +103,32 @@ async function readJson(req: Request): Promise<{ ok: true; value: unknown } | { 
   }
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY_BYTES) return { ok: false, res: json({ error: "payload too large" }, 413) };
-  const text = await req.text();
-  if (text.length > MAX_BODY_BYTES) return { ok: false, res: json({ error: "payload too large" }, 413) };
+  // Stream the body with a byte counter (issue #343): a chunked request declares
+  // no content-length, and counting decoded characters would admit multi-byte
+  // bodies well over the byte cap. Abort as soon as the cap is exceeded instead
+  // of buffering the whole body first.
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  if (req.body) {
+    const reader = req.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, res: json({ error: "payload too large" }, 413) };
+      }
+      chunks.push(value);
+    }
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(bytes);
   try {
     return { ok: true, value: JSON.parse(text) };
   } catch {
