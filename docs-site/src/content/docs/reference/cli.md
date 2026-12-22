@@ -149,7 +149,7 @@ Opens a live dashboard in the terminal: what needs you, the agents with their tr
 riftor attach <sessionId>
 ```
 
-Prints the transcript, then streams live output. Type a line to send a prompt. `/abort` aborts the current turn. `/quit` or `/exit` detaches.
+Prints the transcript, then streams live output, including anything emitted while the transcript was loading and any approval already pending for the session. If the connection drops, attach says so and reconnects, resyncing without repeating output; an expired or revoked token is reported instead of retried. Type a line to send a prompt. `/abort` aborts the current turn. `/quit` or `/exit` detaches.
 
 ## `riftor approvals`
 
