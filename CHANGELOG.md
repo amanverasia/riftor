@@ -51,6 +51,10 @@ history, release artifacts and checksums.
 
 ### Fixes
 
+- `riftor_http` request values can no longer make curl read local files: an
+  `@`-leading body is sent literally, a header starting with `@` is refused,
+  and a cookie without `=` is refused instead of being read as a cookie-jar
+  file. Pass cookies as `name=value` and headers as `Key: Value`.
 - `riftor attach` no longer loses output or approvals emitted while the transcript is
   loading, surfaces approvals already pending for the session, survives malformed live
   frames, and reports and reconnects after a dropped connection instead of silently

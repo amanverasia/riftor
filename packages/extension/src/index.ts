@@ -312,6 +312,12 @@ function curlMetaTrailer(): string {
 /**
  * Build a single-hop curl command. It deliberately never passes `-L`: the
  * caller walks redirects itself so each Location can be scope-checked.
+ *
+ * Agent-supplied values must stay literal: curl reads a local file for
+ * `-d @file`, `-H @file`, and `-b <filename>` (a cookie value with no `=`),
+ * so the body goes through `--data-raw` (no `@` interpretation), a header
+ * starting with `@` is refused, and a cookie without `=` is refused instead
+ * of being treated as a cookie-jar path.
  */
 export function buildScopedCurlCommand(
   req: ScopedHttpRequest,
@@ -319,9 +325,23 @@ export function buildScopedCurlCommand(
 ): string {
   let cmd = `curl -s -D - -X '${shq(req.method)}' -w '${curlMetaTrailer()}'`;
   if (opts.insecure) cmd += " -k";
-  if (req.cookie) cmd += ` -b '${shq(req.cookie)}'`;
-  for (const h of req.headers) cmd += ` -H '${shq(h)}'`;
-  if (req.body) cmd += ` -d '${shq(req.body)}'`;
+  if (req.cookie) {
+    if (!req.cookie.includes("=")) {
+      throw new Error(
+        "Blocked cookie without '=': curl would read it as a cookie-jar file. Pass cookies as 'name=value'.",
+      );
+    }
+    cmd += ` -b '${shq(req.cookie)}'`;
+  }
+  for (const h of req.headers) {
+    if (h.trimStart().startsWith("@")) {
+      throw new Error(
+        "Blocked header starting with '@': curl would read headers from a local file. Pass headers as 'Key: Value'.",
+      );
+    }
+    cmd += ` -H '${shq(h)}'`;
+  }
+  if (req.body) cmd += ` --data-raw '${shq(req.body)}'`;
   cmd += ` '${shq(req.url)}'`;
   return cmd;
 }
