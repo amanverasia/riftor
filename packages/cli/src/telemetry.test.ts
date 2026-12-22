@@ -65,8 +65,8 @@ describe("riftor telemetry CLI", () => {
     const env = { RIFTOR_DATA_DIR: join(home, "from-env") };
     for (const sub of ["status", "preview", "on", "off"]) {
       for (const arg of ["--data-dir", "--data-dir=", "--data-dir=  "]) {
-        const { positional, flags } = parseCliArgs([sub, arg, "--json"]);
-        await expect(runTelemetryCommand(positional, flags, CONN_FLAGS, { home, env })).rejects.toThrow(/Invalid --data-dir/);
+        // Rejected at parse time, before any command runs.
+        expect(() => parseCliArgs([sub, arg, "--json"])).toThrow(/Invalid --data-dir \(missing value\)/);
       }
     }
     expect(readdirSync(home)).toEqual([]);
