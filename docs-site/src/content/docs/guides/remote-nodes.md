@@ -86,7 +86,7 @@ Riftor runs each tool it finds to confirm it works, so a broken binary (for exam
 For a host where you cannot install Riftor, register it as an agentless SSH machine:
 
 ```sh
-riftor machines add kali-lab --ssh user@host --port 22 --identity ~/.ssh/id_ed25519 --workdir /tmp/riftor
+riftor machines add kali-lab --ssh user@host --ssh-port 22 --identity ~/.ssh/id_ed25519 --workdir /tmp/riftor
 ```
 
 Riftor stages the extension on the host and starts the agent over SSH with a reverse tunnel (`-R`) so the extension can call back to the control plane. After adding, it runs the same readiness check. Pass `--no-auth` to skip the sign-in probe. Adding a machine needs an `admin` token.
