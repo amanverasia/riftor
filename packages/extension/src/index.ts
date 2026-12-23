@@ -347,6 +347,29 @@ export function buildScopedCurlCommand(
 }
 
 /**
+ * `riftor_probe` builds curl arguments from the agent-supplied param name.
+ * For header location the argument is `-H '<param>: <value>'`, so a param
+ * starting with `@` hits curl's `-H @file` header-file form; for query/body
+ * it is `--data-urlencode '<param>=<value>'`, where a param containing `@`
+ * hits the `name@filename` / `@filename` file-reading forms. Refuse those
+ * params instead of letting curl read a local file (same class as #333).
+ * JSON params are JSON-encoded into a `--data-raw` body and cookie params
+ * always carry `=`, so neither can trigger a file read.
+ */
+export function assertProbeParamCurlSafe(param: string, location: ProbeLocation): void {
+  if (location === "header" && param.trimStart().startsWith("@")) {
+    throw new Error(
+      "Blocked probe header param starting with '@': curl would read headers from a local file. Pass a header name such as 'X-Custom'.",
+    );
+  }
+  if ((location === "query" || location === "body") && param.includes("@")) {
+    throw new Error(
+      "Blocked probe param containing '@': curl --data-urlencode would read a local file (name@filename form). Pass a plain parameter name.",
+    );
+  }
+}
+
+/**
  * Resolve an agent-supplied report output path and verify it stays inside
  * the workspace. The final absolute path is checked with `path.relative`
  * (rejecting `..`-prefixed or absolute results, which also defeats
@@ -1336,6 +1359,7 @@ else need "feroxbuster, ffuf or gobuster"; fi`,
       if (!PROBE_LOCATIONS.includes(location)) throw new Error(`Unsupported location: ${params.location}`);
       const param = String(params.param || "").trim();
       if (!param) throw new Error("param is required");
+      assertProbeParamCurlSafe(param, location);
       const method = (params.method as "GET" | "POST") ?? (location === "body" || location === "json" ? "POST" : "GET");
       const limit = Math.min(40, Math.max(1, Number(params.maxPayloads ?? 12) || 12));
       const intrusive = Boolean(params.intrusive);
@@ -1367,7 +1391,7 @@ else need "feroxbuster, ffuf or gobuster"; fi`,
         } else if (location === "body") {
           parts.push("-X", method, `--data-urlencode '${shq(`${param}=${value}`)}'`);
         } else if (location === "json") {
-          parts.push("-X", method, "-H", "'Content-Type: application/json'", `--data '${shq(`{${JSON.stringify(param)}:${jsonValue(value)}}`)}'`);
+          parts.push("-X", method, "-H", "'Content-Type: application/json'", `--data-raw '${shq(`{${JSON.stringify(param)}:${jsonValue(value)}}`)}'`);
         } else if (location === "header") {
           parts.push("-H", `'${shq(`${param}: ${value}`)}'`);
         } else {
