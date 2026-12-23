@@ -217,6 +217,52 @@ function resolvePort(override: number | undefined): number {
   return Number(raw);
 }
 
+/**
+ * Mints the master token on first start, exclusively: the config file is
+ * created with `wx`, so when two processes race against a fresh data
+ * directory exactly one wins and the other adopts the winner's persisted
+ * token instead of overwriting it (which would invalidate saved links and
+ * leave the running server with a token that is not on disk).
+ */
+function createOrAdoptMasterToken(configPath: string): string {
+  const minted = randomBytes(32).toString("hex");
+  try {
+    writeFileSync(configPath, JSON.stringify({ authToken: minted }, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+    });
+    try {
+      chmodSync(configPath, 0o600);
+    } catch {
+      // ignore on platforms without POSIX chmod
+    }
+    return minted;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  // Lost the race: adopt the winner's token. The winner creates the file
+  // before writing it, so briefly retry while its write lands.
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const read = readJsonObject(configPath);
+    const persistedToken = read.value?.authToken;
+    if (!read.error && typeof persistedToken === "string" && persistedToken.trim().length > 0) {
+      return persistedToken;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  const read = readJsonObject(configPath);
+  const reason = read.error ?? 'missing a non-empty "authToken"';
+  const { backupPath } = preserveCorruptFile(configPath);
+  throw new Error(
+    `Riftor cannot read ${configPath}: ${reason}.\n` +
+      `The file was preserved at ${backupPath} and NO new auth token was generated.\n` +
+      `Fix the JSON in ${configPath} to restore access, or deliberately delete it to mint a new token ` +
+      `(links using the old master token will stop working). ` +
+      `Separately issued access tokens remain valid until they expire or are revoked.`,
+  );
+}
+
 export function loadConfig(
   overrides: Loose<Partial<{
     dataDir: string;
@@ -259,8 +305,7 @@ export function loadConfig(
       }
     }
     if (!token) {
-      token = randomBytes(32).toString("hex");
-      ensurePrivateFile(configPath, JSON.stringify({ authToken: token }, null, 2));
+      token = createOrAdoptMasterToken(configPath);
     }
   }
 

@@ -108,7 +108,9 @@ export class SessionManager {
   private static readonly MAX_RETIRED_SESSIONS = 2_000;
 
   private readonly runtimes = new Map<string, LiveRuntime>();
-  private readonly sessionTokens = new Map<string, SessionTokenContext>();
+  // `persisted` marks remote-node tokens also stored in the DB (they outlive a
+  // control-plane restart); local tokens exist only in this cache.
+  private readonly sessionTokens = new Map<string, SessionTokenContext & { persisted: boolean }>();
   private readonly stderr = new StderrBuffer((sessionId, text) => this.recordDiagnostic(sessionId, text));
   readonly models: ModelCatalog;
   private readonly pendingUiToApproval = new Map<string, string>();
@@ -315,11 +317,13 @@ export class SessionManager {
     if (this.shuttingDown) return;
 
     for (const sessionId of result.lostSessionIds) {
+      // Revoke even with no live runtime (e.g. after a control-plane restart):
+      // a lost session's token must not stay valid from cache or the DB.
+      this.revokeSessionToken(sessionId);
       const rt = this.runtimes.get(sessionId);
       if (rt) {
         rt.stopped = true;
         this.markSessionRetired(sessionId);
-        this.revokeSessionToken(sessionId);
         this.budgetTurnOverrides.delete(sessionId);
         rt.piClient?.stop();
         rt.acpClient?.stop();
@@ -359,13 +363,29 @@ export class SessionManager {
 
   verifySessionToken(token: string): SessionTokenContext | null {
     const known = this.sessionTokens.get(token);
-    if (known) return known;
+    if (known) {
+      // A cached token is never trusted blindly: the session may have been
+      // stopped/archived/deleted (or its token revoked) since it was cached.
+      const session = this.stores.getSession(known.sessionId);
+      if (
+        !session ||
+        isTerminalSessionStatus(session.status) ||
+        session.engagementId !== known.engagementId ||
+        session.machineId !== known.machineId ||
+        (known.persisted && this.stores.tokens.findTokenSession(token) !== known.sessionId)
+      ) {
+        this.sessionTokens.delete(token);
+        return null;
+      }
+      const { persisted: _persisted, ...context } = known;
+      return context;
+    }
     // An agent on a remote node keeps its token while the control plane restarts.
     const sessionId = this.stores.tokens.findTokenSession(token);
     const session = sessionId ? this.stores.getSession(sessionId) : null;
     if (!session || isTerminalSessionStatus(session.status)) return null;
     const context = { sessionId: session.id, engagementId: session.engagementId, machineId: session.machineId };
-    this.sessionTokens.set(token, context);
+    this.sessionTokens.set(token, { ...context, persisted: true });
     return context;
   }
 
@@ -416,11 +436,14 @@ export class SessionManager {
     this.stderr.flush(sessionId);
     this.expireApprovals(sessionId, "The session ended");
     this.releaseIdleListeners(sessionId, { ok: false, error: "the session was stopped" });
+    // Revoke unconditionally, before the runtime check: after a restart a
+    // session can have a cached/persisted token but no live runtime, and
+    // stop/settle/archive must still kill that token.
+    this.revokeSessionToken(sessionId);
     const rt = this.runtimes.get(sessionId);
     if (!rt) return;
     rt.stopped = true;
     this.markSessionRetired(sessionId);
-    this.revokeSessionToken(sessionId);
     this.budgetTurnOverrides.delete(sessionId);
     if (rt.kind === "remote_node" && rt.machineId && this.nodeHub) {
       this.nodeHub.stopRemoteSession(rt.machineId, sessionId);
@@ -574,6 +597,7 @@ export class SessionManager {
       sessionId: session.id,
       engagementId: engagement.id,
       machineId: machine.id,
+      persisted: false,
     });
 
     const secrets = loadSecrets(this.config.dataDir);
@@ -615,6 +639,8 @@ export class SessionManager {
       };
       this.runtimes.set(session.id, nodeRt);
       this.stores.tokens.saveSessionToken(session.id, sessionToken);
+      const cached = this.sessionTokens.get(sessionToken);
+      if (cached) cached.persisted = true;
       try {
         const started = await this.nodeHub.startRemoteSession(machine.id, {
           sessionId: session.id,

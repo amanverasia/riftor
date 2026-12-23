@@ -54,6 +54,13 @@ history, release artifacts and checksums.
 
 ### Fixes
 
+- Stopping, settling or archiving a session now revokes its session token
+  even when no live runtime exists (for example after a control-plane
+  restart before the node reconnects), and cached session tokens are
+  revalidated on use instead of staying valid until the process restarts.
+- Two Riftor processes starting at the same time against a fresh data
+  directory no longer race on the master token: exactly one config is
+  created and the other start adopts its token instead of overwriting it.
 - Revoking a node join token now disconnects its node immediately, including a
   connection that has not finished joining, and a connected node is
   disconnected when its token expires instead of staying connected past the
