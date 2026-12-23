@@ -86,10 +86,9 @@ test("forwards public resolutions and private addresses explicitly in-scope by C
   expect(forwarded).toEqual(["send_http1_request", "send_http1_request"]);
 });
 
-test("resolution failure fails open for the resolved dimension, matching other tools", async () => {
-  // assessPrivateHost policy: no addresses means no resolved-address block;
-  // the literal/scope checks above still apply. Burp's own resolver may see
-  // names the control plane cannot, so blocking here would break those.
-  expect((await call("unresolvable.scope.test")).status).toBe(200);
-  expect(forwarded).toEqual(["send_http1_request"]);
+test("resolution failure fails closed for Burp", async () => {
+  // Burp re-resolves at connect time with no pinning, so a destination the
+  // control plane cannot verify is blocked rather than forwarded.
+  expect((await call("unresolvable.scope.test")).status).toBe(403);
+  expect(forwarded).toEqual([]);
 });

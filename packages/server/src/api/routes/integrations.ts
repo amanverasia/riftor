@@ -80,16 +80,24 @@ export async function integrationRoutes(ctx: RouteContext): Promise<Response | n
         // DNS-check every destination, like the other network paths: an
         // in-scope hostname whose A/AAAA records point at loopback, LAN or
         // metadata addresses is blocked unless that address itself is
-        // explicitly listed in-scope by IP/CIDR. Resolution failure fails
-        // open for the resolved dimension only (literal check still applies),
-        // matching assessPrivateHost policy elsewhere; check-to-connect
-        // rebinding through Burp's own resolver remains a residual risk.
+        // explicitly listed in-scope by IP/CIDR. Unlike the other network
+        // paths, Burp fails closed when resolution fails or times out: Burp
+        // would resolve again at connect time with no pinning, so an
+        // unverifiable destination is blocked rather than forwarded.
+        // Check-to-connect rebinding through Burp's own resolver remains a
+        // residual risk for destinations that do resolve.
         const assessment = await assessPrivateHost(
           host,
           scope,
           ctx.hostAddressResolver ?? defaultHostAddressResolver,
           { timeoutMs: 2000 },
         );
+        if (assessment.resolutionFailed) {
+          return errJson(
+            `Blocked Burp call: could not resolve ${host} to verify it is not a private address`,
+            403,
+          );
+        }
         if (assessment.requiresOperatorConfirmation) {
           return errJson(`Blocked Burp call: ${assessment.reason}`, 403);
         }
