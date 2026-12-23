@@ -58,6 +58,11 @@ history, release artifacts and checksums.
   connection that has not finished joining, and a connected node is
   disconnected when its token expires instead of staying connected past the
   deadline.
+- Burp proxy history, scanner issues, active-editor and Repeater-tab tools
+  now require an
+  unscoped token, like Caido proxy history: engagement-pinned and session
+  tokens get `403` instead of reading or writing Burp project state
+  that spans every engagement. Other Burp tools are unchanged.
 - `riftor_http` request values can no longer make curl read local files: an
   `@`-leading body is sent literally, a header starting with `@` is refused,
   and a cookie without `=` is refused instead of being read as a cookie-jar

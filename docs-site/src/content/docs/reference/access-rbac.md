@@ -78,6 +78,7 @@ These are not admin-only, but they act on the whole install rather than one enga
 - `POST /api/machines/<id>/probe` and `POST /api/machines/<id>/readiness`
 - `POST /api/engagements/sample` and `POST /api/engagements/import`
 - `GET /api/caido/requests`, `GET /api/caido/requests/<id>`, and `POST /api/caido/requests/<id>/attach` (install-wide Caido proxy history)
+- Burp proxy history, scanner issues, active-editor and Repeater-tab tools via `POST /api/burp/call` and `POST /api/agent/burp/call` (install-wide Burp project state; other Burp tools stay available to pinned and session tokens within their engagement's scope)
 
 ## Creating and managing access tokens
 
