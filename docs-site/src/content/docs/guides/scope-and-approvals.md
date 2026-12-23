@@ -27,7 +27,7 @@ The matcher (`scopeMatcher.ts` in `@riftor/contracts`) is anchored on label boun
 - It checks `outOfScope` before `inScope`, so an exclusion always wins.
 - Ambiguous numeric IP spellings (octal, hex, 32-bit integer) are treated as out of scope rather than guessed at.
 - Well-known OSINT infrastructure such as `crt.sh`, `api.shodan.io` and `web.archive.org` is exempt.
-- Riftor's own metadata tools (`riftor_scope`, `riftor_asset`, `riftor_exploration` and similar), local file utilities and shell variables are not treated as network targets, and heredocs are skipped.
+- Riftor's own metadata tools (`riftor_scope`, `riftor_asset`, `riftor_exploration` and similar), local file utilities and shell variables are not treated as network targets. Heredoc bodies written to a file by a non-executing command (for example `cat > notes.txt <<EOF`) are skipped, but a heredoc fed to an interpreter or shell (`bash <<EOF`, `python3 - <<EOF`) is code, so hosts inside it are checked like any other command.
 
 Each host gets one of three verdicts: `in_scope`, `out_of_scope` or `unlisted` (matches nothing).
 
