@@ -43,6 +43,9 @@ history, release artifacts and checksums.
   bytes, so chunked requests cannot bypass it.
 - A malformed percent-encoding in an engagement path returns 400 instead of
   500.
+- `riftor_probe` refuses parameter names that would make curl read a local
+  file (`@`-leading header params, `@` in query/body params), matching the
+  `riftor_http` guards.
 
 ### Contributors
 
