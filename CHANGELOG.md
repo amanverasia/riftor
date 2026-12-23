@@ -54,6 +54,10 @@ history, release artifacts and checksums.
 
 ### Fixes
 
+- The bash scope gate no longer skips heredoc bodies fed to an interpreter
+  or shell (`bash <<EOF`, `python3 - <<EOF`): hosts inside them are checked
+  against scope like any other command. Heredocs written to a file by a
+  non-executing command such as `cat` are still skipped.
 - Stopping, settling or archiving a session now revokes its session token
   even when no live runtime exists (for example after a control-plane
   restart before the node reconnects), and cached session tokens are

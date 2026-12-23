@@ -1068,9 +1068,30 @@ export function extractHostsFromCommand(cmd: string): string[] {
   if (typeof cmd !== "string" || !cmd.trim()) return [];
   const out = new Set<string>();
 
+  // Heredoc bodies are data only when every command on the heredoc's command
+  // line is a non-executing local/Riftor sink (`cat > notes.txt <<EOF`).
+  // When the body feeds an interpreter or shell (`bash <<EOF`,
+  // `python3 - <<EOF`, `cat <<EOF | bash`) — or any command we cannot prove
+  // is a data sink — the body is code, so it stays in the text and its hosts
+  // are extracted like any other command. Stripping it unconditionally let
+  // an interpreter heredoc reach out-of-scope/private hosts with no prompt.
   const withoutHeredocs = cmd.replace(
-    /<<-?\s*(['"]?)([A-Za-z0-9_]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\s|$)/g,
-    "\n",
+    /(?<!<)<<-?(?!<)\s*(['"]?)([A-Za-z0-9_]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2(?=\s|$)/g,
+    (match, _quote: string, _delimiter: string, offset: number) => {
+      const lineStart = cmd.lastIndexOf("\n", offset - 1) + 1;
+      const lineEnd = cmd.indexOf("\n", offset);
+      const headerLine = cmd.slice(lineStart, lineEnd === -1 ? cmd.length : lineEnd);
+      const leadingCmds = splitShellPipelines(headerLine).flatMap((pipeline) =>
+        pipeline.map(extractLeadingCommand),
+      );
+      const dataSinkOnly =
+        leadingCmds.length > 0 &&
+        leadingCmds.every(
+          (c) => LOCAL_FILE_CMDS.has(c) || NON_NETWORK_RIFTOR_CMDS.has(c),
+        );
+      // Keep the header line either way so other commands on it are checked.
+      return dataSinkOnly ? `${headerLine}\n` : match;
+    },
   );
 
   const urlRe =
