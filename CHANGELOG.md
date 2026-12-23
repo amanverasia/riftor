@@ -54,6 +54,11 @@ history, release artifacts and checksums.
 
 ### Fixes
 
+- Burp calls now DNS-check their destinations on the control plane: an
+  in-scope hostname resolving to a loopback, private or metadata address is
+  blocked unless that address itself is explicitly listed in-scope by
+  IP/CIDR, matching the other network paths. Check-to-connect rebinding
+  through Burp's own resolver remains a residual risk.
 - Stopping, settling or archiving a session now revokes its session token
   even when no live runtime exists (for example after a control-plane
   restart before the node reconnects), and cached session tokens are

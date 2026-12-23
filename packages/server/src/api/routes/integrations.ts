@@ -1,4 +1,4 @@
-import { evaluateScopeHost, isInfraHost, isPrivateOrRestrictedHost, normalizeHost } from "@riftor/contracts";
+import { assessPrivateHost, evaluateScopeHost, isInfraHost, normalizeHost } from "@riftor/contracts";
 import {
   burpToolRequiresDestination,
   burpToolRequiresUnscopedPrincipal,
@@ -6,6 +6,7 @@ import {
 } from "../../burp/burpMcpClient.ts";
 import { buildCurlFromCaido } from "../../caido/caidoClient.ts";
 import { saveSecrets } from "../../config.ts";
+import { defaultHostAddressResolver } from "../../browser/scopeGuard.ts";
 import { redactForViewer } from "../../security/viewerRedaction.ts";
 import { errJson, json } from "../http.ts";
 import { object, readBody, requiredText, text } from "../requestBody.ts";
@@ -76,11 +77,21 @@ export async function integrationRoutes(ctx: RouteContext): Promise<Response | n
         if (verdict.verdict === "out_of_scope" || (verdict.verdict === "unlisted" && scope.mode === "strict")) {
           return errJson(`Blocked Burp call: ${verdict.message}`, 403);
         }
-        if (verdict.verdict !== "in_scope" && isPrivateOrRestrictedHost(host)) {
-          return errJson(
-            `Blocked Burp call: private/loopback/metadata host "${host}" is not explicitly in-scope`,
-            403,
-          );
+        // DNS-check every destination, like the other network paths: an
+        // in-scope hostname whose A/AAAA records point at loopback, LAN or
+        // metadata addresses is blocked unless that address itself is
+        // explicitly listed in-scope by IP/CIDR. Resolution failure fails
+        // open for the resolved dimension only (literal check still applies),
+        // matching assessPrivateHost policy elsewhere; check-to-connect
+        // rebinding through Burp's own resolver remains a residual risk.
+        const assessment = await assessPrivateHost(
+          host,
+          scope,
+          ctx.hostAddressResolver ?? defaultHostAddressResolver,
+          { timeoutMs: 2000 },
+        );
+        if (assessment.requiresOperatorConfirmation) {
+          return errJson(`Blocked Burp call: ${assessment.reason}`, 403);
         }
       }
     }
