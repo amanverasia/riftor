@@ -100,7 +100,7 @@ describe("Burp MCP routes, RBAC, secrets masking, and methodology backfill", () 
       { mode: 0o600 },
     );
 
-    srv = await startRiftorServer({ dataDir: tmpDir, port: 0, host: "127.0.0.1" });
+    srv = await startRiftorServer({ dataDir: tmpDir, port: 0, host: "127.0.0.1", hostAddressResolver: async () => ["93.184.215.14"] });
 
     const engA = srv.stores.createEngagement({
       name: "Acme Scope",
