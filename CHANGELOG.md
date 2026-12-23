@@ -43,6 +43,9 @@ history, release artifacts and checksums.
   bytes, so chunked requests cannot bypass it.
 - A malformed percent-encoding in an engagement path returns 400 instead of
   500.
+- `riftor_probe` refuses parameter names that would make curl read a local
+  file (`@`-leading header params, `@` in query/body params), matching the
+  `riftor_http` guards.
 
 ### Contributors
 
@@ -55,9 +58,10 @@ history, release artifacts and checksums.
   connection that has not finished joining, and a connected node is
   disconnected when its token expires instead of staying connected past the
   deadline.
-- Burp proxy history, scanner issues and active-editor tools now require an
+- Burp proxy history, scanner issues, active-editor and Repeater-tab tools
+  now require an
   unscoped token, like Caido proxy history: engagement-pinned and session
-  tokens get `403` instead of reading (or overwriting) Burp project state
+  tokens get `403` instead of reading or writing Burp project state
   that spans every engagement. Other Burp tools are unchanged.
 - `riftor_http` request values can no longer make curl read local files: an
   `@`-leading body is sent literally, a header starting with `@` is refused,
@@ -72,6 +76,11 @@ history, release artifacts and checksums.
 - A slow bracketed paste into `riftor tui` can no longer be cut short by the escape-key
   timer and have its remainder act as key presses, so pasted text cannot answer an
   approval, cancel or stop a session, or quit.
+- Browser contexts returned by a remote node can no longer claim another
+  engagement, session or machine, or use a crafted context id to write
+  screenshot evidence outside the evidence directory. Identity is pinned by
+  the control plane, invalid or colliding context ids are refused, and
+  screenshot filenames are server-generated.
 
 ### Mission Control
 

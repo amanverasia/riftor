@@ -19,6 +19,7 @@ const INSTALL_WIDE_TOOLS = [
   "get_scanner_issues",
   "get_active_editor_contents",
   "set_active_editor_contents",
+  "create_repeater_tab",
 ];
 
 describe("Burp install-wide tools require an unscoped principal (#331)", () => {

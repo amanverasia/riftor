@@ -494,13 +494,14 @@ export function burpToolRequiresDestination(name: string): boolean {
 /**
  * Tools that read or write install-wide Burp project state: proxy history,
  * scanner issues and the active editor span every engagement in the Burp
- * project, so — like Caido proxy history — they require an unscoped
- * principal. Engagement-pinned and session tokens are refused.
+ * project, and creating a Repeater tab writes into that shared project, so
+ * — like Caido proxy history — they require an unscoped principal.
+ * Engagement-pinned and session tokens are refused.
  */
 const INSTALL_WIDE_BURP_TOOLS = new Set([
   "get_proxy_history", "get_proxy_history_regex", "get_proxy_http_history", "get_proxy_http_history_regex",
   "get_proxy_websocket_history", "get_proxy_websocket_history_regex", "get_scanner_issues",
-  "get_active_editor_contents", "set_active_editor_contents",
+  "get_active_editor_contents", "set_active_editor_contents", "create_repeater_tab",
 ]);
 
 export function burpToolRequiresUnscopedPrincipal(name: string): boolean {
