@@ -129,10 +129,20 @@ describe("Caido proxy history requires an unscoped principal (#202)", () => {
     unscopedViewerToken = srv.stores.tokens.createAccessToken({ label: "Unscoped viewer", role: "viewer" }).rawToken;
 
     const localMachineId = srv.stores.listMachines().find((m) => m.kind === "local")!.id;
+    srv.stores.createSessionRecord({
+      id: "ses_fake_202",
+      engagementId: engAId,
+      machineId: localMachineId,
+      provider: "omp",
+      role: "tester",
+      title: "Synthetic session",
+      workdir: dir,
+    });
     (srv.sessionManager as unknown as { sessionTokens: Map<string, unknown> }).sessionTokens.set(sessionToken, {
       sessionId: "ses_fake_202",
       engagementId: engAId,
       machineId: localMachineId,
+      persisted: false,
     });
   });
 
