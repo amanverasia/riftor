@@ -869,6 +869,17 @@ const LOCAL_FILE_CMDS = new Set([
   "diff",
 ]);
 
+/**
+ * Heredoc recipients whose stdin is provably data, not code. Narrower than
+ * LOCAL_FILE_CMDS: sqlite3 (`.shell`), awk (`-f -`, `system()`) and sed
+ * (`-f -`, `e`) can execute their stdin, so their heredoc bodies are
+ * scanned like interpreter bodies. Their data-heredoc false positives are
+ * acceptable fail-closed.
+ */
+const HEREDOC_DATA_SINK_CMDS = new Set(
+  [...LOCAL_FILE_CMDS].filter((c) => c !== "sqlite3" && c !== "awk" && c !== "sed"),
+);
+
 /** Local output generators whose arguments can still feed a downstream network tool via a pipe. */
 const DATA_PIPE_CMDS = new Set(["echo", "printf"]);
 
@@ -1087,7 +1098,7 @@ export function extractHostsFromCommand(cmd: string): string[] {
       const dataSinkOnly =
         leadingCmds.length > 0 &&
         leadingCmds.every(
-          (c) => LOCAL_FILE_CMDS.has(c) || NON_NETWORK_RIFTOR_CMDS.has(c),
+          (c) => HEREDOC_DATA_SINK_CMDS.has(c) || NON_NETWORK_RIFTOR_CMDS.has(c),
         );
       // Keep the header line either way so other commands on it are checked.
       return dataSinkOnly ? `${headerLine}\n` : match;

