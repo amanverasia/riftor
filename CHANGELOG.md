@@ -62,6 +62,12 @@ history, release artifacts and checksums.
   even when no live runtime exists (for example after a control-plane
   restart before the node reconnects), and cached session tokens are
   revalidated on use instead of staying valid until the process restarts.
+- Burp calls now DNS-check their destinations on the control plane: an
+  in-scope hostname resolving to a loopback, private or metadata address is
+  blocked unless that address itself is explicitly listed in-scope by
+  IP/CIDR, matching the other network paths, and a destination that cannot
+  be resolved is blocked (fail closed). Check-to-connect rebinding through
+  Burp's own resolver remains a residual risk.
 - Two Riftor processes starting at the same time against a fresh data
   directory no longer race on the master token: exactly one config is
   created and the other start adopts its token instead of overwriting it.

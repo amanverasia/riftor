@@ -1,4 +1,4 @@
-import type { AuthPrincipal, Engagement } from "@riftor/contracts";
+import type { AuthPrincipal, Engagement, HostAddressResolver } from "@riftor/contracts";
 import type { BrowserHub } from "../../browser/browserHub.ts";
 import type { BurpMcpClient } from "../../burp/burpMcpClient.ts";
 import type { CaidoClient } from "../../caido/caidoClient.ts";
@@ -24,6 +24,8 @@ export interface RouteDeps {
   caido: CaidoClient;
   burp: BurpMcpClient;
   webhookNotifier?: WebhookNotifier;
+  /** DNS resolver for private-host checks (tests inject a fake). */
+  hostAddressResolver?: HostAddressResolver | undefined;
 }
 
 /**

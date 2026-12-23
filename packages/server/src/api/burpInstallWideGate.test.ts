@@ -32,7 +32,7 @@ describe("Burp install-wide tools require an unscoped principal (#331)", () => {
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), "riftor-burp-gate-331-test-"));
-    srv = await startRiftorServer({ dataDir: dir, host: "127.0.0.1", port: 0, telemetry: false });
+    srv = await startRiftorServer({ dataDir: dir, host: "127.0.0.1", port: 0, telemetry: false, hostAddressResolver: async () => ["93.184.215.14"] });
     spyOn(srv.burp, "callTool").mockImplementation(async (name) => {
       forwarded.push(name);
       return {};

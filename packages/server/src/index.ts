@@ -4,6 +4,7 @@ import {
   MAX_NODE_FRAME_BYTES,
   WS_HEARTBEAT_INTERVAL_MS,
   type BindMode,
+  type HostAddressResolver,
   type Loose,
 } from "@riftor/contracts";
 import { WsHub, type ServerWsData } from "./api/wsHub.ts";
@@ -91,6 +92,8 @@ export async function startRiftorServer(
     browserManagerOptions: Partial<BrowserManagerOptions>;
     /** Telemetry sender overrides (tests inject fetch/release). `false` disables it entirely. */
     telemetry: Partial<Omit<TelemetrySenderOptions, "dataDir" | "stores">> | false;
+    /** DNS resolver for private-host checks (tests inject a fake). */
+    hostAddressResolver: HostAddressResolver;
   }>> = {},
 ): Promise<RiftorServerHandle> {
   const config = loadConfig(overrides);
@@ -180,6 +183,7 @@ export async function startRiftorServer(
     caido,
     burp,
     webhookNotifier,
+    hostAddressResolver: overrides.hostAddressResolver,
   });
 
   const server = Bun.serve<ServerWsData>({

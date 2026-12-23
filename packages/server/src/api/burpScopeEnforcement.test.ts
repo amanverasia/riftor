@@ -10,7 +10,7 @@ let server: RiftorServerHandle;
 let engagementId: string;
 
 beforeAll(async () => {
-  server = await startRiftorServer({ dataDir, host: "127.0.0.1", port: 0 });
+  server = await startRiftorServer({ dataDir, host: "127.0.0.1", port: 0, hostAddressResolver: async () => ["93.184.215.14"] });
   spyOn(server.burp, "callTool").mockImplementation(async (name) => {
     forwarded.push(name);
     return {};
